@@ -1,0 +1,16 @@
+__pycache__/
+.rb.lock
+.starter-samples-dismissed
+autocheck.config.json
+autocheck.state.json
+/.env
+/.env.*
+!/.env.example
+/history.jsonl
+/index.html
+/assets/
+/projects/
+/skills/
+/HANDOFF.md
+/docs/asset-guide-task.md
+/demo/
