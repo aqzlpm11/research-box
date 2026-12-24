@@ -30,10 +30,16 @@ def check(name, data):
         return True
     else:
         text = data.decode("utf-8-sig", errors="replace")
+    path = re.sub(r"^[0-9a-f]{10}:", "", name)  # pre-push prefixes the commit ID
     clean = True
     for number, line in enumerate(text.splitlines(), 1):
         if name.endswith(".gitignore") and line.startswith("/"):
             line = line[1:]  # Anchored repository pattern
+        if path == "templates/vendor/marked.umd.js":
+            # The vendor grammar contains JS regex literals and character classes.
+            line = re.sub(r"(?<=\.replace\()/[A-Za-z]+/g(?=,)", "REGEX", line)
+            for group in (r"[\s\S]", r"[^ \t\n]", r"[^\w\s@]"):
+                line = line.replace(group.replace(chr(92), chr(92) * 2), "CLASS")
         if LOCAL.search(line):
             print(f"{name}:{number}: local absolute path; use a relative path or resolve at runtime",
                   file=sys.stderr)

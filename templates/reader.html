@@ -140,6 +140,26 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
 .hit:hover strong{text-decoration:underline}
 .run summary,.hit strong,details summary{overflow-wrap:anywhere}
 #list .summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md{overflow-wrap:anywhere;line-height:1.8;min-width:0;margin:12px 0 20px}
+.md h1,.md h2,.md h3{line-height:1.4;margin:1.1em 0 .45em}
+.md h1:first-child{margin-top:8px}
+.md p{margin:.65em 0}
+.md blockquote{margin:1em 0;border-left:3px solid var(--green);padding:1px 14px;color:var(--muted)}
+.md pre,.md code{background:#f2f6f4;border-radius:5px}
+.md pre{padding:12px;white-space:pre;overflow:auto}
+.md code{padding:2px 4px}
+.md .table-scroll{overflow:auto;max-width:100%}
+.md table{width:auto;min-width:55%;table-layout:auto}
+.md th,.md td{padding:6px 12px}
+dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
+.editor textarea[name=markdown]{min-height:45dvh;line-height:1.65;font-family:ui-monospace,monospace;resize:vertical}
+.editor [hidden]{display:none}
+.references{border:0;padding:0;margin:8px 0}
+.references>summary{font-size:13px;color:var(--muted);font-weight:400}
+.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;position:sticky;top:-22px;background:white;z-index:2;padding:10px 0}
+.dialog-head h2{margin:0}
+.dialog-close{background:transparent;border:0;color:var(--muted);border-radius:8px;cursor:pointer;font:22px/1 system-ui;min-width:34px;height:34px}
+.dialog-close:hover{background:#eef4ef;color:var(--green)}
 </style>
 </head>
 <body>
@@ -155,7 +175,7 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
   <aside>
     <div id="project-actions" hidden></div>
     <label class="search flex"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6.5"/><path d="m13 13 5 5"/></svg>
-    <input type="search" id="query" aria-label="搜索所有记录" placeholder="查编号、项目、路径或正文"></label>
+    <input type="search" id="query" aria-label="搜索所有记录" placeholder="查编号、项目、路径或文档"></label>
     <nav aria-label="分类" id="tabs"></nav>
     <div id="ordering"><label for="order">实验排序 </label>
       <select class="project-filter" id="order"><option value="recent">最近更新</option><option value="date">发生时间</option></select></div>
@@ -167,16 +187,18 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
 <div id="notice" role="status"></div>
 <dialog class="asset-drawer" id="asset-drawer" aria-labelledby="drawer-title">
   <div class="drawer-toolbar"><a id="drawer-link">打开资产页面 ↗</a>
-    <button type="button" id="drawer-close" class="action-button" autofocus>关闭</button></div>
+    <button type="button" id="drawer-close" class="dialog-close" aria-label="关闭" autofocus>×</button></div>
   <div class="drawer-content" id="drawer-content"></div>
 </dialog>
+<script>/*MARKED*/
+</script>
 <script>
 const data=/*RECORDS*/;
 const $=id=>document.getElementById(id);
 const names={E:'实验',A:'资产'};
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ids=/@([EAK]\d+(?:\/R\d+)?)(?![\w/])/g;
-const labels={input:'登记的输入',origin:'运行产物',mention:'正文提及',report:'相关材料'};
+const labels={input:'登记的输入',origin:'运行产物',mention:'文档提及',report:'相关材料'};
 const richLabels=new Set(['目的','交接','用途','做法','结果','使用','适用']);
 let mode,rows,tab,selected,byId,links;
 let projectFilter=null;
@@ -220,6 +242,51 @@ function locationText(text){
   return '<a class="ref" data-compact-preview aria-haspopup="dialog" href="'+esc(url(marker[1]))+'">'+
     marker[0]+'</a>'+esc(text.slice(marker[0].length));
 }
+// Marked only tokenizes. All elements and attributes below are chosen by the reader.
+function renderMarkdown(source,from,omitTitle=false){
+  function render(tokens,linked=false){
+    return tokens.map(t=>{
+      const inner=()=>render(t.tokens||[],linked);
+      const literal=()=>esc(t.text??t.raw);
+      switch(t.type){
+        case 'space': return '';
+        case 'heading': return '<h'+t.depth+'>'+inner()+'</h'+t.depth+'>';
+        case 'paragraph': return '<p>'+inner()+'</p>';
+        case 'blockquote': return '<blockquote>'+inner()+'</blockquote>';
+        case 'hr': return '<hr>';
+        case 'br': return '<br>';
+        case 'code': return '<pre><code>'+literal()+'</code></pre>';
+        case 'codespan': return '<code>'+literal()+'</code>';
+        case 'strong': case 'em': case 'del': return '<'+t.type+'>'+inner()+'</'+t.type+'>';
+        case 'list': {
+          const tag=t.ordered?'ol':'ul';
+          return '<'+tag+'>'+t.items.map(i=>'<li>'+render(i.tokens,linked)+'</li>').join('')+'</'+tag+'>';
+        }
+        case 'table': {
+          const row=(cells,tag)=>'<tr>'+cells.map(cell=>'<'+tag+'>'+render(cell.tokens,linked)+'</'+tag+'>').join('')+'</tr>';
+          return '<div class="table-scroll"><table class="compact"><thead>'+row(t.header,'th')+
+            '</thead><tbody>'+t.rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
+        }
+        case 'link': {
+          const name=render(t.tokens,true);
+          if(linked||!/^https?:\/\//i.test(t.href))return name;
+          return '<a target="_blank" rel="noopener noreferrer" href="'+esc(t.href)+'">'+name+'</a>';
+        }
+        case 'text':
+          if(t.tokens)return inner();
+          return linked?literal():literal().replace(ids,(whole,key)=>links[key]?ref(key,{from}):whole);
+        default: return esc(t.raw);
+      }
+    }).join('');
+  }
+  try{
+    const tokens=marked.lexer(source);
+    if(omitTitle&&tokens[0]?.type==='heading'&&tokens[0].depth===1)tokens.shift();
+    return render(tokens);
+  }catch{
+    return '<pre>'+esc(source)+'</pre>';
+  }
+}
 function rich(text, from){
   let fenced=false;
   return text.split('\n').map(line=>{
@@ -231,9 +298,8 @@ function rich(text, from){
 }
 const sectionField=(s,name)=>field({sections:[s]},name);
 function summary(r,s=r.sections[0]){
-  const preferred=sectionField(s,s.key.includes('/')?'结果':r.id.startsWith('E')?'交接':'用途');
-  const text=preferred||s.body_text||'';
-  return text?(preferred?'':'摘录 · ')+text.slice(0,120)+(text.length>120?'…':''):'';
+  const text=(s.markdown||'').split('\n').find(line=>line.trim()&&!/^#{1,6}\s/.test(line))?.trim();
+  return text?'摘录 · '+text.slice(0,115)+(text.length>115?'…':''):'';
 }
 function* visibleFields(r,s){
   const run=s.key.includes('/');
@@ -243,7 +309,7 @@ function* visibleFields(r,s){
   const labels=run?['状态','做法','结果','经手']:r.id.startsWith('A')?['类型','用途','版本']:['目的','交接'];
   for(const name of labels)yield [sectionField(s,name)];
   for(const text of [s.origin,s.source,s.occurred_at])yield [text];
-  yield [s.body_text,{body:true}];
+  yield [s.markdown,{body:true}];
   if(!s.inputs)yield [sectionField(s,'使用')];
   for(const i of s.inputs||[])for(const text of [i.role,i.ref,i.detail])yield [text];
   for(const item of s.locations||[])yield [item.location];
@@ -356,11 +422,11 @@ function renderGuides(s,guideRev,from){
   return [...s.guides].reverse().map(g=>{
     const status=g.withdrawn?'已撤下':g.rev===s.guide_rev?'当前版本':'历史版本';
     const label=(g.rev===s.guide_rev?'操作说明':'原操作说明')+' · rev '+g.rev+' · '+status;
-    const entries=[['适用',rich(g.applies,from)],['验收',rich(g.verify,from)]];
+    const entries=[['适用',renderMarkdown(g.applies,from)],['验收',renderMarkdown(g.verify,from)]];
     if(g.source)entries.push(['来源',/^@A\d+$/.test(g.source)?rich(g.source,from):esc(g.source)]);
     if(g.withdrawn)entries.push(['撤下依据',esc(g.withdrawn.reason)]);
     const content=facts(entries)+
-      (g.text?'<p class="note">'+rich(g.text,from)+'</p>':'')+
+      (g.text?'<div class="md">'+renderMarkdown(g.text,from)+'</div>':'')+
       (!g.text?'<p>复查旧步骤时请核对来源版本。浮动来源无法还原旧正文。</p>':'');
     return '<details id="guide-'+g.rev+'"'+(guideRev===g.rev?' open':'')+
       '><summary>'+label+'</summary>'+content+'</details>';
@@ -377,15 +443,18 @@ function renderLocations(s,plain){
       (history?'<details><summary>查看</summary>'+history+'</details>':'—')+'</td></tr>';
   }).join(''));
 }
-function renderRelations(record){
-  const incoming=record.sections.flatMap(s=>links[s.key].incoming.filter(edge=>edge.kind!=='origin'&&!edge.deleted));
+function renderRelations(s){
+  const incoming=links[s.key].incoming.filter(edge=>edge.kind!=='origin'&&!edge.deleted);
   if(!incoming.length)return '';
-  return blockTable('引用记录',['编号','记录或材料','用途'],incoming.map(edge=>{
+  const count=new Set(incoming.map(edge=>edge.ref)).size;
+  return '<details class="references"><summary>引用记录 · '+count+'</summary>'+
+    '<div class="table-scroll"><table class="compact">'+columnHeaders(['编号','记录或材料','用途'])+
+    '<tbody>'+incoming.map(edge=>{
     const other=byId[edge.ref.split('/')[0]];
     const name=edge.title||other.sections.find(s=>s.key===edge.ref)?.label||other.title;
     return '<tr><td class="mono">'+edge.ref+'</td><td><a href="'+esc(url(edge.ref,{report:edge.item}))+
       '">'+esc(name)+'</a></td><td>'+esc(labels[edge.kind]+(edge.role?' · '+edge.role:''))+'</td></tr>';
-  }).join(''));
+  }).join('')+'</tbody></table></div></details>';
 }
 function renderSection(s,focus,guideRev,from){
   const run=s.key.includes('/');
@@ -398,10 +467,7 @@ function renderSection(s,focus,guideRev,from){
     if(!m){sections.push('<p class="note">'+rich(line,run?s.key:from)+'</p>');continue}
     const [,name,val]=m;
     if(!val.trim()||(name==='使用'&&s.inputs?.length===0))continue;
-    if(!run&&s.key.startsWith('E')&&['目的','交接'].includes(name)){
-      sections.push('<h3>'+(name==='目的'?'实验设计':'当前进展')+'</h3><div class="prose">'+rich(val,from)+'</div>');
-      continue;
-    }
+    if(s.markdown&&['目的','交接','做法','结果','用途'].includes(name))continue;
     if(run&&name==='状态'){state=val.trim();continue}
     if(run&&name==='经手'){who=val;continue}
     if(name==='位置'&&s.key.startsWith('A')){locations.push(val);continue}
@@ -412,27 +478,24 @@ function renderSection(s,focus,guideRev,from){
   for(const [name,val] of [['发生时间',s.occurred_at],['首次入账',s.created_at||(!run&&record.created_at)],['更新时间',s.updated_at||record.updated_at],['修订号',record.rev]]){
     if(val)meta.push([name,esc(String(val))]);
   }
-  if(s.body_text){
-    const body='<div class="prose">'+rich(s.body_text,s.key)+'</div>';
-    const attrs=' id="'+s.key+'-body" tabindex="-1"';
-    sections.push(s.body_text.length>400||s.body_text.split('\n').length>10?
-      '<details'+attrs+'><summary>摘录 · '+esc(s.body_text.slice(0,100))+'…</summary>'+body+'</details>':
-      '<section'+attrs+'><h3>正文</h3>'+body+'</section>');
+  if(s.markdown){
+    sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1">'+
+      renderMarkdown(s.markdown,s.key,run)+'</article>');
   }
   if(s.origin)entries.push(['产自',ref(s.origin)]);
   if(s.source)entries.push(['来源',esc(s.source)]);
   const outputs=links[s.key].incoming.filter(edge=>edge.kind==='origin');
   if(outputs.length)entries.push(['产物',outputs.map(edge=>ref(edge.ref,{from:s.key})).join(' ')]);
-  let text=facts(entries)+sections.join('')+renderLocations(s,locations)+renderGuides(s,guideRev,from);
+  let text=sections.join('')+facts(entries)+renderLocations(s,locations)+renderGuides(s,guideRev,from);
   for(const correction of s.corrections||[]){
     text+='<div class="handoff"><strong>更正 · '+esc(correction.at)+'</strong>'+
-      facts([['事实',rich(correction.statement,run?s.key:from)],['依据',esc(correction.basis)]])+'</div>';
+      facts([['事实',renderMarkdown(correction.statement,run?s.key:from)],['依据',esc(correction.basis)]])+'</div>';
   }
   if(s.attachments?.length){
     text+='<h3>附件 · '+s.attachments.length+' 份</h3>';
     s.attachments.forEach((a,i)=>{
       const fields=[];
-      if(a.description)fields.push(['说明',rich(a.description,run?s.key:from)]);
+      if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
       fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
       if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
       text+='<details id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
@@ -441,13 +504,14 @@ function renderSection(s,focus,guideRev,from){
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';
   if(!run)return (s.label?'<h2 class="divider">'+esc(s.label)+'</h2>':'')+text;
+  text+=renderRelations(s);
   const color=['失败','中断'].includes(state)?'bad':'';
   const preview=summary(record,s);
   return '<details id="'+s.key+'" tabindex="-1" class="run"'+(focus===s.key?' open':'')+'><summary><strong>'+
-    esc(s.label)+'</strong> '+(state==='完成'?'':'<span class="state '+color+'">'+esc(state)+'</span>')+
+    esc(s.label)+'</strong> '+'<span class="state '+color+'">'+esc(state)+'</span>'+
     (s.corrections?.length?' · 有更正':'')+(timeline&&s.occurred_at?' · '+esc(s.occurred_at):'')+
     (preview?'<span class="summary preview">'+esc(preview)+'</span>':'')+'</summary>'+
-    '<div class="flex"><a href="'+esc(url(s.key))+'">'+s.key+'</a>'+(state==='完成'?'已完成':'')+'</div>'+text+'</details>';
+    '<div class="flex"><a href="'+esc(url(s.key))+'">'+s.key+'</a>' +'</div>'+text+'</details>';
 }
 function detail(r,focus,guideRev,from){
   if(!r){
@@ -470,7 +534,7 @@ function detail(r,focus,guideRev,from){
   const [top,...items]=r.sections;
   const isExp=r.id[0]==='E';
   $('detail').innerHTML=(from?'<a href="'+url(from)+'">← 返回 '+from+'</a>':'')+
-    '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+'</div><h1 id="record-title" tabindex="-1">'+esc(r.title)+'</h1>'+
+    '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+'</div><div id="record-title" tabindex="-1">'+(top.markdown?'':'<h1>'+esc(r.title)+'</h1>')+'</div>'+
     (r.deleted?'<p class="handoff">已移入回收站 · '+esc(r.deleted_at)+' · 恢复后可编辑</p>':'')+
     (isExp&&$('order').value==='date'?'<p class="note">发生时间 · '+esc(dateLabel(r))+'</p>':'')+
     renderSection(top,focus,guideRev,from)+(isExp&&items.length?'<h2 class="divider">运行记录 <small> &nbsp;'+items.length+' 次</small> '+
@@ -478,12 +542,22 @@ function detail(r,focus,guideRev,from){
     (timeline&&isExp?chronological(items,s=>s.occurred_at):items).map((s,i,all)=>{
       const unknown=item=>!item.occurred_at||item.occurred_at==='未知';
       return (timeline&&isExp&&unknown(s)&&(!i||!unknown(all[i-1]))?'<h3>时间未知</h3>':'')+renderSection(s,focus);
-    }).join('')+renderRelations(r);
+    }).join('')+renderRelations(top);
   if($('timeline'))$('timeline').onclick=()=>{timeline=!timeline;detail(r,focus,guideRev,from)};
   document.title=r.id+' · '+r.title+' | Research Box';
   window.rbWeb?.detail(r);
 }
+function onBackdrop(el,hide){
+  function outside(e){
+    const r=el.getBoundingClientRect();
+    return e.target===el&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom);
+  }
+  let down=false;
+  el.addEventListener('pointerdown',e=>{down=outside(e)});
+  el.addEventListener('click',e=>{if(down&&outside(e))hide();down=false});
+}
 const drawer=$('asset-drawer');
+onBackdrop(drawer,()=>drawer.close());
 function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview')){
   const [path,query]=link.hash.split('?');
   const match=path.match(/^#records\/(A\d+)(?:\/guide\/(\d+))?$/);
@@ -495,9 +569,9 @@ function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview'))
   drawer.classList.toggle('asset-card',compact);
   $('drawer-link').href=url(record.id,{from,guide:guideRev});
   $('drawer-content').innerHTML='<div class="line"><b class="id">'+record.id+'</b>'+esc(assetType(record))+
-    '</div><h1 id="drawer-title">'+esc(record.title)+'</h1>'+
+    '</div><div id="drawer-title">'+(top.markdown?'':'<h1>'+esc(record.title)+'</h1>')+'</div>'+
     renderSection(top,record.id,guideRev,from)+more.map(s=>renderSection(s,record.id)).join('')+
-    renderRelations(record);
+    renderRelations(top);
   if(!drawer.open)drawer.showModal();
   drawer.scrollTop=0;
   if(guideRev)$('drawer-content').querySelector('details[open]')?.scrollIntoView({block:'nearest'});

@@ -11,7 +11,15 @@ autocheck.state.json
 /index.html
 /assets/
 /projects/
-/skills/
+/skills/*
+!skills/research-box/
+/skills/research-box/*
+!skills/research-box/SKILL.md
+!skills/research-box/templates/
+/skills/research-box/templates/*
+!skills/research-box/templates/experiment.md
+!skills/research-box/templates/run.md
+!skills/research-box/templates/asset.md
 /HANDOFF.md
 /docs/asset-guide-task.md
 /demo/

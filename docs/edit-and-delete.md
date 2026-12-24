@@ -1,5 +1,7 @@
 # Research Box 单项设计 · 自由编辑、历史补录与实验删除
 
+> 本文保留旧版设计。v0.0.4 以[统一 Markdown 契约](interface.md#53-普通写入动作)为准。读取 markdown，编辑时提交 changes.markdown，取消独立写作表单。
+
 本文补充[主接口设计](interface.md)的读写约定。MCP 和 WebUI 已支持直接修订记录和管理实验回收站。改动可追溯，误删可恢复。人按需用 WebUI 操作，无需逐条审批。
 
 ## 1. 三个动作

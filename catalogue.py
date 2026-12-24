@@ -16,21 +16,21 @@ SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
-    "E": ("body", "title", "purpose", "handoff", "occurred_at"),
-    "R": ("body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
-    "A": ("body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+    "E": ("markdown", "body", "title", "purpose", "handoff", "occurred_at"),
+    "R": ("markdown", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("markdown", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
 CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")
 SCHEMAS = {
     "submit": {
-        "experiment": ("project title", "purpose handoff body occurred_at"),
-        "asset": ("kind title location", "purpose version body origin source"),
+        "experiment": ("project", "markdown title purpose handoff body occurred_at"),
+        "asset": ("kind location", "markdown title purpose version body origin source"),
         "location": ("target rev location status", "basis"),
-        "run": ("target rev title", "inputs method state result handoff body occurred_at"),
+        "run": ("target rev", "markdown title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
         "restore": ("target rev", ""),
-        "update": ("target rev", "state result handoff inputs method body"),
+        "update": ("target rev", "markdown state result handoff inputs method body"),
         "handoff": ("target rev handoff", ""),
         "report": ("target rev title location", "summary"),
         "attach": ("target rev name type location", "description path"),
@@ -65,13 +65,43 @@ def ensure(condition, code, message, **details):
         raise Rejected(code, message, **details)
 
 
-def check_body(text):
+def check_body(text, field="body"):
     ensure(isinstance(text, str) and text.strip() and not re.search(
         r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text),
-        "INVALID_FIELD", "正文需要非空文本，不含非法控制字符", field="body")
+        "INVALID_FIELD", "正文需要非空文本，不含非法控制字符", field=field)
+
+
+DOCUMENT_FIELDS = {"title", "purpose", "handoff", "body", "method", "result"}
+CREATIONS = {"experiment", "asset", "run"}
+
+
+def document_title(source):
+    lines = [line for line in outside_code(source) if line.strip()]
+    for line in lines:
+        match = re.match(r"^ {0,3}#\s+(.+?)\s*$", line)
+        if match:
+            return re.sub(r"\s+#+$", "", match[1]).strip() or match[1]
+    return (lines or source.strip().splitlines())[0].strip()
+
+
+def document_fields(fields):
+    if "markdown" not in fields:
+        return fields
+    check_body(fields["markdown"], "markdown")
+    ensure(not fields.keys() & DOCUMENT_FIELDS, "INVALID_FIELD", "markdown 与旧内容字段不能同时提交")
+    title = document_title(fields["markdown"])
+    # The directory label is bounded. The document itself is never trimmed.
+    label = "".join(c if c.isprintable() else " " for c in title).strip()
+    return dict(fields, title=label[:LIMITS["title"]].strip() or "未命名")
 
 
 def set_body(section, fields):
+    if "markdown" in fields:
+        section["markdown"] = fields["markdown"]
+        section.pop("body_text", None)
+    if "markdown" in section:
+        section["body"] = "\n".join(line for line in section["body"].splitlines()
+                                    if not line.startswith(("- 目的：", "- 交接：", "- 做法：", "- 结果：", "- 用途：")))
     if "body" in fields:
         if fields["body"] is None:
             section.pop("body_text", None)
@@ -92,14 +122,21 @@ def positive(name, value):
     ensure(type(value) is int and value > 0, "INVALID_FIELD", f"{name} 必须是正整数", field=name)
 
 
+def outside_code(text):
+    fence = None
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*", line):
+                fence = None
+        elif match := re.match(r"^ {0,3}(\x60{3,}|~{3,})", line):
+            fence = match[1]
+        elif not line.startswith(("    ", "\t")):
+            yield line
+
+
 def mentions(text):
-    # Code examples and inline code preserve literal identifiers.
-    fenced = False
-    for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced:
-            yield from REF.findall(re.sub(r"`[^`]*`", "", line))
+    plain = "\n".join(outside_code(text))
+    yield from REF.findall(re.sub(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)", "", plain, flags=re.S))
 
 
 def validate(channel, req):
@@ -114,6 +151,8 @@ def validate(channel, req):
     ensure(op in schema, "INVALID_FIELD", "该入口可用动作：" + "、".join(schema), field="op")
     required, optional = schema[op]
     required = set(required.split()) | {"op", "request_id"}
+    if op in CREATIONS and "markdown" not in req:
+        required.add("title")
     unknown = req.keys() - required - set(optional.split()) - {"actor"}
     missing = required - req.keys()
     ensure(not (unknown or missing), "INVALID_FIELD", f"缺少 {sorted(missing)}，未开放 {sorted(unknown)}",
@@ -121,8 +160,8 @@ def validate(channel, req):
     for name, value in req.items():
         if name in ("rev", "item"):
             positive(name, value)
-        elif name == "body":
-            check_body(value)
+        elif name in ("body", "markdown"):
+            check_body(value, name)
         elif name == "changes":
             ensure(isinstance(value, dict) and value, "INVALID_FIELD", "changes 需要非空对象", field=name)
         elif name == "inputs":
@@ -331,6 +370,8 @@ class Box(LegacyBox):
 
     def apply_current(self, channel, req, at, *, finding=None, tool_only=False):
         op = validate(channel, req)
+        if op in CREATIONS or op == "update":
+            req = document_fields(req)
         actor = "库主" if channel == "owner" else req.get("actor", "未署名")
         who = at[:10] + " · " + actor + ("" if channel == "owner" else "（自报）")
         if op in {"suggest", "decide"}:
@@ -406,6 +447,10 @@ class Box(LegacyBox):
         patterns.update(dict.fromkeys(SKILL_ACTIONS, asset))
         row = self.target(req, patterns[op])
         section, top = self.sections[target], row["sections"][0]
+        if op in ("handoff", "update", "run") and "handoff" in req:
+            ensure("markdown" not in top, "INVALID_FIELD", "请用 edit 修改实验 Markdown")
+        if op == "update" and "markdown" in section and "markdown" not in req:
+            ensure(not req.keys() & {"body", "method", "result"}, "INVALID_FIELD", "请改用 markdown")
         rev = row["rev"] + 1
         receipt = dict(id=target, rev=rev)
         if op in ("delete", "restore"):
@@ -458,7 +503,12 @@ class Box(LegacyBox):
         kind = "R" if "/" in target else target[0]
         unknown = changes.keys() - set(EDIT_FIELDS[kind])
         ensure(not unknown, "INVALID_FIELD", f"不可编辑的字段 {sorted(unknown)}", unknown_fields=sorted(unknown))
+        if "markdown" in section:
+            ensure(not changes.keys() & DOCUMENT_FIELDS, "INVALID_FIELD", "请用 markdown 修改文档")
+        changes = document_fields(changes)
         for name, content in changes.items():
+            if name == "markdown":
+                continue
             if name == "body" and content is not None:
                 check_body(content)
             elif name in ("inputs", "locations"):
@@ -578,7 +628,7 @@ class Box(LegacyBox):
             section = self.sections[target]
             old = value(section, "状态")
             ensure(NEXT[old], "INVALID_STATE", "终态请用 edit 修订，重试请新增运行")
-            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff"},
+            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff", "markdown"},
                    "INVALID_FIELD", "update 至少提供一个业务字段")
             state = req.get("state", old)
             ensure(state == old or state in NEXT[old], "INVALID_STATE", f"禁止 {old} → {state}，重试请新增运行")
@@ -590,7 +640,8 @@ class Box(LegacyBox):
         input_text = value(section, "使用") if inputs is None else format_inputs(inputs)
         result = req.get("result", value(section, "结果"))
         if not creating:
-            ensure(state != old or result != value(section, "结果") or method != value(section, "做法")
+            ensure(("markdown" in req and req["markdown"] != section.get("markdown"))
+                   or state != old or result != value(section, "结果") or method != value(section, "做法")
                    or inputs != section.get("inputs")
                    or ("body" in req and req["body"] != section.get("body_text"))
                    or ("handoff" in req and req["handoff"] != value(row["sections"][0], "交接")),
@@ -601,6 +652,8 @@ class Box(LegacyBox):
                                                           method=method, inputs=inputs))
         body = f"- 状态：{state}\n- 经手：{who}\n- 使用：{input_text}\n- 做法：{method}\n- 结果：{result}"
         section["body"] = body
+        if "markdown" in req:
+            section["label"] = target.split("/")[1] + " " + req["title"]
         set_body(section, req)
         if inputs is not None:
             section["inputs"] = inputs

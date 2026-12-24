@@ -1,6 +1,6 @@
 import unittest
 
-from check_paths import LOCAL
+from check_paths import LOCAL, check
 
 
 class PathGuardTests(unittest.TestCase):
@@ -17,6 +17,17 @@ class PathGuardTests(unittest.TestCase):
         ]:
             with self.subTest(path=path):
                 self.assertIsNotNone(LOCAL.search("路径：" + path))
+
+    def test_vendor_paths(self):
+        import contextlib
+        import io
+        name = "templates/vendor/marked.umd.js"
+        pattern = b"x.replace(" + b"/".join([b"", b"word", b"g,''); "]) + br"[\s\S]".replace(b"\\", b"\\\\")
+        self.assertTrue(check(name, pattern))
+        self.assertTrue(check("abc0123456:" + name, pattern))
+        with contextlib.redirect_stderr(io.StringIO()):
+            for path in ("D:" + chr(92) + "project", "/" + "home/user", chr(92)*2 + "host" + chr(92) + "share"):
+                self.assertFalse(check(name, pattern + b" " + path.encode()))
 
     def test_portable_examples(self):
         for value in ("./service.py", "../docs/interface.md", "docs/attachments.md",

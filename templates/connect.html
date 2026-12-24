@@ -37,7 +37,7 @@
 
     <section aria-labelledby="give-agent">
       <h2 id="give-agent">把这句话交给 Agent</h2>
-      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。请在本机确认 Research Box 仓库位置和可用的 Python 3.10+，用 python -B service.py --stdio 启动。将 service.py 解析为该仓库内的完整路径，仅写入本机配置。找不到仓库时请先问我。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。 开始任务前先查重。记得片段用 list(query="吞掉句首")，列某实验的运行用 list(parent="E001")，将返回的完整编号传给 show(id="E001/R1")。原文在 R 的 body_text 或 E/A 的 sections[0].body_text，旧 body 只含格式化字段行。只记这次新知道的事。用 body 写原话，可含多段、标题和代码。实际用过的资产尽量登记在 inputs。整体判断、分工或下一步变化时再更新 handoff。不确定的事不要猜。交接前核对事实。最小示例见连接文档。</textarea>
+      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。请在本机确认 Research Box 仓库位置和可用的 Python 3.10+，用 python -B service.py --stdio 启动。将 service.py 解析为该仓库内的完整路径，仅写入本机配置。找不到仓库时请先问我。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。 开始任务前先查重。记得片段用 list(query="吞掉句首")，列某实验的运行用 list(parent="E001")，将返回的完整编号传给 show(id="E001/R1")。用 show 读取 markdown。E 写研究，R 记运行，A 管资产。使用 changes.markdown 替换全文，实际输入登记在 inputs。最小示例见连接文档。</textarea>
       <div class="actions">
         <button type="button" class="primary" data-copy="agent-prompt">复制给 Agent</button>
         <a href="/connect.md">打开纯文本安装指南</a>
@@ -64,6 +64,13 @@
       <p>Codex</p>
       <pre id="codex-http-command" tabindex="0">codex mcp add research-box --url @@ORIGIN@@/mcp</pre>
       <div class="actions"><button type="button" data-copy="codex-http-command">复制 Codex 命令</button></div>
+    </section>
+    <section>
+      <h2>官方 Skill · v@@VERSION@@</h2>
+      <p>选装后，Agent 可以参考研究、运行和资产模板。单独连接 MCP 也可以正常使用。</p>
+      <textarea id="skill-prompt" readonly aria-label="安装或升级官方 Skill">请在当前本机 Harness 安装或升级 Research Box 官方 Skill。先确认客户端 Skill 目录与仓库位置，检查已有 research-box。优先复用或创建指向仓库 skills/research-box 的目录链接，随仓库升级后重载。有仓库时在根目录运行 python -B install_skill.py 目标技能父目录，需要复制时加 --copy，升级时沿用安装方式。没有仓库时从 @@ORIGIN@@/connect/skill.zip 复制安装。升级前核对来源和旧版本，有本地修改或同名冲突时保留现场并提示我。重载后确认能发现 research-box 和三个模板，并调用 MCP describe 验证连接。</textarea>
+      <button type="button" data-copy="skill-prompt">复制安装或升级指令</button>
+      <a href="/connect/skill.zip" download>下载 Skill</a>
     </section>
     <p class="muted">同一 Harness 选一种方式即可。已有连接可直接沿用。添加后按 Harness 提示重载并调用 <code>describe</code> 验证。</p>
   </main>

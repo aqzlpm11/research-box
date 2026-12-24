@@ -13,17 +13,18 @@ import tempfile
 import time
 
 from admission import KINDS, NEXT, REF as LEGACY_REF, require
-from catalogue import (ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
+from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
                        SUBMIT_TYPES, attachments, check_location, location_names,
                        Rejected, ensure, is_tool_suggestion, short, value)
 from relations import index
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
 FOLDERS = ("projects", "assets", "skills")
 FORMAT = 2
+SKILL_FILES = ("SKILL.md", "templates/experiment.md", "templates/run.md", "templates/asset.md")
 PAGE_SEAL = "\n<!-- Research Box snapshot "
 
 
@@ -210,6 +211,8 @@ def markdown(row, focus=None):
         if s["label"]:
             lines.extend(("", "## " + s["label"]))
         lines.extend(("", s["body"]))
+        if "markdown" in s:
+            lines.extend(("", s["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
         if "body_text" in s:
             text = s["body_text"].replace("\r\n", "\n").replace("\r", "\n")
             fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
@@ -282,6 +285,12 @@ def inspect(expected, allow_missing=False, previous=None, storage=None):
             path = todo.pop()
             ensure(not path.is_symlink() and path.resolve() == path,
                    "STORE_CONFLICT", f"记录目录不接受重定向：{path}")
+            if root == ROOT and path == ROOT / "skills/research-box" and path.is_dir():
+                # Only the bundled skill is source code beside the old K projections.
+                allowed = {"templates", *SKILL_FILES}
+                ensure(all(p.relative_to(path).as_posix() in allowed and p.resolve() == p
+                           for p in path.rglob("*")), "STORE_CONFLICT", "官方 Skill 目录有未登记文件")
+                continue
             if path.is_dir() and (path == base or path in managed):
                 todo.extend(path.iterdir())
             elif path.exists() and path not in expected:
@@ -372,8 +381,26 @@ def experiment_meta(row):
                 date_inferred=inferred and bool(known))
 
 
+def document(row, section):
+    """Project legacy writing into one editable document without changing old snapshots."""
+    if "markdown" in section:
+        return section["markdown"]
+    run = "/" in section["key"]
+    title = section["label"].partition(" ")[2] if run else row["title"]
+    blocks = ["# " + title]
+    for label in ("目的", "交接", "做法", "结果", "用途"):
+        if text := value(section, label):
+            blocks.extend(("## " + label, text))
+    if section.get("body_text"):
+        blocks.append(section["body_text"])
+    return "\n\n".join(blocks)
+
+
 def public_row(row, legacy=False):
     result = dict(row, sections=[public_section(s, legacy) for s in row["sections"]])
+    if row["id"][0] in "EA":
+        for section in result["sections"]:
+            section["markdown"] = document(row, section)
     if row["id"].startswith("E"):
         result.update(experiment_meta(row))
     return result
@@ -394,6 +421,8 @@ def reader_data(box, web=False):
 def reader(box, web=False):
     data = reader_data(box, web)
     template = read(ROOT / "templates/reader.html").replace("@@VERSION@@", VERSION)
+    parser = read(ROOT / "templates/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
+    template = template.replace("/*MARKED*/", parser)
     page = template.replace("/*RECORDS*/", dump(data).replace("<", r"\u003c"))
     page = page.replace("<!-- WEB -->", '<script src="/ui.js"></script>' if web else "")
     return sealed_page(page)
@@ -533,15 +562,17 @@ def describe(box):
             op: dict(required=["op", "request_id", *required.split()], optional=["actor", *optional.split()])
             for op, (required, optional) in SCHEMAS[channel].items()
         }
+    for op in CREATIONS:
+        actions["submit"][op]["one_of"] = ["markdown", "title"]
     return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 listing=dict(parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
                 examples=dict(run=dict(op="run", request_id="listen-01", target="E001", rev=1,
-                                       title="抽听", body="长静音后吞掉句首，原音频待核对。"),
+                                       markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
                               show=dict(id="E001/R1")),
-                body_text="写 body，读 R 的 body_text 或 E/A 的 sections[0].body_text。旧 body 仅为字段行。",
-                limits=dict(default=500, body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
+                markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
+                limits=dict(default=500, markdown="整条请求 128 KiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
                 location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
                 submit_attachment_types=SUBMIT_TYPES),
@@ -565,7 +596,7 @@ def search_fields(row, section):
         yield "project", row["project"]
     for label, name in SEARCH_LABELS[kind].items():
         yield name, value(section, label)
-    for name in ("origin", "source", "occurred_at", "body_text"):
+    for name in ("origin", "source", "occurred_at", "markdown", "body_text"):
         if section.get(name):
             yield "body" if name == "body_text" else name, section[name]
     if "inputs" not in section:
@@ -618,6 +649,9 @@ def list_item(row, section):
     kind = "R" if "/" in key else key[0]
     source = section if kind == "R" else row
     preferred = value(section, {"E": "交接", "R": "结果", "A": "用途"}[kind])
+    if "markdown" in section:
+        preferred = "\n".join(line for line in section["markdown"].splitlines()
+                              if not line.strip().startswith("# ")).strip()
     item = dict(id=key, kind=kind, project=row["project"], rev=row["rev"],
                 title=section["label"].partition(" ")[2] if kind == "R" else row["title"],
                 summary=excerpt(preferred or section.get("body_text", "")),
@@ -693,6 +727,7 @@ def show(box, args, *, legacy=True):
                       project=row["project"], rev=row["rev"], deleted=row.get("deleted", False),
                       deleted_at=row.get("deleted_at"), title=box.sections[focus]["label"].partition(" ")[2],
                       history=[h for h in row.get("history", []) if h["target"] == focus])
+        record["markdown"] = document(row, box.sections[focus])
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
                  guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
@@ -700,6 +735,8 @@ def show(box, args, *, legacy=True):
         ]
         return dump(dict(record, relations=links[focus]))
     record = dict(public_row(row, legacy), relations=links[key])
+    if key[0] in "EA":
+        record["markdown"] = record["sections"][0]["markdown"]
     record["attachments"] = record["sections"][0].pop("attachments")
     if key.startswith("E"):
         record["run_relations"] = {s["key"]: links[s["key"]] for s in row["sections"][1:]}

@@ -73,12 +73,16 @@ claude mcp list
 
 ## 用 MCP 记录与检索
 
-开始前调用 `describe` 确认项目，再查重。记得片段用 `list(query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。原文在 R 的 `body_text` 或 E/A 的 `sections[0].body_text`，旧 `body` 只含格式化字段行。
+开始前调用 `describe` 确认项目，再查重。记得片段用 `list(query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。用 show 读取 markdown 和 rev。编辑时合并保留的内容，提交 changes.markdown 替换全文。
 
-只记这次新知道的事。用 `body` 写原话，可含多段、标题和代码。实际用过的资产尽量登记在 `inputs`。整体判断、分工或下一步变化时再更新 `handoff`。不确定的事不要猜。交接前核对事实。
+E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可复用材料。用 Markdown 自由写作。引用已有结果写 @E001/R2，实际使用的资产登记在 inputs。研究认识有变化时再修订 E。不确定的事不要猜。交接前核对事实。
 
 最小示例（项目已开放，每次新动作换请求号）
 
 ```json
-{"op":"experiment","request_id":"ex-01","project":"虚构听评","title":"长静音会影响识别吗？"}
+{"op":"experiment","request_id":"ex-01","project":"虚构听评","markdown":"# 长静音会影响识别吗？"}
 ```
+
+## 官方 Skill（可选）
+
+先核对当前客户端支持的技能目录和已有同名安装。首选目录链接指向仓库内的 skills/research-box，更新仓库后重载客户端。本机仓库安装可执行 python -B install_skill.py 目标技能父目录，复制安装或升级加 --copy。也可以下载 [v@@VERSION@@ 安装包](@@ORIGIN@@/connect/skill.zip)，解压到客户端技能目录。升级复制安装前核对旧版，发现未知来源或本地修改时保留文件并提示用户。重载后检查 research-box 和三份模板，再调用 describe。仅使用 MCP 时无需安装。

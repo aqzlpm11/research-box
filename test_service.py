@@ -163,7 +163,8 @@ class ServiceAcceptanceT13(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="rb_t13_")
-        base = Path(self.temp.name)
+        # Windows runners can supply an 8.3 TEMP alias. Match the resolved production ROOT.
+        base = Path(self.temp.name).resolve(strict=True)
         self.root = base / "library"
         self.workspace = base / "workspace"
         self.root.mkdir()
@@ -314,6 +315,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.open_project()
         self.harness.tool_ok("submit", dict(op="experiment", request_id="e", project=self.project,
                                            title="迁移", purpose="验证", handoff="待复核"))
+        shutil.copytree(self.old_root / "skills/research-box", self.root / "skills/research-box")
         source = rb.data_dir()
         for child in source.iterdir():
             child.rename(self.root / child.name)
@@ -585,8 +587,10 @@ class ServiceAcceptanceT13(unittest.TestCase):
             self.reject("INVALID_FIELD", op="experiment", project=self.project, title="错误", body=bad)
         self.reject("INVALID_FIELD", op="edit", target="E001", rev=10, changes=dict(body_text="非法"))
         before = (rb.data_dir() / rb.LOG).read_bytes()
-        status, _, result = h.json_request("POST", "/mcp", dict(body="a" * service.BODY_LIMIT))
-        self.assertEqual((status, result["error"]["code"]), (400, "INVALID_FIELD"))
+        for extra in (0, 2048, 8192):
+            status, _, result = h.json_request("POST", "/mcp", dict(body="a" * (service.BODY_LIMIT + extra)))
+            self.assertEqual((status, result["error"]["code"]), (400, "INVALID_FIELD"))
+            self.assertIn("128 KiB", result["error"]["message"])
         self.assertEqual(before, (rb.data_dir() / rb.LOG).read_bytes())
 
 
@@ -692,6 +696,113 @@ class ServiceAcceptanceT13(unittest.TestCase):
         path.write_bytes(before + b"manual")
         self.reject("STORE_CONFLICT", op="edit", target="E001", rev=1, changes=dict(body="不要覆盖"))
         self.assertEqual(path.read_bytes(), before + b"manual")
+
+    def test_markdown_research(self):
+        self.open_project()
+        def show(key, **opts):
+            return self.harness.tool_ok("show", dict(id=key, **opts))[0]
+        def find(word):
+            return self.harness.tool_ok("list", dict(query=word))[0]["records"]
+        self.send("experiment", project=self.project, markdown="# 数据去重是否有效？")
+        self.send("run", target="E001", rev=1, markdown="# 基线\n\nWER 9.1%", state="完成")
+        self.send("run", target="E001", rev=2, markdown="准备训练")
+        raw = ("# 去重数据训练\r\n\n|WER|\n|---|\n|8.2%|\n## R99\n- 状态：失败\n"
+               "  缩进\u2028" + "长" * 600 + "\n</script><img src=x>\n")
+        self.send("update", target="E001/R2", rev=3, markdown=raw)
+        self.send("update", target="E001/R2", rev=4, state="完成")
+        self.assertEqual(show("E001/R2")["markdown"], raw)
+        self.assertEqual(self.harness.request("GET", "/api/markdown?id=E001/R2&rev=5&document=1")[2], raw)
+        self.assertNotIn("</script><img src=x>", self.harness.request("GET", "/")[2])
+        self.assertEqual(show("E001/R2", rev=3)["markdown"], "准备训练")
+        self.assertEqual(find("去重数据训练")[0]["state"], "完成")
+        self.assertEqual(find("8.2%")[0]["match"]["field"], "markdown")
+        self.send("asset", kind="模型", location="lab:/model", origin="E001/R2", markdown="# 模型")
+        self.send("edit", target="A001", rev=1, changes=dict(markdown="# 新模型\n\n可复用"))
+        self.assertEqual(show("A001")["sections"][0]["origin"], "E001/R2")
+        doc = "# 研究小结\n\n见 @E001/R2 和 @A001，未知 @A999\n\n```txt\n@E001/R1\n```\n`@E001/R1`"
+        self.send("edit", target="E001", rev=5, changes=dict(markdown=doc))
+        self.assertEqual(show("E001")["markdown"], doc)
+        self.assertEqual(show("E001")["title"], "研究小结")
+        self.assertFalse(show("E001/R1")["relations"]["incoming"])
+        for title in ("增强", "损失"):
+            self.send("experiment", project=self.project, markdown=f"# {title}\n\n复用 @E001/R2")
+        self.assertEqual(find("复用 @")[0]["run_count"], 0)
+        self.assertEqual(len(find("8.2%")), 1)
+        self.assertEqual({e["ref"] for e in show("E001/R2")["relations"]["incoming"]},
+                         {"E001", "E002", "E003", "A001"})
+        self.send("edit", target="E003", rev=1, changes=dict(markdown="取消比较"))
+        self.send("delete", target="E001", rev=6)
+        self.assertTrue(show("E002")["relations"]["outgoing"][0]["deleted"])
+        self.send("restore", target="E001", rev=7)
+        self.assertEqual(len(show("E001/R2")["relations"]["incoming"]), 3)
+        self.assertEqual(show("E001")["markdown"], doc)
+        for bad in ("   ", "\x00", None, 5):
+            self.reject("INVALID_FIELD", op="edit", target="E001", rev=8, changes=dict(markdown=bad))
+        self.reject("INVALID_FIELD", op="experiment", project=self.project, title="混用", markdown="# 标题")
+        self.reject("INVALID_FIELD", op="handoff", target="E001", rev=8, handoff="覆盖")
+
+    def test_markdown_legacy(self):
+        self.open_project()
+        self.send("experiment", project=self.project, title="旧", purpose="旧发现", handoff="旧进展", body="旧原话")
+        self.send("run", target="E001", rev=1, title="观察", result="旧结果")
+        def show(**opts):
+            return self.harness.tool_ok("show", dict(id="E001", **opts))[0]
+        old = show()["markdown"]
+        for word in ["旧发现", "旧进展", "旧原话"]:
+            self.assertEqual(old.count(word), 1)
+        self.send("edit", target="E001", rev=2, changes=dict(markdown="# 新文档"))
+        self.send("edit", target="E001/R1", rev=3, changes=dict(markdown="一行"))
+        self.assertEqual(show(rev=2)["markdown"], old)
+        self.assertEqual(show()["markdown"], "# 新文档")
+        self.assertEqual(self.harness.tool_ok("list", dict(query="旧"))[0]["total"], 0)
+        self.reject("INVALID_FIELD", op="update", target="E001/R1", rev=4, result="不能覆盖")
+
+    def test_official_skill(self):
+        import io
+        import zipfile
+        shutil.copytree(self.old_root / "skills/research-box", self.root / "skills/research-box")
+        with zipfile.ZipFile(io.BytesIO(service.skill_archive())) as archive:
+            self.assertEqual(len(archive.namelist()), 4)
+            skill = archive.read("research-box/SKILL.md").decode()
+            self.assertIn("name: research-box", skill)
+            for name in ("experiment", "run", "asset"):
+                relative = f"templates/{name}.md"
+                self.assertIn(relative, skill)
+                self.assertTrue(archive.read("research-box/" + relative).startswith(b"# "))
+        self.assertIn("/connect/skill.zip", self.harness.request("GET", "/connect")[2])
+        status, headers, _ = self.harness.request("GET", "/connect/skill.zip")
+        self.assertEqual(status, 200)
+        self.assertIn(f"v{rb.VERSION}.zip", dict(headers)["Content-Disposition"])
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# 示例研究")
+        example = self.harness.tool_ok("describe", {})[0]["examples"]["run"]
+        self.assertEqual(self.harness.tool_ok("submit", example)[0]["id"], "E001/R1")
+
+    def test_skill_copy_upgrade(self):
+        import install_skill
+        shutil.copytree(self.old_root / "skills/research-box", self.root / "skills/research-box")
+        source = self.root / "skills/research-box/SKILL.md"
+        destination = self.workspace / "research-box"
+        install_skill.install(self.workspace, copy=True)
+        source.write_text("next", encoding="utf-8")
+        install_skill.install(self.workspace, copy=True)
+        self.assertEqual((destination / "SKILL.md").read_text(), "next")
+        modified = destination / "templates/run.md"
+        modified.write_text("mine", encoding="utf-8")
+        source.write_text("another", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            install_skill.install(self.workspace, copy=True)
+        self.assertEqual(modified.read_text(), "mine")
+        self.assertEqual((destination / "SKILL.md").read_text(), "next")
+
+    def test_skill_link_follows_workspace(self):
+        import install_skill
+        source = self.root / "skills/research-box"
+        shutil.copytree(self.old_root / "skills/research-box", source)
+        install_skill.install(self.workspace)
+        (source / "SKILL.md").write_text("updated", encoding="utf-8")
+        install_skill.install(self.workspace)
+        self.assertEqual((self.workspace / "research-box/SKILL.md").read_text(), "updated")
 
     def test_asset_skills_owner_only_and_historical_selection(self):
         h = self.harness

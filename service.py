@@ -8,12 +8,14 @@ from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import argparse
+import io
+import zipfile
 import secrets
 import sys
 import webbrowser
 
 import rb
-from catalogue import (CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
+from catalogue import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
                        Rejected, attachments, ensure)
 
 PORT = 8765
@@ -39,7 +41,8 @@ def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
+    typed = dict(markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。整条请求 128 KiB"),
+                 body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
@@ -55,6 +58,8 @@ def action_schema(channel):
         if channel == "submit":
             required.append("op")
         branches.append(schema(props, required))
+        if op in CREATIONS:
+            branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
         combined.update(props)
     if len(branches) > 1:
         combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}
@@ -69,11 +74,11 @@ TOOLS = {
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读指定修订及关联。原文见 R 的 body_text、E/A 的 sections[0].body_text；旧 body 是字段行。示例 {"id":"E001/R1"}',
+    "show": ('读指定修订及关联。markdown 是当前对象的完整文档。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, rev=POSITIVE), ["id"])),
-    "submit": ('只记新事实，body 可写原文，实际使用的资产登记在 inputs，交接变化时再写 handoff。'
-               '示例 {"op":"run","request_id":"listen-01","target":"E001","rev":1,'
-               '"title":"抽听","body":"长静音后吞掉句首，原音频待核对。"}', action_schema("submit")),
+    "submit": ('E 写研究，R 记运行，A 管资产。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
+               '实际输入填 inputs，引用 @E001/R2 可复用已有结果。示例 '
+               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出 Research Box 工具改进建议。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
@@ -231,6 +236,17 @@ def serve_stdio():
                 return
 
 
+def skill_archive():
+    root = rb.ROOT / "skills/research-box"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in rb.SKILL_FILES:
+            path = root / name
+            ensure(path.resolve() == path and path.is_file(), "STORE_CONFLICT", "官方 Skill 文件缺失或被重定向")
+            archive.write(path, "research-box/" + name)
+    return out.getvalue()
+
+
 def connection_document(name, port):
     template = rb.read(rb.ROOT / "templates" / name)
     return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}").replace("@@VERSION@@", rb.VERSION)
@@ -291,9 +307,16 @@ class Handler(BaseHTTPRequestHandler):
         ensure(self.headers.get_content_type() == "application/json" and
                not self.headers.get("Transfer-Encoding"), "INVALID_FIELD", "需要 JSON 请求")
         size = self.headers.get("Content-Length", "")
-        ensure(size.isascii() and size.isdigit() and len(size) < 10 and 0 < int(size) <= BODY_LIMIT,
+        ensure(size.isascii() and size.isdigit() and len(size) < 10 and int(size) > 0,
                "INVALID_FIELD", "请求体超出范围")
-        return rb.parse_json(self.rfile.read(int(size)).decode("utf-8"))
+        length = int(size)
+        if length > BODY_LIMIT:
+            # Windows resets sockets closed with unread bytes. Drain small overruns
+            # without parsing them or accepting an unbounded Content-Length.
+            if length <= 2 * BODY_LIMIT:
+                self.rfile.read(length)
+            raise Rejected("INVALID_FIELD", "请求体超过 128 KiB")
+        return rb.parse_json(self.rfile.read(length).decode("utf-8"))
 
     def fail(self, exc, status=None):
         error = error_details(exc)
@@ -310,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(HTTPStatus.METHOD_NOT_ALLOWED)
             elif path == "/api/health":
                 self.emit(200, {"service": "research-box"})
+            elif path == "/connect/skill.zip":
+                self.emit(200, skill_archive(), "application/zip", filename=f"research-box-skill-v{rb.VERSION}.zip")
             elif path in CONNECT_FILES:
                 name, media, download = CONNECT_FILES[path]
                 content = connection_document(name, self.server.server_port)
@@ -327,7 +352,10 @@ class Handler(BaseHTTPRequestHandler):
                 if "rev" in args:
                     rev = args["rev"][0]
                     ensure(rev.isascii() and rev.isdigit() and len(rev) <= 12, "INVALID_FIELD", "修订号无效")
-                    content = rb.show(box, SimpleNamespace(id=ident, rev=int(rev), markdown=True))
+                    document = args.get("document") == ["1"]
+                    content = rb.show(box, SimpleNamespace(id=ident, rev=int(rev), markdown=not document))
+                    if document:
+                        content = rb.parse_json(content)["markdown"]
                     self.emit(200, content, "text/plain; charset=utf-8")
                     return
                 record = (next((r for r in rb.starter_records(box) if r["id"] == ident), None)

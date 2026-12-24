@@ -41,10 +41,22 @@
     return box;
   }
 
-  function dialog(title) {
+  // Keep the actual form, selection and original revision only for this page session.
+  const paused = new Map();
+  let dialogId = 0;
+  function resume(key) {
+    const el = paused.get(key);
+    if (!el) return false;
+    paused.delete(key);
+    document.body.append(el);
+    el.showModal();
+    return true;
+  }
+
+  function dialog(title, key) {
     const el = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.id = 'dialog-title';
+    heading.id = 'dialog-title-' + ++dialogId;
     heading.textContent = title;
     el.setAttribute('aria-labelledby', heading.id);
     const body = document.createElement('div');
@@ -52,8 +64,25 @@
     const error = document.createElement('p');
     error.className = 'form-error';
     error.setAttribute('role', 'status');
-    el.append(heading, body, error, actions);
-    el.addEventListener('close', () => el.remove(), {once: true});
+    const header = document.createElement('div');
+    header.className = 'dialog-head';
+    const close = button('×', () => el.close());
+    close.className = 'dialog-close';
+    close.setAttribute('aria-label', key ? '关闭并放弃草稿' : '关闭窗口');
+    header.append(heading, close);
+    el.append(header, body, error, actions);
+    function hide() {
+      if (key && body.querySelector('form')) paused.set(key, el);
+      el.close();
+      el.remove();
+    }
+    onBackdrop(el, hide);
+    el.oncancel = event => { event.preventDefault(); hide(); };
+    el.addEventListener('close', () => {
+      if (el.open) return;
+      el.remove();
+      if (paused.get(key) !== el) el.cleanup?.();
+    });
     document.body.append(el);
     el.showModal();
     return {el, body, actions, error};
@@ -124,8 +153,8 @@
     cancel.focus();
   }
 
-  function formPanel(title, getRequest) {
-    const panel = dialog(title);
+  function formPanel(title, key, getRequest) {
+    const panel = dialog(title, key);
     const form = document.createElement('form');
     const actions = bar();
     const proceed = document.createElement('button');
@@ -149,7 +178,9 @@
 
   function ownerForm(op, target, rev, fields, preset = {}) {
     const defaults = {target, rev, op, ...preset};
-    const {form, actions} = formPanel(actionNames[op], form => {
+    const key = JSON.stringify([op, target, preset]);
+    if (resume(key)) return;
+    const {form, actions} = formPanel(actionNames[op], key, form => {
       const request = Object.fromEntries(Object.entries(defaults).filter(([, val]) => val !== undefined));
       for (const [key, val] of new FormData(form)) {
         if (val.trim()) request[key] = val.trim();
@@ -280,37 +311,52 @@
     const target = section.key;
     const run = creating || target.includes('/');
     const asset = target.startsWith('A');
-    const panel = dialog((creating ? '补录运行 · ' : '编辑 · ') + target);
+    const draftKey = (creating ? 'run:' : 'edit:') + target;
+    if (resume(draftKey)) return;
+    const panel = dialog((creating ? '补录运行 · ' : '编辑 · ') + target, draftKey);
     const form = document.createElement('form');
     panel.body.append(form);
     const fields = {};
     const current = label => creating ? '' : field({sections: [section]}, label);
     const add = (key, value, required = false, type = 'text') => {
-      const input = control(form, key, {value, required, type});
+      const input = control(meta, key, {value, required, type});
       fields[key] = () => input.value.trim() || null;
       return input;
     };
-    add('title', creating ? '' : run ? section.label.slice(section.label.indexOf(' ') + 1) : record.title, true);
-    const note = add('body', creating ? '' : section.body_text || '', false, 'textarea');
-    note.parentNode.firstChild.textContent = '正文';
-    fields.body = () => note.value.trim() ? note.value : null;
-    if (!asset) fields.occurred_at = dateControls(form, creating ? null : section.occurred_at);
+    panel.el.classList.add('editor');
+    const doc = control(form, 'markdown', {type: 'textarea', value: creating ? '' : section.markdown});
+    doc.parentNode.firstChild.textContent = 'Markdown';
+    doc.placeholder = '# 本次运行';
+    fields.markdown = () => doc.value;
+    const rendered = document.createElement('article');
+    rendered.className = 'md';
+    rendered.hidden = true;
+    const toggle = button('预览', () => {
+      rendered.hidden = !rendered.hidden;
+      doc.parentNode.hidden = !rendered.hidden;
+      toggle.textContent = rendered.hidden ? '预览' : '继续编辑';
+      if (rendered.hidden) doc.focus();
+      else rendered.innerHTML = renderMarkdown(doc.value, target);
+    });
+    form.prepend(toggle);
+    const meta = document.createElement('details');
+    meta.innerHTML = '<summary>元数据</summary>';
+    form.append(rendered, meta);
+    doc.focus();
+    if (!asset) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at);
     if (run) {
-      const state = choice(form, '状态', 'state', data.enums.states, current('状态') || '未知');
+      const state = choice(meta, '状态', 'state', data.enums.states, current('状态') || '未知');
       fields.state = () => state.value;
       add('actor', current('经手'));
-      add('method', current('做法'));
-      add('result', current('结果'));
       if (!creating && !section.inputs && current('使用')) {
         const legacy = document.createElement('p');
         legacy.textContent = '原始输入：' + current('使用') + '。添加输入后将替换这段旧记录。';
-        form.append(legacy);
+        meta.append(legacy);
       }
-      fields.inputs = inputControls(form, creating ? [] : section.inputs);
+      fields.inputs = inputControls(meta, creating ? [] : section.inputs);
     } else if (asset) {
-      const kind = choice(form, '资产类型', 'kind', data.enums.kinds, current('类型'));
+      const kind = choice(meta, '资产类型', 'kind', data.enums.kinds, current('类型'));
       fields.kind = () => kind.value;
-      add('purpose', current('用途'));
       add('version', current('版本'));
       add('origin', section.origin, false);
       add('source', section.source, false).parentNode.firstChild.textContent = '外部来源';
@@ -318,9 +364,6 @@
         section.body.split('\n').filter(l => l.startsWith('- 位置：')).map(l => l.slice(5));
       const paths = add('locations', locations.join('\n'), true, 'textarea');
       fields.locations = () => paths.value.split('\n').map(s => s.trim()).filter(Boolean);
-    } else {
-      add('purpose', current('目的'));
-      add('handoff', current('交接'));
     }
     const values = () => Object.fromEntries(Object.entries(fields).map(([k, read]) => [k, read()]));
     const initial = values();
@@ -328,6 +371,13 @@
     const save = document.createElement('button');
     save.className = 'action-button primary-action';
     save.textContent = creating ? '保存补录' : '保存';
+    const dirty = () => {
+      try { return JSON.stringify(values()) !== JSON.stringify(initial); }
+      catch { return true; }
+    };
+    const guard = event => { if (dirty()) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', guard);
+    panel.el.cleanup = () => window.removeEventListener('beforeunload', guard);
     actions.append(button('取消', () => panel.el.close()), save);
     form.append(actions);
     const ids = new Map();
@@ -360,23 +410,26 @@
     };
   }
 
-  function revisions(record) {
-    const panel = dialog(record.id + ' · 历史版本');
+  function revisions(record, id = record.id) {
+    const panel = dialog(id + ' · 历史版本');
     const select = choice(panel.body, '修订', 'revision',
       Array.from({length: record.rev}, (_, i) => String(record.rev - i)));
     const note = document.createElement('p');
-    const content = document.createElement('pre');
+    const content = document.createElement('div');
+    content.className = 'md';
     panel.body.append(note, content);
     panel.actions.append(button('关闭', () => panel.el.close()));
     select.onchange = async () => {
       const rev = select.value;
+      content.replaceChildren();
+      panel.error.textContent = '';
       const change = record.history?.find(x => x.rev === Number(rev));
       note.textContent = change ? [change.target, change.at, change.source, change.actor].join(' · ') : '';
       try {
-        const response = await fetch('/api/markdown?' + new URLSearchParams({id: record.id, rev}));
+        const response = await fetch('/api/markdown?' + new URLSearchParams({id, rev, document: '1'}));
         if (!response.ok) throw Error('无法读取历史版本。');
         const text = await response.text();
-        if (rev === select.value) content.textContent = text;
+        if (rev === select.value) content.innerHTML = renderMarkdown(text, id);
       } catch (error) { panel.error.textContent = error.message; }
     };
     select.onchange();
@@ -431,6 +484,7 @@
         button('移入回收站', () => moveRecord(record, 'delete')));
       for (const section of record.sections.slice(1)) {
         $(section.key).querySelector('.flex').append(button('编辑', () => editRecord(record, section)),
+          button('历史版本', () => revisions(record, section.key)),
           button('追加更正', () => correct(section.key)));
       }
     }

@@ -3,7 +3,7 @@ from catalogue import MENTION_LABELS, attachments, mentions
 
 
 def section_mentions(section, legacy=False):
-    texts = [section.get("body_text", "")]
+    texts = [section.get("markdown", section.get("body_text", ""))]
     for line in section["body"].splitlines():
         label, sep, content = line.removeprefix("- ").partition("：")
         if (sep and label in MENTION_LABELS) or (legacy and sep and label in {"使用", "适用"}):
