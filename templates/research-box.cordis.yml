@@ -1,0 +1,8 @@
+- insert:
+    - id: research-box-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: research_box
+        transport: streamable-http
+        url: '@@ORIGIN@@/mcp'
+        failOnStartupError: true

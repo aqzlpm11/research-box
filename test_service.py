@@ -7,6 +7,8 @@ import http.client
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -202,6 +204,68 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.harness.browser_login()
         self.harness.owner("project", project=self.project)
 
+    def test_connection_guide_matches_mcp_on_selected_port(self):
+        h = self.harness
+        origin = f"http://127.0.0.1:{h.port}"
+        status, _, page = h.request("GET", "/connect")
+        self.assertEqual(status, 200)
+        self.assertIn(f"{origin}/connect.md", page)
+        self.assertIn(f"codex mcp add research-box --url {origin}/mcp", page)
+        self.assertIn("--stdio", page)
+        status, headers, guide = h.request("GET", "/connect.md")
+        self.assertEqual(status, 200)
+        self.assertIn("text/plain", dict(headers)["Content-Type"])
+        self.assertIn(f"{origin}/mcp", guide)
+        self.assertIn("mcp__research_box__describe", guide)
+        status, headers, overlay = h.request("GET", "/connect/research-box.cordis.yml")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", dict(headers)["Content-Disposition"])
+        self.assertIn(f"url: '{origin}/mcp'", overlay)
+        self.assertIn("transport: streamable-http", overlay)
+        status, headers, overlay = h.request("GET", "/connect/research-box.stdio.cordis.yml")
+        self.assertEqual(status, 200)
+        self.assertIn("research-box.stdio.cordis.yml", dict(headers)["Content-Disposition"])
+        self.assertIn("transport: stdio", overlay)
+        self.assertIn(rb.dump(str(Path(service.__file__).resolve())), overlay)
+        self.assertIn("'--stdio'", overlay)
+        self.assertEqual(h.rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["serverInfo"]["name"],
+                         "research-box")
+        self.assertEqual(h.tool_ok("describe", {})[0]["projects"], [])
+
+    def test_stdio_and_http_share_tools_ledger_and_request_ids(self):
+        self.open_project()
+        for name in ("service.py", "rb.py", "admission.py", "catalogue.py", "relations.py"):
+            shutil.copy2(self.old_root / name, self.root / name)
+        request = dict(op="experiment", request_id="two-transports", project=self.project,
+                       title="两种入口", purpose="核对账本", handoff="待验证。")
+
+        def rpc_message(ident, method, **params):
+            return rb.dump(dict(jsonrpc="2.0", id=ident, method=method, params=params))
+
+        notification = rb.dump(dict(jsonrpc="2.0", method="notifications/initialized"))
+        messages = [
+            rpc_message(1, "initialize", protocolVersion="2025-11-25"), notification,
+            "{", "x" * (service.BODY_LIMIT + 12), rpc_message(2, "tools/list"),
+            rpc_message(3, "tools/call", name="submit", arguments=request),
+        ]
+        result = subprocess.run(
+            [sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
+            input="\n".join(messages) + "\n", capture_output=True, encoding="utf-8", timeout=10,
+            cwd=self.workspace, check=True,
+        )
+        initialized, malformed, oversized, tools, submitted = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(initialized["result"]["serverInfo"]["name"], "research-box")
+        self.assertEqual(malformed["error"]["code"], -32700)
+        self.assertEqual(oversized["error"]["code"], -32600)
+        self.assertEqual(tools["result"], self.harness.rpc("tools/list")["result"])
+        receipt = submitted["result"]["structuredContent"]
+        self.assertEqual(receipt["id"], "E001")
+        shown, _ = self.harness.tool_ok("show", {"id": receipt["id"]})
+        self.assertEqual(shown["title"], request["title"])
+        repeated, _ = self.harness.tool_ok("submit", request)
+        self.assertEqual(repeated, receipt)
+        self.assertEqual(len(rb.read(self.root / rb.LOG).splitlines()), 2)
+
     def add_starter_fixture(self):
         shutil.copytree(self.old_root / "examples", self.root / "examples")
 
@@ -249,6 +313,138 @@ class ServiceAcceptanceT13(unittest.TestCase):
         status, _, conflict = self.harness.json_request("GET", "/api/data")
         self.assertEqual(status, 409)
         self.assertEqual(conflict["error"]["code"], "STORE_CONFLICT")
+
+    def test_report_feedback_returns_to_submitter_without_creating_suggestion(self):
+        h = self.harness
+        self.open_project()
+        record, _ = h.tool_ok("submit", {"op": "experiment", "request_id": "feedback-exp",
+                                       "project": self.project, "title": "覆盖复核", "purpose": "对照结果",
+                                       "handoff": "待核对报告。"})
+        request = {"op": "report", "request_id": "feedback-report", "target": record["id"],
+                   "rev": record["rev"], "title": "覆盖对照", "location": "local:/result"}
+        ledger_path = self.root / rb.LOG
+        before = ledger_path.read_bytes()
+        missing, failed, _ = h.tool_call("submit", request)
+        self.assertTrue(failed)
+        self.assertEqual(missing["error"]["missing_fields"], ["summary"])
+        invalid, failed, _ = h.tool_call("submit", dict(request, summary="详情见附件。"))
+        self.assertTrue(failed)
+        self.assertEqual(invalid["error"]["code"], "INVALID_FIELD")
+        self.assertEqual(invalid["error"]["field"], "summary")
+        self.assertIn("实际观察", invalid["error"]["message"])
+        self.assertEqual(ledger_path.read_bytes(), before)
+        self.assertEqual(h.tool_ok("inbox", {})[0]["suggestions"], [])
+
+        accepted, _ = h.tool_ok("submit", dict(request, summary="两组各覆盖 500 条样本。"))
+        self.assertEqual(accepted["item"], 1)
+        self.assertEqual(accepted["rev"], record["rev"] + 1)
+
+    def test_asset_skills_owner_only_and_historical_selection(self):
+        h = self.harness
+        self.open_project()
+        h.tool_ok("submit", dict(op="asset", request_id="gpu", kind="环境", title="计算平台",
+                                 purpose="训练", version="1", location="lab:/gpu"))
+        self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["attachments"], [])
+        repo = "https://git.example.invalid/lab/skills.git"
+        skill = dict(target="A001", name="批量训练", location=repo, path="gpu/batch")
+        app = service.App()
+        for location in ("https://", "https://user:pass@example.invalid/r", "ftp://example.invalid/x",
+                         "https://example.invalid/r?token=example"):
+            with self.assertRaises(rb.Rejected):
+                app.preview(dict(skill, op="attach_skill", rev=1, location=location))
+        for request in [dict(op="attach", type="skill"), dict(op="attach_skill")]:
+            error, failed, _ = h.tool_call("submit", dict(skill, **request, request_id="denied", rev=1))
+            self.assertTrue(failed)
+            self.assertEqual(error["error"]["code"], "FORBIDDEN")
+        h.owner("attach_skill", **skill, rev=1, description="长任务")
+        h.owner("attach_skill", **dict(skill, name="交互", path="gpu/interactive"), rev=2)
+        items = h.tool_ok("show", dict(id="A001"))[0]["attachments"]
+        self.assertEqual([a["path"] for a in items], ["gpu/batch", "gpu/interactive"])
+        self.assertEqual(items[0]["description"], "长任务")
+        with self.assertRaisesRegex(rb.Rejected, "已登记"):
+            app.preview(dict(skill, op="attach_skill", rev=3, path=r"gpu\.\batch"))
+        h.tool_ok("submit", dict(op="experiment", request_id="exp", project=self.project,
+                                 title="训练", purpose="核对", handoff="待执行"))
+        detail = repo + " gpu/batch commit 123abcd"
+        with self.assertRaises(rb.Rejected):
+            app.preview(dict(skill, op="attach_skill", target="E001", rev=1))
+        h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=1, title="第一轮",
+                                 inputs=[dict(role="环境", ref="A001", detail=detail)], method="批量",
+                                 state="完成", result="已复核", handoff="结束"))
+        h.owner("update_skill", **dict(skill, location=r"D:\local\skills", path="gpu/new"), rev=3, item=1)
+        h.owner("withdraw_skill", target="A001", rev=4, item=1)
+        self.assertEqual(h.tool_ok("show", dict(id="A001", rev=3))[0]["attachments"], items)
+        self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["attachments"], items[1:])
+        self.assertEqual(h.tool_ok("show", dict(id="E001/R1"))[0]["inputs"][0]["detail"], detail)
+        doc = dict(op="attach", request_id="manual", target="A001", rev=5, name="手册",
+                   type="document", location=repo)
+        h.tool_ok("submit", doc)
+        with self.assertRaises(rb.Rejected):
+            app.preview(dict(op="withdraw_skill", target="A001", rev=6, item=2))
+        h.owner("attach_skill", target="A001", rev=6, name="根目录", location=repo)
+        self.assertNotIn("path", h.tool_ok("show", dict(id="A001"))[0]["attachments"][-1])
+
+    def test_attachment_validation_and_report_projection(self):
+        h = self.harness
+        self.open_project()
+        h.tool_ok("submit", dict(op="experiment", request_id="exp", project=self.project,
+                                 title="消融", purpose="复核", handoff="待执行"))
+        req = dict(op="attach", request_id="curve", target="E001", rev=1, name="曲线",
+                   type="image", location="lab:/loss.png")
+        for change in [dict(path=p) for p in ("/root", r"C:\root", r"gpu\..\secret", "../x", "C:x")] + [
+                dict(type="unknown"), dict(location="https://u:p@example.invalid/x"),
+                dict(location="https://example.invalid/x?X-Amz-Signature=example")]:
+            error, failed, _ = h.tool_call("submit", dict(req, **change))
+            self.assertTrue(failed)
+            self.assertEqual(error["error"]["code"], "INVALID_FIELD")
+        first = h.tool_ok("submit", req)[0]
+        self.assertEqual(h.tool_ok("submit", req)[0], first)
+        duplicate, failed, _ = h.tool_call("submit", dict(req, request_id="dup", name="图", rev=2))
+        self.assertTrue(failed)
+        self.assertEqual(duplicate["error"]["code"], "DUPLICATE")
+        report = dict(op="report", request_id="rep", target="E001", rev=2, title="对照",
+                      summary="覆盖相同", location="lab:/report.html")
+        receipt = h.tool_ok("submit", report)[0]
+        self.assertEqual(receipt["item"], 2)
+        shown = h.tool_ok("show", dict(id="E001"))[0]
+        self.assertEqual(shown["attachments"][receipt["item"] - 1],
+                         dict(type="report", name="对照", description="覆盖相同", location=report["location"]))
+        self.assertEqual(len(shown["attachments"]), 2)
+        self.assertEqual(json.dumps(shown).count("lab:/report.html"), 1)
+        dup = dict(req, request_id="dual", type="report", rev=3, location=report["location"])
+        self.assertEqual(h.tool_call("submit", dup)[0]["error"]["code"], "DUPLICATE")
+        h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=3, title="训练",
+                                 inputs=[], method="对照", state="完成", result="已复核", handoff="结束"))
+        h.tool_ok("submit", dict(req, request_id="run-image", target="E001/R1", rev=4,
+                                 description="</script><img src=x>"))
+        self.assertEqual(h.tool_ok("show", dict(id="E001/R1"))[0]["attachments"][0]["name"], "曲线")
+        self.assertNotIn("</script><img src=x>", h.request("GET", "/")[2])
+
+    def test_legacy_model_suggestions_stay_in_history_with_review_disabled(self):
+        request = {"op": "suggest", "request_id": "legacy-review", "actor": "内置助手",
+                   "problem": "报告入口难找", "example": "已有巡检条目", "proposal": "核对记录"}
+        event = {"v": 2, "seq": 1, "at": "2026-12-23T12:00:00+08:00", "channel": "suggest",
+                 "source": "autocheck", "finding": {"signature": "fixture"}, "request": request,
+                 "receipt": {"ok": True, "request_id": "legacy-review", "id": "S001", "rev": 1,
+                             "decision": "待审"}}
+        event["checksum"] = rb.checksum("", event)
+        ledger = self.root / rb.LOG
+        ledger.write_text(rb.dump(event) + "\n", encoding="utf-8")
+        previous = ledger.read_bytes()
+        h = self.harness
+        _, page = h.browser_login()
+        self.assertIn("工具改进建议", page)
+        self.assertNotIn("autocheck-tools", page)
+        self.assertEqual(h.request("GET", "/api/autocheck")[0], 404)
+        owner_headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+        self.assertEqual(h.json_request("POST", "/api/autocheck/run", {}, owner_headers)[0], 404)
+        self.assertEqual(h.tool_ok("inbox", {"status": "全部"})[0]["suggestions"], [])
+        self.assertEqual(ledger.read_bytes(), previous)
+        item, _ = h.tool_ok("suggest", {"request_id": "tool-idea", "problem": "报告入口难找",
+                                      "example": "每次要展开详情", "proposal": "显示报告数量"})
+        self.assertEqual(item["id"], "S002")
+        self.assertEqual([s["id"] for s in h.tool_ok("inbox", {})[0]["suggestions"]], ["S002"])
+        self.assertEqual(list(rb.load()[0].suggestions), ["S001", "S002"])
 
     def test_owner_and_mcp_share_library_and_ignore_workspace_markdown(self):
         h = self.harness

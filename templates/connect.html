@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>连接 Agent · Research Box</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#f6f7f4;color:#202e30;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+    header{background:white;border-bottom:1px solid #e0e5e2}
+    .bar,main{width:min(780px,94%);margin:auto}
+    .bar{display:flex;align-items:center;justify-content:space-between;padding:12px 0}
+    .bar b{font-size:18px}
+    main{padding:20px 0 48px}
+    section{margin:12px 0;padding:16px;border:1px solid #e0e5e2;border-radius:9px;background:white}
+    h1,h2,p{margin:0 0 8px}
+    h1{font-size:24px}
+    h2{font-size:16px}
+    a{color:#146654}
+    .actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+    button,.button{font:inherit;font-size:14px;cursor:pointer;color:#146654;background:white;border:1px solid #bdd1c5;border-radius:6px;display:inline-block;padding:5px 10px;text-decoration:none}
+    .primary{background:#146654;color:white;border-color:#146654}
+    .muted,#copied{color:#5f6e6b;font-size:13px}
+    textarea,pre{width:100%;margin:0;border:1px solid #e0e5e2;border-radius:6px;background:#f4f7f4;color:inherit;padding:8px 10px;overflow-wrap:anywhere}
+    textarea{font:inherit;min-height:105px;resize:vertical}
+    pre{white-space:pre-wrap;font:13px/1.6 Consolas,monospace}
+    :focus-visible{outline:2px solid #146654;outline-offset:3px}
+  </style>
+</head>
+<body>
+  <header><div class="bar"><b>Research Box</b><a href="/#records">返回工作台</a></div></header>
+  <main>
+    <h1>连接 Agent</h1>
+    <p>两种方式都可连接本机 Research Box。日常让 Agent 记实验，优先选由 Harness 自动启动。</p>
+
+    <section aria-labelledby="give-agent">
+      <h2 id="give-agent">把这句话交给 Agent</h2>
+      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。程序：@@PYTHON@@；参数：-B @@SCRIPT@@ --stdio。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。</textarea>
+      <div class="actions">
+        <button type="button" class="primary" data-copy="agent-prompt">复制给 Agent</button>
+        <a href="/connect.md">打开纯文本安装指南</a>
+        <span id="copied" role="status"></span>
+      </div>
+    </section>
+
+    <section aria-labelledby="stdio-setup">
+      <h2 id="stdio-setup">由 Harness 自动启动 · stdio</h2>
+      <p>网页关着、HTTP 服务未启动时，Agent 仍可记录。</p>
+      <p>Codex</p>
+      <pre id="codex-command" tabindex="0">codex mcp add research-box -- @@PYTHON@@ -B @@SCRIPT@@ --stdio</pre>
+      <div class="actions"><button type="button" data-copy="codex-command">复制 Codex 命令</button>
+        <a class="button" href="/connect/research-box.stdio.cordis.yml">下载 DSH 自动启动配置</a></div>
+      <p class="muted">DSH 可用 <code>dsh web --patch ".\research-box.stdio.cordis.yml"</code> 加载配置。使用其他 profile 时保留自己的 profile 名。</p>
+    </section>
+
+    <section aria-labelledby="http-setup">
+      <h2 id="http-setup">连接已运行的本机服务 · Streamable HTTP</h2>
+      <p>在 Harness 的 MCP 设置中填名称 <code>research-box</code> 和下面的地址。</p>
+      <pre id="mcp-address" tabindex="0">@@ORIGIN@@/mcp</pre>
+      <div class="actions"><button type="button" data-copy="mcp-address">复制 MCP 地址</button>
+        <a class="button" href="/connect/research-box.cordis.yml">下载 DSH HTTP 配置</a></div>
+      <p>Codex</p>
+      <pre id="codex-http-command" tabindex="0">codex mcp add research-box --url @@ORIGIN@@/mcp</pre>
+      <div class="actions"><button type="button" data-copy="codex-http-command">复制 Codex 命令</button></div>
+    </section>
+    <p class="muted">同一 Harness 选一种方式即可。已有连接可直接沿用。添加后按 Harness 提示重载并调用 <code>describe</code> 验证。</p>
+  </main>
+  <script>
+    document.addEventListener('click', async event => {
+      const button = event.target.closest('button[data-copy]');
+      if (!button) return;
+      const target = document.getElementById(button.dataset.copy);
+      const status = document.getElementById('copied');
+      try {
+        await navigator.clipboard.writeText(target.value ?? target.textContent);
+        status.textContent = '已复制：' + button.textContent.replace('复制', '');
+      } catch {
+        target.focus();
+        if (target.select) target.select();
+        else {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        status.textContent = '已选中，请按 Ctrl+C 复制。';
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,9 +1,11 @@
-"""Research Box loopback WebUI and stateless Streamable HTTP MCP."""
+"""Research Box WebUI and MCP over loopback HTTP or stdio."""
 from datetime import datetime
+from html import escape
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Lock, Thread
+from pathlib import Path
+from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -13,8 +15,8 @@ import sys
 import webbrowser
 
 import rb
-from autocheck import AutoCheck, call_model
-from catalogue import DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS, Rejected, ensure
+from catalogue import (SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
+                       Rejected, attachments, ensure)
 
 PORT = 8765
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -22,6 +24,13 @@ COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 TEXT = {"type": "string"}
 POSITIVE = {"type": "integer", "minimum": 1}
+CONNECT_FILES = {
+    "/connect": ("connect.html", "text/html", None),
+    "/connect.md": ("connect.md", "text/plain", None),
+    "/connect/research-box.cordis.yml": ("research-box.cordis.yml", "text/yaml", "research-box.cordis.yml"),
+    "/connect/research-box.stdio.cordis.yml": (
+        "research-box.stdio.cordis.yml", "text/yaml", "research-box.stdio.cordis.yml"),
+}
 
 
 def schema(properties, required=()):
@@ -33,6 +42,7 @@ def action_schema(channel):
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
     typed = dict(rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
+                 type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
@@ -56,11 +66,12 @@ TOOLS = {
                          offset={"type": "integer", "minimum": 0}, limit=POSITIVE))),
     "show": ('读正式 E/R/A 及关联或指定修订。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, rev=POSITIVE), ["id"])),
-    "submit": ('提交事实。示例 {"op":"handoff","request_id":"handoff-1","target":"E001","rev":1,'
+    "submit": ('提交事实并立即收到校验结果。示例 {"op":"handoff","request_id":"handoff-1","target":"E001","rev":1,'
                '"handoff":"已确认输入。下一步发起运行。"}', action_schema("submit")),
-    "suggest": ('提出改进。示例 {"request_id":"idea-1","problem":"难找曲线","example":"三轮未见曲线位置",'
-                '"proposal":"试用固定报告标题"}', action_schema("suggest")),
-    "inbox": ('查建议。示例 {"status":"暂缓"}',
+    "suggest": ('提出 Research Box 工具改进建议。示例 {"request_id":"idea-1","problem":"报告入口难找",'
+                '"example":"归档时每次都要展开运行详情才能找到材料",'
+                '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
+    "inbox": ('查工具改进建议。示例 {"status":"暂缓"}',
               schema(dict(id=TEXT, query=TEXT, status=dict(type="string", enum=["全部", "待审", *DECISIONS])))),
 }
 
@@ -78,17 +89,14 @@ def read_args(name, args, defaults):
 
 
 class App:
-    def __init__(self, model):
+    def __init__(self):
         self.owner_cookie = secrets.token_urlsafe(32)
         self.pending = {}
         self.lock = Lock()
-        self.autocheck = AutoCheck(rb.ROOT, model)
-        self.last_activity = monotonic()
 
     def tool(self, name, args):
         ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
         ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
-        self.last_activity = monotonic()
         if name in ("submit", "suggest"):
             if name == "suggest":
                 args = {"op": "suggest"} | args
@@ -100,7 +108,7 @@ class App:
         if name == "list":
             return rb.list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0, limit=50)))
         if name == "show":
-            return rb.parse_json(rb.show(box, read_args(name, args, dict(rev=None, markdown=False))))
+            return rb.parse_json(rb.show(box, read_args(name, args, dict(rev=None, markdown=False)), legacy=False))
         return {"suggestions": rb.inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
 
     def preview(self, raw):
@@ -114,15 +122,6 @@ class App:
             summary = {}
             route = "samples"
             impact = "工作台将回到空白状态。之后可以新建自己的项目。"
-        elif req.get("op") == "autocheck":
-            req.pop("op")
-            req = self.autocheck.settings(req, box.projects)
-            label = "巡检设置"
-            summary = {k: v for k, v in req.items() if k != "api_key"}
-            if "api_key" in req:
-                summary["credential"] = "更新凭据" if req["api_key"] else "清除凭据"
-            route = "autocheck"
-            impact = ("允许巡检向所选接口发送下面范围的片段。" if req["enabled"] else "暂停后续模型调用。")
         else:
             req["request_id"] = secrets.token_hex(16)
             target = req.get("target")
@@ -130,11 +129,18 @@ class App:
             if isinstance(target, str):
                 row = box.records.get(target.split("/")[0]) or box.suggestions.get(target)
                 label = f"{target} · {row.get('title', row.get('problem', ''))}" if row else target
-            box.apply_current("owner", req, datetime.now().astimezone().isoformat())
+            prior = attachments(box.sections[target]) if isinstance(target, str) and target in box.sections else []
+            box.apply_current("owner", req, datetime.now().astimezone().isoformat(), tool_only=True)
             summary = {k: v for k, v in req.items() if k != "request_id"}
+            if req["op"] in ("update_skill", "withdraw_skill"):
+                old = prior[req["item"] - 1]
+                summary["原 Skill"] = " · ".join(old[k] for k in ("name", "location", "path") if k in old)
             route = "owner"
             impact = {
                 "project": "研究 Agent 可以在这个项目登记实验。",
+                "attach_skill": "将 Git Skill 挂到该资产。仅登记位置，不访问仓库或安装。",
+                "update_skill": "替换当前 Skill 信息。留空的子目录表示仓库根目录，历史修订仍可查。",
+                "withdraw_skill": "从当前资产撤下 Skill。保留历史，不删除本地文件或仓库内容。",
                 "guide": "后续运行可以引用新版说明，历史版本可回看。",
                 "withdraw_guide": "撤下当前说明，保留历史版本供旧运行查看。",
                 "correct": "在原记录旁追加更正及依据。",
@@ -154,9 +160,6 @@ class App:
             pending = self.pending.get(token)
             ensure(pending and pending[0] > monotonic(), "FORBIDDEN", "确认已过期，请重新预览")
             _, route, req = pending
-            if route == "autocheck":
-                del self.pending[token]
-                return dict(ok=True, **self.autocheck.configure(req))
             if route == "samples":
                 ensure(rb.starter_records(rb.load()[0]), "INVALID_STATE", "当前没有示例数据")
                 rb.atomic(rb.ROOT / rb.SAMPLES_DISMISSED, "dismissed\n")
@@ -196,6 +199,46 @@ def rpc(app, msg):
                 structuredContent=result, isError=result.get("ok") is False))
 
 
+def serve_stdio():
+    """Reserve stdout for newline-delimited MCP messages."""
+    app = App()
+    stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+    while line := stdin.readline(BODY_LIMIT + 3):
+        if len(line.removesuffix(b"\n").removesuffix(b"\r")) > BODY_LIMIT:
+            while line and not line.endswith(b"\n"):
+                line = stdin.readline(BODY_LIMIT + 3)
+            response = dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Request too large"))
+        else:
+            try:
+                message = rb.parse_json(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                response = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))
+            else:
+                response = rpc(app, message)
+        if response is not None:
+            try:
+                stdout.write((rb.dump(response) + "\n").encode("utf-8", errors="backslashreplace"))
+                stdout.flush()
+            except BrokenPipeError:
+                return
+
+
+def connection_document(name, media, port):
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe":
+        python = python.with_name("python.exe")
+    content = rb.read(rb.ROOT / "templates" / name).replace("@@ORIGIN@@", f"http://127.0.0.1:{port}")
+    for marker, path in (("@@PYTHON@@", python), ("@@SCRIPT@@", Path(__file__).resolve())):
+        if media == "text/yaml":
+            argument = rb.dump(str(path))
+        else:
+            argument = "'" + str(path).replace("'", "''") + "'"
+            if media == "text/html":
+                argument = escape(argument)
+        content = content.replace(marker, argument)
+    return content
+
+
 def error_details(exc):
     return exc.error if isinstance(exc, Rejected) else dict(
         code="STORE_CONFLICT" if isinstance(exc, OSError) else "INVALID_FIELD", message=str(exc))
@@ -211,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def emit(self, status, content=b"", content_type="application/json; charset=utf-8", cookie=False):
+    def emit(self, status, content=b"", content_type="application/json; charset=utf-8", cookie=False, filename=None):
         if isinstance(content, (dict, list)):
             content = rb.dump(content).encode()
         elif isinstance(content, str):
@@ -223,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         if cookie:
             self.send_header("Set-Cookie", f"{COOKIE}={self.app.owner_cookie}; Path=/; HttpOnly; SameSite=Strict")
         self.end_headers()
@@ -264,19 +309,20 @@ class Handler(BaseHTTPRequestHandler):
             self.boundary()
             target = urlsplit(self.path)
             path = target.path
-            self.app.last_activity = monotonic()
             if path == "/mcp":
                 self.emit(HTTPStatus.METHOD_NOT_ALLOWED)
             elif path == "/api/health":
                 self.emit(200, {"service": "research-box"})
+            elif path in CONNECT_FILES:
+                name, media, download = CONNECT_FILES[path]
+                content = connection_document(name, media, self.server.server_port)
+                self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True), "text/html; charset=utf-8", cookie=True)
             elif path == "/ui.js":
                 self.emit(200, rb.read(rb.ROOT / "templates/web.js"), "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, rb.reader_data(rb.load()[0], web=True))
-            elif path == "/api/autocheck":
-                self.emit(200, self.app.autocheck.public())
             elif path == "/api/markdown":
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
@@ -295,7 +341,6 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             self.boundary(owner=path != "/mcp")
             req = self.body()
-            self.app.last_activity = monotonic()
             if path == "/mcp":
                 version = self.headers.get("MCP-Protocol-Version")
                 ensure(version is None or version in PROTOCOLS, "INVALID_FIELD", "MCP 协议版本不支持")
@@ -306,10 +351,6 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/confirm":
                 ensure(isinstance(req, dict) and set(req) == {"token"}, "INVALID_FIELD", "确认参数无效")
                 self.emit(200, self.app.confirm(req["token"]))
-            elif path == "/api/autocheck/run":
-                ensure(req == {}, "INVALID_FIELD", "立即检查无需参数")
-                ensure(self.app.autocheck.start(), "INVALID_STATE", "巡检未启用或已有检查正在进行")
-                self.emit(202, {"ok": True})
             else:
                 self.emit(404, {"ok": False, "error": {"code": "UNKNOWN_REF", "message": "操作不存在"}})
         except (OSError, ValueError) as exc:
@@ -325,27 +366,26 @@ class Server(ThreadingHTTPServer):
         return client, address
 
 
-def make_server(port=PORT, model=call_model):
+def make_server(port=PORT):
     server = Server(("127.0.0.1", port), Handler)
-    server.app = App(model)
+    server.app = App()
     return server
 
 
 def main(open_browser=False):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=PORT)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--port", type=int, default=PORT)
+    mode.add_argument("--stdio", action="store_true", help="run MCP on stdin/stdout for a local Harness")
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
+    if args.stdio:
+        if args.open or open_browser:
+            parser.error("--open requires HTTP mode")
+        serve_stdio()
+        return
     with make_server(args.port) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
-        stopping = Event()
-
-        def daily():
-            while not stopping.wait(15):
-                if monotonic() - server.app.last_activity >= 10:
-                    server.app.autocheck.start(automatic=True)
-
-        Thread(target=daily, daemon=True).start()
         if open_browser or args.open:
             webbrowser.open(origin + "/")
         if sys.stdout is not None:
@@ -354,8 +394,6 @@ def main(open_browser=False):
             server.serve_forever()
         except KeyboardInterrupt:
             pass
-        finally:
-            stopping.set()
 
 
 if __name__ == "__main__":

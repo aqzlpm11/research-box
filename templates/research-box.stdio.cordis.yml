@@ -1,0 +1,9 @@
+- insert:
+    - id: research-box-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: research_box
+        transport: stdio
+        command: @@PYTHON@@
+        args: ['-B', @@SCRIPT@@, '--stdio']
+        failOnStartupError: true

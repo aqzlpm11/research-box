@@ -1,5 +1,5 @@
 """Derive links from admitted records without reading any registered location."""
-from catalogue import MENTION_LABELS, mentions
+from catalogue import MENTION_LABELS, attachments, mentions
 
 
 def section_mentions(section, legacy=False):
@@ -41,7 +41,7 @@ def index(rows):
                     add(key, item["ref"], "input", role=item["role"])
             for ref in section_mentions(section, legacy=row["id"].startswith("K") or "inputs" not in section):
                 add(key, ref, "mention")
-            for item, report in enumerate(section.get("reports", []), 1):
-                for ref in dict.fromkeys(mentions(report["summary"])):
-                    add(key, ref, "report", item=item, title=report["title"])
+            for item, entry in enumerate(attachments(section), 1):
+                for ref in dict.fromkeys(mentions(entry.get("description", ""))):
+                    add(key, ref, "report", item=item, title=entry["name"])
     return links

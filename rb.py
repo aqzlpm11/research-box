@@ -12,8 +12,9 @@ import tempfile
 import time
 
 from admission import KINDS, NEXT, REF as LEGACY_REF, require
-from catalogue import (Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
-                       Rejected, ensure, short, value)
+from catalogue import (ATTACHMENT_TYPES, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
+                       SUBMIT_TYPES, attachments, check_location,
+                       Rejected, check_report_summary, ensure, is_tool_suggestion, short, value)
 from relations import index
 
 ROOT = Path(__file__).resolve().parent
@@ -130,7 +131,8 @@ def load(until=None):
                 require(event["seq"] == i, "操作顺序不连续")
                 key = (event.get("source", channel), req["request_id"])
                 require(key not in box.requests, "重复请求号")
-                result = dict(box.apply_current(channel, req, at, finding=event.get("finding")),
+                result = dict(box.apply_current(channel, req, at, finding=event.get("finding"),
+                                                tool_only=event.get("tool_only", False)),
                               ok=True, request_id=key[1])
                 require(result == event["receipt"], "回执不匹配")
                 box.requests[key] = (req, result)
@@ -161,6 +163,10 @@ def attach_source(box, event, result):
         item["source"] = event["source"]
         if "finding" in event:
             item["finding"] = event["finding"]
+
+
+def tool_suggestions(box):
+    return [item for item in box.suggestions.values() if is_tool_suggestion(item)]
 
 
 def markdown(row, focus=None):
@@ -203,6 +209,11 @@ def markdown(row, focus=None):
             lines.extend(("", "### " + r["title"], "", "- 摘要：" + r["summary"],
                           "- 位置：" + (literal(r["location"]) if r.get("format") == FORMAT
                                        else r["location"]), "- 经手：" + r["who"]))
+        for item in s.get("attachments", []):
+            lines.extend(("", "### " + literal(item["name"]) + " · " + item["type"], ""))
+            for key, label in (("description", "说明"), ("location", "位置"), ("path", "子目录")):
+                if key in item:
+                    lines.append(f"- {label}：" + literal(item[key]))
     return ("\n".join(lines) + "\n").replace("<", "&lt;").replace("![", r"\![")
 
 
@@ -300,12 +311,23 @@ def starter_records(box):
     return rows
 
 
+def public_section(section, legacy=False):
+    result = dict(section, attachments=attachments(section))
+    if not legacy:
+        result.pop("reports", None)
+    return result
+
+
+def public_row(row, legacy=False):
+    return dict(row, sections=[public_section(s, legacy) for s in row["sections"]])
+
+
 def reader_data(box, web=False):
     starter = starter_records(box) if web else []
     rows = starter or sorted_records(box)
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
-                records=rows, starter=bool(starter), links=index(rows),
-                suggestions=list(box.suggestions.values()), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
+                records=[public_row(r) for r in rows], starter=bool(starter), links=index(rows),
+                suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
 def reader(box, web=False):
@@ -351,7 +373,7 @@ def view_status(box, receipt):
     return receipt
 
 
-def commit(channel, req, confirm=None, *, source=None, finding=None, guard=None):
+def commit(channel, req, confirm=None, *, source=None):
     ensure(isinstance(req, dict), "INVALID_FIELD", "请提交一个 JSON 对象")
     request_id = short("request_id", req.get("request_id"))
     with locked():
@@ -365,16 +387,20 @@ def commit(channel, req, confirm=None, *, source=None, finding=None, guard=None)
         before = views(box)
         if not source:
             inspect(before)
-        if guard:
-            guard(box)
         event = dict(v=FORMAT, seq=len(log.splitlines()) + 1,
                      at=datetime.now().astimezone().isoformat(timespec="seconds"),
                      channel=channel, request=req)
         if source:
             event["source"] = source
-        if finding:
-            event["finding"] = finding
-        result = dict(box.apply_current(channel, req, event["at"], finding=finding), ok=True, request_id=key[1])
+        if req.get("op") in ("suggest", "decide"):
+            event["tool_only"] = True
+        result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
+                      ok=True, request_id=key[1])
+        if req["op"] == "report":
+            check_report_summary(req["summary"])
+            check_location(req["location"])
+        if req["op"] in SKILL_ACTIONS:
+            ensure(source == "web.owner", "FORBIDDEN", "请在 WebUI 资产页确认 Skill 变更")
         if source and "id" in result:
             row = box.records.get(result["id"].split("/")[0])
             if row:
@@ -431,7 +457,8 @@ def describe(box):
     return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions,
                 limits=dict(default=500, **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
-                location_status=LOCATION_STATES, decision=DECISIONS),
+                location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
+                submit_attachment_types=SUBMIT_TYPES),
                 inputs=dict(required=["role"], optional=["ref", "detail", "guide_rev"]))
 
 
@@ -454,7 +481,7 @@ def list_records(box, args):
     return dict(projects=box.projects, records=rows[args.offset:args.offset + args.limit], total=len(rows))
 
 
-def show(box, args):
+def show(box, args, *, legacy=True):
     key = args.id.split("/")[0]
     ensure(args.id in box.sections, "UNKNOWN_REF", "找不到正式编号 " + args.id, ref=args.id)
     if args.rev is not None:
@@ -468,14 +495,16 @@ def show(box, args):
         return markdown(row, focus)
     links = index(box.records.values())
     if focus:
-        record = dict(box.sections[focus], id=focus, experiment=key, project=row["project"], rev=row["rev"])
+        record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
+                      project=row["project"], rev=row["rev"])
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
                  guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
             for item in record.get("inputs", []) if "guide_rev" in item
         ]
         return dump(dict(record, relations=links[focus]))
-    record = dict(row, relations=links[key])
+    record = dict(public_row(row, legacy), relations=links[key])
+    record["attachments"] = record["sections"][0].pop("attachments")
     if key.startswith("E"):
         record["run_relations"] = {s["key"]: links[s["key"]] for s in row["sections"][1:]}
     return dump(record)
@@ -483,7 +512,7 @@ def show(box, args):
 
 def inbox(box, args):
     q = args.query.casefold()
-    return [item for item in reversed(list(box.suggestions.values()))
+    return [item for item in reversed(tool_suggestions(box))
             if (not args.id or args.id == item["id"])
             and (not q or q in dump(item).casefold())
             and (item["decision"] == args.status if args.status and args.status != "全部"
@@ -493,7 +522,7 @@ def inbox(box, args):
 def main():
     parser = Parser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd")
-    for name, help_text in [("submit", "标准输入 JSON，提交事实"), ("suggest", "标准输入 JSON，提交建议"),
+    for name, help_text in [("submit", "标准输入 JSON，提交事实"), ("suggest", "标准输入 JSON，提交工具改进建议"),
                             ("describe", "动作、字段、枚举和项目"),
                             ("check", "只核对账本和正式文件")]:
         sub.add_parser(name, help=help_text)
@@ -507,7 +536,7 @@ def main():
     detail.add_argument("id")
     detail.add_argument("--rev", type=int)
     detail.add_argument("--markdown", action="store_true")
-    ideas = sub.add_parser("inbox", help="按编号、关键词或状态检索建议")
+    ideas = sub.add_parser("inbox", help="按编号、关键词或状态检索工具改进建议")
     ideas.add_argument("id", nargs="?")
     ideas.add_argument("--query", "--keyword", default="")
     ideas.add_argument("--status", choices=["全部", "待审", *DECISIONS])
@@ -541,7 +570,7 @@ def main():
             if args.cmd is None:
                 actual = {path: read(path) for path in before if path.is_file()}
                 publish(box, actual, reader(box))
-            print(f"检查通过 · 正式 {len(box.records)} 条 · 建议 {len(box.suggestions)} 条")
+            print(f"检查通过 · 正式 {len(box.records)} 条 · 工具改进建议 {len(tool_suggestions(box))} 条")
 
 
 def cli(fn):

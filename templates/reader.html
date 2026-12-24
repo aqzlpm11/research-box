@@ -64,7 +64,7 @@ nav small{font-size:12px;margin-left:5px}#list{max-height:calc(100vh - 220px);ov
 .compact details{margin:3px 0 0;padding:0;border:0}
 .compact summary{font-size:12px}
 .compact details p{font-size:12px;margin:3px 0}
-.line{flex-wrap:wrap;gap:5px 12px;font-size:13px;color:var(--muted)}.line .id{font-size:15px;color:var(--green)}.line a{margin-left:auto}
+.line{flex-wrap:wrap;gap:5px 12px;font-size:13px;color:var(--muted)}.line .id{font-size:15px;color:var(--green)}
 .handoff{margin:16px 0 0;padding:15px 18px;background:var(--tint);border-radius:9px}
 .ref{background:#eef5f1;color:var(--green);padding:2px 5px;border-radius:4px;white-space:nowrap}
 .ref:hover{background:#d8ecdf;text-decoration:none}
@@ -106,13 +106,13 @@ main.inbox{display:block;max-width:900px}main.inbox aside{display:none}
 dialog{border:1px solid #c5d5cd;border-radius:14px;max-width:min(620px,94vw);width:100%;max-height:88dvh;padding:22px;color:var(--ink)}
 dialog::backdrop{background:#20332e77}
 .asset-drawer{position:fixed;inset:0 0 0 auto;margin:0;width:min(610px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border-radius:12px 0 0 12px;padding:0;overscroll-behavior:contain}
+.asset-drawer.asset-card{inset:0;margin:auto;width:min(460px,calc(100vw - 28px));height:auto;max-height:min(72dvh,540px);border-radius:12px}
 .asset-drawer::backdrop{background:#1d382c3d}
 .drawer-toolbar{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 16px;background:var(--paper);border-bottom:1px solid var(--line)}
 .drawer-content{padding:12px 16px 20px}
 #drawer-link{font-size:13px}
 dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:#eef4ef;border-radius:8px;padding:12px;font-size:13px}
 .form-error{color:#9f3929;white-space:pre-wrap}
-.review .evidence{border-left:2px solid #b9cec4;margin:8px 0;padding-left:12px}
 @media(max-width:850px){
   main{grid-template-columns:clamp(252px,36vw,330px) minmax(0,1fr);gap:12px}.bar>small{display:none}
 }
@@ -121,7 +121,6 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
   .bar{flex-wrap:wrap}.switch button{padding:6px 10px}.search{padding:7px 10px}input{font-size:16px}
   nav{margin:5px 0}aside{position:static}#list{max-height:195px}
   .panel{margin-top:10px;padding:16px}.handoff{padding:11px}
-  .line a{margin-left:0}
   .compact th,.compact td{padding:5px 6px}.kv th{width:6em}
 }
 </style>
@@ -132,7 +131,7 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
   <path fill="#156853" d="m2 8 14-7 14 7-14 7zM2 11l12.5 6.3v15L2 26z"/>
   <path fill="#4d9e82" d="M17.5 17.3 30 11v15l-12.5 6.3z"/><path stroke="#fff" stroke-width="2" d="m21 20 6-3"/></svg> Research Box</div>
   <div class="spacer"></div><small id="stamp"></small>
-  <div class="switch" aria-label="工作台导航"><button id="records">工作台</button><button id="inbox">建议箱</button></div>
+  <div class="switch" aria-label="工作台导航"><button id="records">工作台</button><button id="inbox">工具改进建议</button></div>
 </div></header>
 <main>
   <aside>
@@ -175,6 +174,12 @@ const field=(r,key)=>r.sections[0].body.split('\n').find(l=>l.startsWith('- '+ke
 const assetType=r=>field(r,'类型')||'其他';
 function ref(key, options){
   return '<a class="ref" href="'+url(key,options)+'">'+key+'</a>';
+}
+function locationText(text){
+  const marker=/^@(A\d+)(?=\s|$)/.exec(text);
+  if(!marker||!byId[marker[1]])return esc(text);
+  return '<a class="ref" data-compact-preview aria-haspopup="dialog" href="'+esc(url(marker[1]))+'">'+
+    marker[0]+'</a>'+esc(text.slice(marker[0].length));
 }
 function rich(text, from){
   let fenced=false;
@@ -275,7 +280,7 @@ function renderLocations(s,plain){
     const latest=item.history.at(-1);
     const history=item.history.filter(check=>check.at||check.basis).map(check=>'<p>'+
       esc([check.at,check.status,check.basis].filter(Boolean).join(' · '))+'</p>').join('');
-    return '<tr><td>'+esc(item.location)+'</td><td class="status-cell">'+esc(latest?.status||'—')+'</td><td>'+
+    return '<tr><td>'+locationText(item.location)+'</td><td class="status-cell">'+esc(latest?.status||'—')+'</td><td>'+
       (history?'<details><summary>查看</summary>'+history+'</details>':'—')+'</td></tr>';
   }).join(''));
 }
@@ -314,12 +319,16 @@ function renderSection(s,focus,guideRev,from){
     text+='<div class="handoff"><strong>更正 · '+esc(correction.at)+'</strong>'+
       facts([['事实',rich(correction.statement,run?s.key:from)],['依据',esc(correction.basis)]])+'</div>';
   }
-  if(s.reports?.length){
-    text+='<details><summary>报告与材料 · '+s.reports.length+' 份</summary><div class="table-scroll">'+
-      '<table class="compact">'+columnHeaders(['报告','摘要','位置'])+'<tbody>'+
-      s.reports.map((r,i)=>'<tr id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><td><strong>'+esc(r.title)+
-         '</strong><small>'+esc(r.who)+'</small></td><td>'+rich(r.summary,run?s.key:from)+'</td><td>'+
-         esc(r.location)+'</td></tr>').join('')+'</tbody></table></div></details>';
+  if(s.attachments?.length){
+    text+='<h3>附件 · '+s.attachments.length+' 份</h3>';
+    s.attachments.forEach((a,i)=>{
+      const fields=[];
+      if(a.description)fields.push(['说明',rich(a.description,run?s.key:from)]);
+      fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
+      if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
+      text+='<details id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
+        esc(a.name)+' · '+esc(a.type)+'</summary>'+facts(fields)+'</details>';
+    });
   }
   if(!run) return (s.label?'<h2 class="divider">'+esc(s.label)+'</h2>':'')+text;
   const color=state==='完成'?'good':['失败','中断'].includes(state)?'bad':'';
@@ -341,8 +350,6 @@ function detail(r,focus,guideRev,from){
     }
     return;
   }
-  const path=r.path;
-  const docUrl=data.web?'/api/markdown?id='+r.id+(data.starter?'&amp;scope=starter':''):path.split('/').map(encodeURIComponent).join('/');
   const [top,...items]=r.sections;
   const isExp=r.id[0]==='E';
   const latest=isExp?items.at(-1):null;
@@ -350,14 +357,14 @@ function detail(r,focus,guideRev,from){
   const recent=latest&&focus!==latest.key?'<p class="note">最新运行 '+ref(latest.key)+
     (latestState?' · '+esc(latestState):'')+'</p>':'';
   $('detail').innerHTML=(from?'<a href="'+url(from)+'">← 返回 '+from+'</a>':'')+
-    '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+(r.rev?' · rev '+r.rev:'')+'<a href="'+docUrl+'" target="_blank" rel="noopener" title="'+esc(path)+'">阅读 Markdown ↗</a></div><h1 id="record-title" tabindex="-1">'+esc(r.title)+'</h1>'+
+    '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+(r.rev?' · rev '+r.rev:'')+'</div><h1 id="record-title" tabindex="-1">'+esc(r.title)+'</h1>'+
     renderSection(top,focus,guideRev,from)+recent+(isExp?'<h2 class="divider">运行记录 <small> &nbsp;'+items.length+' 次</small></h2>':'')+
     items.map(s=>renderSection(s,focus)).join('')+renderRelations(r);
   document.title=r.id+' · '+r.title+' | Research Box';
   window.rbWeb?.detail(r);
 }
 const drawer=$('asset-drawer');
-function openAssetDrawer(link){
+function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview')){
   const [path,query]=link.hash.split('?');
   const match=path.match(/^#records\/(A\d+)(?:\/guide\/(\d+))?$/);
   const record=match&&byId[match[1]];
@@ -365,6 +372,7 @@ function openAssetDrawer(link){
   const guideRev=Number(match[2]);
   const from=new URLSearchParams(query).get('from')||undefined;
   const [top,...more]=record.sections;
+  drawer.classList.toggle('asset-card',compact);
   $('drawer-link').href=url(record.id,{from,guide:guideRev});
   $('drawer-content').innerHTML='<div class="line"><b class="id">'+record.id+'</b>'+esc(assetType(record))+
     (record.rev?' · rev '+record.rev:'')+'</div><h1 id="drawer-title">'+esc(record.title)+'</h1>'+
@@ -379,20 +387,19 @@ function plainClick(event){
   return event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
 }
 function inbox(){
-  document.title='建议箱 · Research Box';
+  document.title='工具改进建议 · Research Box';
   const queue=[...data.suggestions].reverse();
   const pending=queue.filter(s=>s.decision==='待审'||s.decision==='暂缓');
   const done=queue.filter(s=>!pending.includes(s));
   const card=s=>'<section class="review" data-suggestion="'+s.id+'"><span>'+s.id+' · '+s.decision+'</span><h2>'+esc(s.problem)+'</h2><small>'+
-    (s.finding?'内置助手提出，待核实':s.source==='mcp.suggest'?'研究 Agent · '+esc(s.actor):esc(s.actor))+
+    (s.source==='mcp.suggest'?'研究 Agent · '+esc(s.actor):esc(s.actor))+
     ' · '+esc(s.at.slice(0,10))+'</small>'+
-    (s.finding?s.finding.evidence.map(p=>'<p class="evidence"><a href="#records/'+p.record+'">'+p.record+
-       '</a> · '+esc(p.field)+'<br>'+esc(p.text)+'</p>').join(''):'<p>实例　'+esc(s.example)+'</p>')+
+    '<p>实例　'+esc(s.example)+'</p>'+
     '<p>建议　'+esc(s.proposal)+'</p>'+
     (s.reviewed?'<small>'+esc(s.reviewed.slice(0,10))+' · rev '+s.rev+'</small>':'')+
     (s.reason?'<p>决定依据　'+esc(s.reason)+'</p>':'')+'</section>';
-  $('detail').innerHTML='<h1>建议箱</h1><div id="autocheck-tools"></div>'+
-    (pending.length?pending.map(card).join(''):'<p class="divider">暂无待审或暂缓的建议。</p>')+
+  $('detail').innerHTML='<h1>工具改进建议</h1><p class="muted">记录 Research Box 的使用问题和改法。</p>'+
+    (pending.length?pending.map(card).join(''):'<p class="divider">暂无待审或暂缓的工具改进建议。</p>')+
     (done.length?'<details><summary>已审查 · '+done.length+' 条</summary>'+done.map(card).join('')+'</details>':'');
   window.rbWeb?.inbox();
 }
@@ -453,7 +460,7 @@ $('asset-types').onclick=e=>{
 $('detail').addEventListener('click',e=>{
   const link=e.target.closest('a[href^="#"]');
   if(!link||!plainClick(e))return;
-  if(selected?.startsWith('E')&&openAssetDrawer(link)){
+  if((selected?.startsWith('E')||link.hasAttribute('data-compact-preview'))&&openAssetDrawer(link)){
     e.preventDefault();
     return;
   }
@@ -466,7 +473,7 @@ $('drawer-link').onclick=()=>drawer.close();
 $('drawer-content').onclick=e=>{
   const link=e.target.closest('a[href^="#"]');
   if(!link||!plainClick(e))return;
-  if(openAssetDrawer(link))e.preventDefault();
+  if(openAssetDrawer(link,drawer.classList.contains('asset-card')||link.hasAttribute('data-compact-preview')))e.preventDefault();
   else drawer.close();
 };
 $('inbox').textContent+=' '+data.suggestions.filter(s=>['待审','暂缓'].includes(s.decision)).length;

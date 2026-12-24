@@ -3,17 +3,15 @@
   const labels = {
     op: '操作', target: '记录', project: '项目', rev: '当前修订', applies: '适用条件',
     verify: '验收办法', text: '说明正文', source: '固定版本来源', reason: '理由',
-    decision: '决定', statement: '更正内容', basis: '依据', automatic: '自动检查',
-    enabled: '启用巡检', endpoint: '模型接口', model: '模型', projects: '允许的项目',
-    fields: '允许发送的字段', credential: '凭据', title: '标题', purpose: '目的或用途',
-    handoff: '交接', run_state: '运行状态', run_result: '运行结果',
-    report_summary: '材料摘要', version: '业务版本',
+    decision: '决定', statement: '更正内容', basis: '依据',
+    name: '名称', location: 'Git 仓库地址或本地路径', description: '适用场景（可选）',
+    path: '仓库子目录（留空使用根目录）', item: '附件序号',
   };
   const actionNames = {
     project: '新建项目', guide: '发布操作说明', withdraw_guide: '撤下说明',
     correct: '追加更正', decide: '记录决定',
+    attach_skill: '挂载 Skill', update_skill: '修改 Skill', withdraw_skill: '撤下 Skill',
   };
-  let polling;
 
   async function api(path, body) {
     const options = body === undefined ? {} : {
@@ -78,7 +76,7 @@
     const updated = await api('/api/data');
     Object.assign(data, updated);
     $('stamp').textContent = '本机服务 · ' + data.time;
-    $('inbox').textContent = '建议箱 ' + data.suggestions.filter(s => ['待审', '暂缓'].includes(s.decision)).length;
+    $('inbox').textContent = '工具改进建议 ' + data.suggestions.filter(s => ['待审', '暂缓'].includes(s.decision)).length;
     route();
   }
 
@@ -217,6 +215,22 @@
     if (record.id.startsWith('A')) {
       const actions = bar();
       actions.append(button('追加更正', () => correct(record.id)));
+      const editSkill = (skill = {}, item) => ownerForm(item ? 'update_skill' : 'attach_skill',
+        record.id, record.rev, [
+          ['name', {value: skill.name, required: true, limit: 80}],
+          ['location', {value: skill.location, required: true, limit: 1000}],
+          ['path', {value: skill.path, limit: 500}],
+          ['description', {value: skill.description, limit: 500}],
+        ], {item});
+      actions.append(button('挂载 Skill', () => editSkill()));
+      record.sections[0].attachments.forEach((skill, i) => {
+        if (skill.type !== 'skill') return;
+        const item = i + 1;
+        const controls = bar();
+        controls.append(button('修改 Skill', () => editSkill(skill, item)),
+          button('撤下 Skill', () => ownerForm('withdraw_skill', record.id, record.rev, [], {item})));
+        $(record.id + '-report-' + item).append(controls);
+      });
       if (['代码', '环境'].includes(field(record, '类型'))) {
         const section = record.sections[0];
         const current = section.guides?.find(g => g.rev === section.guide_rev);
@@ -238,13 +252,12 @@
   }
 
   function copySuggestion(item) {
-    const refs = [...new Set([...(item.finding?.evidence || []).map(p => p.record),
-      ...[...item.example.matchAll(ids)].map(match => match[1])])];
+    const refs = [...new Set([...item.example.matchAll(ids)].map(match => match[1]))];
     const text = [
-      '请通过 Research Box MCP 核对建议 ' + item.id + '。',
+      '请核对 Research Box 工具改进建议 ' + item.id + '。',
       refs.length ? '相关记录　' + refs.join('、') : '',
       '问题　' + item.problem, '实例　' + item.example, '建议　' + item.proposal,
-      '请核对事实和适用范围，再按正常记录流程提交有依据的更新。',
+      '请复现工具问题，核对适用范围，再提出可验证的改法。',
     ].filter(Boolean).join('\n');
     navigator.clipboard.writeText(text).catch(() => {
       const panel = dialog('复制给 Agent');
@@ -252,101 +265,6 @@
       panel.actions.append(button('关闭', () => panel.el.close()));
       input.select();
     });
-  }
-
-  function checks(form, name, values, selected) {
-    const fieldset = document.createElement('fieldset');
-    const legend = document.createElement('legend');
-    legend.textContent = labels[name];
-    const options = document.createElement('div');
-    options.className = 'choices';
-    for (const val of values) {
-      const label = document.createElement('label');
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.name = name;
-      check.value = val;
-      check.checked = selected.includes(val);
-      label.append(check, ' ' + (labels[val] || val));
-      options.append(label);
-    }
-    fieldset.append(legend, options);
-    form.append(fieldset);
-  }
-
-  function settings(status) {
-    const cfg = status.config;
-    const {form, actions} = formPanel('巡检设置', form => {
-      const values = new FormData(form);
-      const req = {op: 'autocheck', enabled: form.elements.enabled.checked,
-        automatic: form.elements.automatic.checked, endpoint: values.get('endpoint').trim(),
-        model: values.get('model').trim(), projects: values.getAll('projects'), fields: values.getAll('fields')};
-      const credential = values.get('api_key');
-      if (credential || form.elements.clear_key.checked) req.api_key = credential;
-      return req;
-    });
-    control(form, 'enabled', {type: 'checkbox', value: cfg.enabled});
-    control(form, 'automatic', {type: 'checkbox', value: cfg.automatic});
-    control(form, 'endpoint', {value: cfg.endpoint, limit: 500});
-    control(form, 'model', {value: cfg.model, limit: 500});
-    control(form, 'api_key', {type: 'password', limit: 500}).autocomplete = 'new-password';
-    control(form, 'clear_key', {type: 'checkbox'});
-    form.elements.api_key.parentNode.firstChild.textContent = status.has_key ? 'API 凭据（留空保留）' : 'API 凭据（可选）';
-    form.elements.clear_key.parentNode.firstChild.textContent = '清除现有凭据';
-    checks(form, 'projects', data.projects, cfg.projects);
-    checks(form, 'fields', status.allowed_fields, cfg.fields);
-    form.append(actions);
-  }
-
-  async function showAutocheck() {
-    const host = $('autocheck-tools');
-    if (!host) return;
-    clearTimeout(polling);
-    try {
-      const status = await api('/api/autocheck');
-      if (!host.isConnected) return;
-      const actions = bar();
-      const label = document.createElement('strong');
-      label.textContent = 'AutoCheck · ' + (status.running ? '检查中' :
-        !status.config.enabled ? '未启用' : status.config.automatic ? '自动检查已开' : '手动检查');
-      actions.append(label, button('设置', () => settings(status)));
-      const run = button('立即检查', async () => {
-        run.disabled = true;
-        try {
-          await api('/api/autocheck/run', {});
-          await showAutocheck();
-        } catch (error) {
-          note.textContent = error.message;
-          run.disabled = false;
-        }
-      });
-      run.disabled = status.running || !status.config.enabled;
-      actions.append(run);
-      const note = document.createElement('p');
-      note.className = 'muted';
-      const last = status.last;
-      note.textContent = last ? last.projects.join('、') + ' · ' + last.at.slice(0, 16).replace('T', ' ') +
-        ' / 没有发现 ' + last.clear + ' · 提出 ' + last.flag + ' · 无法判断 ' + last.unsure +
-        ' · 未检查 ' + last.unchecked + ' · 已有建议 ' + last.reused +
-        (last.notice ? ' · ' + last.notice : '') : '尚无巡检结果';
-      if (last?.reasons) {
-        const reason = Object.entries(last.reasons).map(([label, count]) => label + ' ' + count).join('，');
-        if (reason) note.textContent += '。' + reason;
-      }
-      host.replaceChildren(actions, note);
-      if (status.running) polling = setTimeout(async () => {
-        if (mode !== 'inbox') return;
-        try {
-          const latest = await api('/api/autocheck');
-          if (latest.running) await showAutocheck();
-          else await refresh();
-        } catch (error) {
-          note.textContent = error.message;
-        }
-      }, 800);
-    } catch (error) {
-      host.textContent = error.message;
-    }
   }
 
   function inbox() {
@@ -363,11 +281,15 @@
       actions.append(button('复制给 Agent', () => copySuggestion(item)));
       host.append(actions);
     }
-    void showAutocheck();
   }
 
   window.rbWeb = {projects, detail, inbox, startProject};
   $('stamp').textContent = '本机服务 · ' + data.time;
+  const connect = document.createElement('a');
+  connect.className = 'action-button';
+  connect.href = '/connect';
+  connect.textContent = '连接 Agent';
+  $('stamp').after(connect);
   $('stamp').after(button('刷新', async () => {
     try {
       await refresh();

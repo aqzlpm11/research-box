@@ -1,6 +1,8 @@
 """Admission rules for format 2. Format 1 remains in admission.py for replay."""
 from datetime import date, datetime
 import re
+from pathlib import PureWindowsPath
+from urllib.parse import urlsplit
 
 from admission import Box as LegacyBox, KINDS, LIMIT, NEXT, norm
 
@@ -10,6 +12,9 @@ REF = re.compile(rf"@({RUN_ID}|{RECORD_ID})(?![\w/])", re.ASCII)
 ROLES = ("代码", "环境", "数据", "模型", "测试集", "评测方法", "上次运行", "其他")
 LOCATION_STATES = ("未核验", "已核验", "暂不可达", "已失效")
 DECISIONS = ("采纳", "暂缓", "不采纳")
+SUBMIT_TYPES = ("document", "report", "image", "script", "other")
+ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
+SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 SCHEMAS = {
     "submit": {
         "experiment": ("project title purpose handoff", ""),
@@ -19,19 +24,23 @@ SCHEMAS = {
         "update": ("target rev state result handoff", "inputs method"),
         "handoff": ("target rev handoff", ""),
         "report": ("target rev title summary location", ""),
+        "attach": ("target rev name type location", "description path"),
     },
     "suggest": {"suggest": ("problem example proposal", "")},
     "owner": {
         "project": ("project", ""),
+        "attach_skill": ("target rev name location", "description path"),
+        "update_skill": ("target rev item name location", "description path"),
+        "withdraw_skill": ("target rev item", ""),
         "guide": ("target rev applies verify", "text source"),
         "withdraw_guide": ("target rev reason", ""),
         "decide": ("target rev decision", "reason"),
         "correct": ("target rev statement basis", ""),
     },
 }
-LIMITS = LIMIT | {"request_id": 100, "text": 4000, "ref": 32, "role": 12, "status": 12}
+LIMITS = LIMIT | {"request_id": 100, "text": 4000, "ref": 32, "role": 12, "status": 12, "name": 80}
 MENTION_FIELDS = {
-    "purpose", "handoff", "method", "result", "summary", "applies", "verify", "text", "statement",
+    "purpose", "handoff", "method", "result", "summary", "description", "applies", "verify", "text", "statement",
 }
 MENTION_LABELS = {"目的", "交接", "用途", "做法", "结果"}
 
@@ -84,9 +93,10 @@ def validate(channel, req):
     required = set(required.split()) | {"op", "request_id"}
     unknown = req.keys() - required - set(optional.split()) - {"actor"}
     missing = required - req.keys()
-    ensure(not (unknown or missing), "INVALID_FIELD", f"缺少 {sorted(missing)}，未开放 {sorted(unknown)}")
+    ensure(not (unknown or missing), "INVALID_FIELD", f"缺少 {sorted(missing)}，未开放 {sorted(unknown)}",
+           missing_fields=sorted(missing), unknown_fields=sorted(unknown))
     for name, value in req.items():
-        if name == "rev":
+        if name in ("rev", "item"):
             positive(name, value)
         elif name == "inputs":
             ensure(isinstance(value, list), "INVALID_FIELD", "inputs 必须是数组", field=name)
@@ -111,6 +121,86 @@ def validate(channel, req):
             valid_date = False
         ensure(valid_date, "INVALID_FIELD", "occurred_at 请填写 ISO 日期、时间或未知", field="occurred_at")
     return op
+
+
+def check_report_summary(summary):
+    text = norm(summary).rstrip(".。!?;:，、")
+    location_only = re.fullmatch(
+        r"(?:详情|详)?(?:请)?(?:见|参见|参考)(?:下方|以下)?(?:附件|报告|原文|链接|文档|日志|材料)\d*", text)
+    ensure(not location_only, "INVALID_FIELD", "报告摘要请补一句实际观察，例如两组各覆盖多少样本。",
+           field="summary")
+
+
+def attachments(section):
+    # Keep old report receipts and Markdown byte-compatible during replay.
+    items = list(section.get("attachments", []))
+    for i, r in enumerate(section.get("reports", [])):
+        items.insert(r.get("index", i), dict(type="report", name=r["title"],
+                                             description=r["summary"], location=r["location"]))
+    return items
+
+
+def check_location(location, skill=False):
+    ensure(not re.search(r"(?i)(?:[?&](?:[\w.-]*(?:signature|token|credential)|sig|api[_-]?key|password)=|"
+                         r"://[^/?#\s]*:[^/?#\s]*@|https?://[^/?#\s]*@)", location),
+           "INVALID_FIELD", "位置不能包含凭据或签名链接", field="location")
+    if not skill:
+        return
+    valid = not location.startswith("-") and "::" not in location
+    if "://" in location:
+        try:
+            url = urlsplit(location)
+            valid = (url.scheme in {"https", "http", "git", "ssh", "file"}
+                     and (url.hostname or url.scheme == "file") and url.path.strip("/")
+                     and not url.query and not url.fragment and not re.search(r"\s", location)
+                     and url.port != 0)
+        except ValueError:
+            valid = False
+    elif ":" in location and not PureWindowsPath(location).drive:
+        valid = valid and re.fullmatch(r"(?:[\w.-]+@)?[\w.-]+:[^:\s].*", location)
+    ensure(valid, "INVALID_FIELD", "请填写 Git 仓库地址或本地路径", field="location")
+
+
+def change_attachment(section, req):
+    op = req["op"]
+    kind = req.get("type", "skill")
+    ensure(kind != "skill" or op in SKILL_ACTIONS, "FORBIDDEN", "Skill 仅由库主在资产页确认")
+    ensure(kind in ATTACHMENT_TYPES, "INVALID_FIELD", "附件类型未开放", field="type")
+    items = attachments(section)
+    extra = section.setdefault("attachments", [])
+    number = req.get("item", len(items) + 1)
+    if "item" in req:
+        ensure(number <= len(items) and items[number - 1]["type"] == "skill",
+               "INVALID_FIELD", "请选择当前资产上的 Skill", field="item")
+        # Only assets have Skills. Legacy reports belong to experiments and runs.
+        if op == "withdraw_skill":
+            extra.pop(number - 1)
+            return number
+    entry = dict(type=kind, name=req["name"], location=req["location"])
+    check_location(entry["location"], kind == "skill")
+    if "description" in req:
+        entry["description"] = req["description"]
+    if "path" in req:
+        path = PureWindowsPath(req["path"])
+        ensure(not path.anchor and ".." not in path.parts and ":" not in req["path"],
+               "INVALID_FIELD", "子路径必须为相对路径且不能包含 ..", field="path")
+        if path.parts:
+            entry["path"] = path.as_posix()
+    for i, old in enumerate(items, 1):
+        if i == number:
+            ensure(old != entry, "DUPLICATE", "Skill 未变化", item=i)
+        else:
+            ensure(any(old.get(k) != entry.get(k) for k in ("type", "location", "path")),
+                   "DUPLICATE", "该附件已登记", id=req["target"], item=i)
+    if "item" in req:
+        extra[number - 1] = entry
+    else:
+        extra.append(entry)
+    return number
+
+
+def is_tool_suggestion(item):
+    return item.get("source") != "autocheck" and "finding" not in item
 
 
 def value(section, label):
@@ -210,12 +300,12 @@ class Box(LegacyBox):
         ensure(req["rev"] == rev, "REV_CONFLICT", f"{row['id']} 已更新，请重读", current_rev=rev)
         return row
 
-    def apply_current(self, channel, req, at, *, finding=None):
+    def apply_current(self, channel, req, at, *, finding=None, tool_only=False):
         op = validate(channel, req)
         actor = "库主" if channel == "owner" else req.get("actor", "未署名")
         who = at[:10] + " · " + actor + ("" if channel == "owner" else "（自报）")
         if op in {"suggest", "decide"}:
-            return self.review(req, at, actor, finding)
+            return self.review(req, at, actor, finding, tool_only)
         for name in MENTION_FIELDS & req.keys():
             self.check_refs(req[name])
         if op == "project":
@@ -233,11 +323,10 @@ class Box(LegacyBox):
             return self.create_asset(req, at, who)
         return self.change(req, at, who)
 
-    def review(self, req, at, actor, finding=None):
+    def review(self, req, at, actor, finding, tool_only):
         if req["op"] == "suggest":
             for item in reversed(list(self.suggestions.values())):
-                if finding and item.get("finding"):
-                    # The internal review already compares cited evidence under the write lock.
+                if (tool_only and not is_tool_suggestion(item)) or (finding and item.get("finding")):
                     continue
                 if (norm(item["problem"]) == norm(req["problem"])
                         and (item["decision"] in {"待审", "暂缓"}
@@ -249,6 +338,7 @@ class Box(LegacyBox):
             self.suggestions[key] = dict(req, id=key, actor=actor, at=at, decision="待审", reason="", rev=1)
             return dict(id=key, rev=1, decision="待审")
         item = self.target(req, "S[0-9]{3,}", suggestion=True)
+        ensure(not tool_only or is_tool_suggestion(item), "UNKNOWN_REF", "找不到该工具改进建议", ref=item["id"])
         ensure(item["decision"] in {"待审", "暂缓"}, "INVALID_STATE", "此建议已审结")
         ensure(req["decision"] in DECISIONS, "INVALID_FIELD", "请选择采纳、暂缓或不采纳", field="decision")
         change = dict(decision=req["decision"], reason=req.get("reason", ""), reviewed=at)
@@ -276,22 +366,31 @@ class Box(LegacyBox):
         asset = r"A[0-9]{3,}"
         experiment = r"E[0-9]{3,}"
         patterns = dict(location=asset, guide=asset, withdraw_guide=asset,
+                        attach=f"(?:{asset}|{experiment}|{RUN_ID})",
                         correct=f"(?:{asset}|{RUN_ID})", report=f"(?:{experiment}|{RUN_ID})",
                         run=experiment, update=RUN_ID, handoff=experiment)
+        patterns.update(dict.fromkeys(SKILL_ACTIONS, asset))
         row = self.target(req, patterns[op])
         section, top = self.sections[target], row["sections"][0]
         rev = row["rev"] + 1
         receipt = dict(id=target, rev=rev)
         if op == "location":
             self.save_location(row, req, at, who)
+        elif op == "attach" or op in SKILL_ACTIONS:
+            receipt["item"] = change_attachment(section, req)
         elif op == "report":
             reports = section.setdefault("reports", [])
-            for index, report in enumerate(reports, 1):
-                ensure(norm(report["title"]) != norm(req["title"]) and report["location"] != req["location"],
+            items = attachments(section)
+            for index, report in enumerate(items, 1):
+                if report["type"] != "report" or report.get("path"):
+                    continue
+                ensure(norm(report["name"]) != norm(req["title"]) and report["location"] != req["location"],
                        "DUPLICATE", "同一处已有同名或同位置材料", id=target, item=index)
-            reports.append(dict(title=req["title"], summary=req["summary"], location=req["location"],
-                                who=who, format=2))
-            receipt["item"] = len(reports)
+            report = dict(title=req["title"], summary=req["summary"], location=req["location"], who=who, format=2)
+            if len(items) != len(reports):
+                report["index"] = len(items)
+            reports.append(report)
+            receipt["item"] = len(items) + 1
         elif op == "correct":
             section.setdefault("corrections", []).append(dict(statement=req["statement"], basis=req["basis"], at=at))
         elif op in {"guide", "withdraw_guide"}:
