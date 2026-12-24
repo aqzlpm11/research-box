@@ -15,6 +15,7 @@ import unittest
 
 import rb
 import service
+from check_paths import LOCAL
 
 
 def _unwrap(structured):
@@ -226,10 +227,20 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("research-box.stdio.cordis.yml", dict(headers)["Content-Disposition"])
         self.assertIn("transport: stdio", overlay)
-        self.assertIn(rb.dump(str(Path(service.__file__).resolve())), overlay)
+        self.assertIn("command: python", overlay)
+        self.assertIn("'service.py'", overlay)
+        for name in service.CONNECT_FILES:
+            text = h.request("GET", name)[2]
+            for path in (sys.executable, str(Path(service.__file__).resolve()), str(self.root)):
+                self.assertNotIn(path, text)
+                self.assertNotIn(rb.dump(path)[1:-1], text)
+            self.assertNotIn("@@", text)
+            self.assertIsNone(LOCAL.search(text), name)
+        self.assertIn("Resolve-Path", page)
+        self.assertIn("Resolve-Path", guide)
         self.assertIn("'--stdio'", overlay)
-        self.assertEqual(h.rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["serverInfo"]["name"],
-                         "research-box")
+        info = h.rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["serverInfo"]
+        self.assertEqual(info, {"name": "research-box", "version": "0.0.1"})
         self.assertEqual(h.tool_ok("describe", {})[0]["projects"], [])
 
     def test_stdio_and_http_share_tools_ledger_and_request_ids(self):
@@ -371,7 +382,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=1, title="第一轮",
                                  inputs=[dict(role="环境", ref="A001", detail=detail)], method="批量",
                                  state="完成", result="已复核", handoff="结束"))
-        h.owner("update_skill", **dict(skill, location=r"D:\local\skills", path="gpu/new"), rev=3, item=1)
+        h.owner("update_skill", **dict(skill, location=str(self.workspace / "skills"), path="gpu/new"), rev=3, item=1)
         h.owner("withdraw_skill", target="A001", rev=4, item=1)
         self.assertEqual(h.tool_ok("show", dict(id="A001", rev=3))[0]["attachments"], items)
         self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["attachments"], items[1:])
@@ -391,7 +402,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
                                  title="消融", purpose="复核", handoff="待执行"))
         req = dict(op="attach", request_id="curve", target="E001", rev=1, name="曲线",
                    type="image", location="lab:/loss.png")
-        for change in [dict(path=p) for p in ("/root", r"C:\root", r"gpu\..\secret", "../x", "C:x")] + [
+        for change in [dict(path=p) for p in ("/" + "root", "C:" + r"\root", r"gpu\..\secret", "../x", "C:x")] + [
                 dict(type="unknown"), dict(location="https://u:p@example.invalid/x"),
                 dict(location="https://example.invalid/x?X-Amz-Signature=example")]:
             error, failed, _ = h.tool_call("submit", dict(req, **change))

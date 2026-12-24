@@ -149,7 +149,7 @@ E 的首屏只有标题、目的和交接。交接的第一句写已经确认的
 
 人通过 WebUI 操作，外部 Agent 通过 MCP 调用。只维护一套业务动作，不为人保留 CLI 产品入口。下表的动作名对应服务能力，WebUI 用按钮和表单调用。MCP 只发布前六个工具，`submit` 用 `op` 选择第 5.3 节的动作。工具描述中自带参数结构和一条最小示例。提交校验见第 7 节。
 
-MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `service.py --stdio`，HTTP 使用本机服务的 `/mcp`。两种传输共享工具、请求防重和账本。WebUI 的「连接 Agent」打开 `/connect`，可复制话术或下载两种方式的 DSH 配置。Agent 可读取 `/connect.md`。生成的配置使用实际安装路径或端口。安装和重载由 Harness 完成，通过 `describe` 校验连接。
+MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `service.py --stdio`，HTTP 使用本机服务的 `/mcp`。两种传输共享工具、请求防重和账本。WebUI 的「连接 Agent」打开 `/connect`，可复制话术或下载两种方式的 DSH 配置。Agent 可读取 `/connect.md`。连接文档只代入回环地址和端口。stdio 使用通用的 python 命令，脚本位置由使用者在本机解析。安装和重载由 Harness 完成，通过 `describe` 校验连接。
 
 | 入口 | 调用方 | 用途 |
 |---|---|---|

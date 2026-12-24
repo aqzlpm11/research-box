@@ -36,7 +36,7 @@
 
     <section aria-labelledby="give-agent">
       <h2 id="give-agent">把这句话交给 Agent</h2>
-      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。程序：@@PYTHON@@；参数：-B @@SCRIPT@@ --stdio。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。</textarea>
+      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。请在本机确认 Research Box 仓库位置和可用的 Python 3.10+，用 python -B service.py --stdio 启动。将 service.py 解析为该仓库内的完整路径，仅写入本机配置。找不到仓库时请先问我。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。</textarea>
       <div class="actions">
         <button type="button" class="primary" data-copy="agent-prompt">复制给 Agent</button>
         <a href="/connect.md">打开纯文本安装指南</a>
@@ -47,11 +47,11 @@
     <section aria-labelledby="stdio-setup">
       <h2 id="stdio-setup">由 Harness 自动启动 · stdio</h2>
       <p>网页关着、HTTP 服务未启动时，Agent 仍可记录。</p>
-      <p>Codex</p>
-      <pre id="codex-command" tabindex="0">codex mcp add research-box -- @@PYTHON@@ -B @@SCRIPT@@ --stdio</pre>
+      <p>在 Research Box 仓库根目录用 PowerShell 运行。请先确认 Harness 能找到 Python 3.10+。命令会在本机解析脚本路径。</p>
+      <pre id="codex-command" tabindex="0">codex mcp add research-box -- python -B (Resolve-Path -LiteralPath ./service.py).Path --stdio</pre>
       <div class="actions"><button type="button" data-copy="codex-command">复制 Codex 命令</button>
         <a class="button" href="/connect/research-box.stdio.cordis.yml">下载 DSH 自动启动配置</a></div>
-      <p class="muted">DSH 可用 <code>dsh web --patch ".\research-box.stdio.cordis.yml"</code> 加载配置。使用其他 profile 时保留自己的 profile 名。</p>
+      <p class="muted">DSH 配置中的 service.py 相对于启动目录。请从仓库根目录启动，或在下载的副本中填入脚本完整路径。可用 <code>dsh web --patch ".\research-box.stdio.cordis.yml"</code> 加载配置。使用其他 profile 时保留自己的 profile 名。</p>
     </section>
 
     <section aria-labelledby="http-setup">

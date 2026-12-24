@@ -4,6 +4,6 @@
       config:
         serverName: research_box
         transport: stdio
-        command: @@PYTHON@@
-        args: ['-B', @@SCRIPT@@, '--stdio']
+        command: python
+        args: ['-B', 'service.py', '--stdio']
         failOnStartupError: true

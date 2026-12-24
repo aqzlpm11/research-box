@@ -54,7 +54,7 @@ class LegacyLibrary(unittest.TestCase):
                             purpose="复核旧投影", handoff="待运行")),
             ("submit", dict(op="asset", actor="甲", kind="数据", title="样本", purpose="测试",
                             version="v1", location="lab:/source")),
-            ("submit", dict(op="location", actor="甲", target="A001", rev=1, location="D:/copy")),
+            ("submit", dict(op="location", actor="甲", target="A001", rev=1, location="./copy")),
             ("submit", dict(op="run", actor="乙", target="E001", rev=1, title="训练",
                             inputs="样本", method="默认参数", state="进行中",
                             result="job-1", handoff="等日志")),
@@ -130,7 +130,7 @@ class LegacyCompatibilityTests(LegacyLibrary):
         self.assertNotIn("曲线", old_obj["body"])
         a_old = json.loads(run_show("A001", rev=1))
         self.assertEqual(len(a_old["sections"][0]["body"].splitlines()), 4)
-        self.assertNotIn("D:/copy", a_old["sections"][0]["body"])
+        self.assertNotIn("./copy", a_old["sections"][0]["body"])
         k_json = json.loads(run_show("K001"))
         self.assertEqual(k_json["id"], "K001")
         self.assertEqual(k_json["title"], "检查样本")

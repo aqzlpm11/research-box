@@ -1,0 +1,16 @@
+name: Portability
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  paths:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python check_paths.py --staged
+      - run: python -m unittest test_paths test_service.ServiceAcceptanceT13.test_connection_guide_matches_mcp_on_selected_port

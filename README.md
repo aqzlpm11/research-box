@@ -25,7 +25,7 @@
 
 ## 让研究 Agent 使用
 
-打开 [连接 Agent](http://127.0.0.1:8765/connect)，点「复制给 Agent」，或直接给本机 Agent [纯文本安装指南](http://127.0.0.1:8765/connect.md)。两种方式共用本机账本。日常记录可选 stdio，由 Harness 运行 `python -B service.py --stdio`，配置时使用本机解释器和脚本的绝对路径。需要连接已运行的服务时可选 Streamable HTTP。页面提供两种方式的 Codex 命令和 DSH 配置。
+打开 [连接 Agent](http://127.0.0.1:8765/connect)，点「复制给 Agent」，或直接给本机 Agent [纯文本安装指南](http://127.0.0.1:8765/connect.md)。两种方式共用本机账本。日常记录可选 stdio，由 Harness 运行 `python -B service.py --stdio`，请确认 Harness 可以找到 Python 3.10+。从仓库根目录运行连接页上的 PowerShell 命令，脚本路径仅在使用者本机解析。需要连接已运行的服务时可选 Streamable HTTP。页面提供两种方式的 Codex 命令和 DSH 配置。
 
 Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端口时，从对应工作台进入「连接 Agent」。配置后先调用 `describe` 验证。Agent 还可以使用 `list`、`show`、`submit`、`suggest` 和 `inbox`。把业务仓 `AGENTS.md` 中的记录要求指到本库的 [Agent 规约](AGENTS.md)。
 
@@ -72,6 +72,25 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 - `python rb.py check` 重放历史，核对正式 Markdown 和阅读页的生成校验。若回执带有 `view_status=stale`，用 `show` 查已入账状态，再运行 `python rb.py`。刷新可重建缺失副本、更新已通过校验的旧页面，或修复正好落后一版且内容与历史一致的 Markdown。手工冲突和旧版未带校验的页面请先移到库外保留。账本异常请用可信备份恢复。
 - `python -B -m unittest -v` 在临时空库运行回归测试。发号和提交串行执行，异常中止若遗留 `.rb.lock`，先确认没有活跃写入者。
 - WebUI 以已提交账本为准。`index.html` 是本地离线快照。报告和资产地址按文字显示。维护命令与旧历史读取器保留给库主恢复和测试。
+
+## 本机路径检查
+
+代码、示例、测试和共享配置使用相对路径或运行时解析的路径。连接页、复制文案和下载模板不得输出服务端的解释器或仓库目录。个人安装路径只写入本机客户端配置。
+
+在仓库根目录运行 `python check_paths.py` 检查已跟踪的工作区文件，运行 `python check_paths.py --staged` 检查完整暂存区。扫描覆盖 Windows 盘符、UNC、文件 URI 和常见 Unix 绝对路径。它按文本模式匹配，无法判断所有动态拼接的路径。连接页另有 HTTP 响应测试。
+
+支持 `git hook list` 的 Git 可在每个克隆中执行以下命令。配置仅作用于该仓库，保留已有的密钥检查。
+
+```sh
+git config --local hook.research-box-paths-commit.command "python check_paths.py --staged"
+git config --local hook.research-box-paths-commit.event pre-commit
+git config --local hook.research-box-paths-push.command "python check_paths.py --push"
+git config --local hook.research-box-paths-push.event pre-push
+git hook list pre-commit
+git hook list pre-push
+```
+
+提交前检查暂存区，推送前检查待推送的提交快照。GitHub Actions 的 Portability 工作流检查检出版本和连接文档，不依赖开发者安装本地钩子。
 
 ## 权限边界
 

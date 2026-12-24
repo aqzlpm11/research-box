@@ -1,10 +1,8 @@
 """Research Box WebUI and MCP over loopback HTTP or stdio."""
 from datetime import datetime
-from html import escape
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
@@ -181,7 +179,7 @@ def rpc(app, msg):
     if method == "initialize":
         version = params.get("protocolVersion")
         return dict(reply, result=dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[0],
-                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version="1.0")))
+                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version="0.0.1")))
     if method == "ping":
         return dict(reply, result={})
     if method == "tools/list":
@@ -223,20 +221,9 @@ def serve_stdio():
                 return
 
 
-def connection_document(name, media, port):
-    python = Path(sys.executable)
-    if python.name.lower() == "pythonw.exe":
-        python = python.with_name("python.exe")
-    content = rb.read(rb.ROOT / "templates" / name).replace("@@ORIGIN@@", f"http://127.0.0.1:{port}")
-    for marker, path in (("@@PYTHON@@", python), ("@@SCRIPT@@", Path(__file__).resolve())):
-        if media == "text/yaml":
-            argument = rb.dump(str(path))
-        else:
-            argument = "'" + str(path).replace("'", "''") + "'"
-            if media == "text/html":
-                argument = escape(argument)
-        content = content.replace(marker, argument)
-    return content
+def connection_document(name, port):
+    template = rb.read(rb.ROOT / "templates" / name)
+    return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}")
 
 
 def error_details(exc):
@@ -315,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, {"service": "research-box"})
             elif path in CONNECT_FILES:
                 name, media, download = CONNECT_FILES[path]
-                content = connection_document(name, media, self.server.server_port)
+                content = connection_document(name, self.server.server_port)
                 self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True), "text/html; charset=utf-8", cookie=True)
