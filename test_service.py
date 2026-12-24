@@ -424,17 +424,22 @@ class ServiceAcceptanceT13(unittest.TestCase):
         calls = [rpc_message(i, "tools/call", name="submit", arguments=req)
                  for i, req in enumerate((edit, delete), 1)]
         calls.append(rpc_message(3, "tools/call", name="list", arguments=dict(deleted=True)))
+        for i, kind in enumerate(["环境", "模型"], 4):
+            calls.append(rpc_message(i, "tools/call", name="submit",
+                                     arguments=dict(op="asset", request_id=f"stdio-{i}", kind=kind, markdown="# " + kind)))
         result = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
                                 input="\n".join(calls) + "\n", capture_output=True, encoding="utf-8",
                                 timeout=10, cwd=self.workspace, check=True)
-        edited, deleted, trash = [json.loads(line)["result"]["structuredContent"]
+        edited, deleted, trash, env, missing = [json.loads(line)["result"]["structuredContent"]
                                   for line in result.stdout.splitlines()]
+        self.assertEqual(env["id"], "A001")
+        self.assertEqual(missing["error"]["code"], "INVALID_FIELD")
         self.assertEqual(edited["rev"], 2)
         self.assertEqual(trash["records"][0]["occurred_at"], "2025-03-01")
         self.assertEqual(self.harness.tool_ok("submit", delete)[0], deleted)
         self.assertTrue(self.harness.tool_ok("show", {"id": "E001"})[0]["deleted"])
         self.harness.tool_ok("submit", dict(op="restore", target="E001", rev=3, request_id="http-restore"))
-        self.assertEqual(self.harness.tool_ok("list", {})[0]["total"], 1)
+        self.assertEqual(self.harness.tool_ok("list", {})[0]["total"], 2)
 
     def add_starter_fixture(self):
         shutil.copytree(self.old_root / "examples", self.root / "examples")
@@ -803,6 +808,138 @@ class ServiceAcceptanceT13(unittest.TestCase):
         (source / "SKILL.md").write_text("updated", encoding="utf-8")
         install_skill.install(self.workspace)
         self.assertEqual((self.workspace / "research-box/SKILL.md").read_text(), "updated")
+
+    def test_environment_assets(self):
+        self.open_project()
+        h = self.harness
+        self.send("asset", kind="环境", markdown="# 共享训练池")
+        self.reject("INVALID_FIELD", op="asset", kind="模型", markdown="# 模型")
+        self.reject("INVALID_FIELD", op="asset", kind="环境", title="含签名", location="https://example.invalid/?sig=example")
+        self.send("location", target="A001", rev=1, location="west", status="未核验")
+        self.send("location", target="A001", rev=2, location="west", status="已核验", basis="示例")
+        self.send("edit", target="A001", rev=3, changes=dict(locations=["east", "west"]))
+        self.send("edit", target="A001", rev=4, changes=dict(location="south"))
+        self.send("edit", target="A001", rev=5, changes=dict(locations=[]))
+        old = h.tool_ok("show", dict(id="A001", rev=5))[0]["sections"][0]["locations"]
+        self.assertEqual(old[0]["location"], "south")
+        self.assertEqual(old[1]["history"][-1]["status"], "已核验")
+        self.assertFalse(h.tool_ok("list", dict(query="west"))[0]["total"])
+        self.reject("INVALID_FIELD", op="edit", target="A001", rev=6, changes={"kind": "数据"})
+        h.owner("attach_skill", target="A001", rev=6, name="查询", location="https://example.invalid/example.git")
+        self.send("edit", target="A001", rev=7, changes=dict(markdown="# 新名称"))
+        h.owner("project", project="其他")
+        for i, project in enumerate((self.project, "其他"), 1):
+            self.send("experiment", project=project, markdown="# 问题" + (" @A001" if i == 1 else ""))
+            self.send("run", target=f"E{i:03d}", rev=1, markdown="# 运行", inputs=[dict(role="环境", ref="A001")])
+        edges = h.tool_ok("show", dict(id="A001"))[0]["relations"]["incoming"]
+        self.assertCountEqual([e["kind"] for e in edges], ["mention", "input", "input"])
+
+    def test_environment_confirmation(self):
+        self.open_project()
+        h = self.harness
+        self.send("asset", kind="环境", markdown="# 训练池")
+        self.send("asset", kind="数据", location="lab:/data", title="其他")
+        self.send("attach", target="A001", rev=1, name="只读检查", type="script", location="lab:/example")
+        self.send("experiment", project=self.project, title="实验")
+        self.send("run", target="E001", rev=1, title="训练", state="进行中", inputs=[dict(role="环境", ref="A001")])
+        req = dict(op="check_environment", target="A001", rev=2)
+        headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+
+        def call(op, body):
+            return h.json_request("POST", "/api/owner/" + op, body, headers)[2]
+
+        def preview():
+            return call("preview", req)
+
+        def confirm(ticket):
+            return call("confirm", {"token": ticket["token"]})
+
+        self.assertFalse(preview()["ok"])
+        self.assertFalse(h.json_request("POST", "/api/owner/preview", req)[2]["ok"])
+        self.reject("INVALID_FIELD", **req)
+        config = rb.data_dir() / "environment-checks.local.json"
+        count = self.workspace / "counter"
+        script = self.workspace / "probe.py"
+        script.write_text("from pathlib import Path\nimport sys\n"
+                          "with Path(sys.argv[1]).open('a') as f: f.write('1')\n"
+                          "sys.stdout.buffer.write('任务 0 条 <b>仅本人</b>'.encode())\n", encoding="utf-8")
+        binding = dict(scope="虚构工作区，仅本人", argv=[sys.executable, str(script), str(count)])
+        def bind(**fields):
+            config.write_text(rb.dump({"A001": dict(binding, **fields)}), encoding="utf-8")
+
+        for argv in ([], ["python"], ["/" * 2 + "example.invalid/share/tool"], [sys.executable, "--token=secret"]):
+            bind(argv=argv)
+            self.assertFalse(preview()["ok"])
+        bind()
+        cancelled = preview()
+        self.assertNotIn("probe.py", str(cancelled))
+        self.assertFalse(call("preview", dict(req, argv=["x"]))["ok"])
+        self.assertFalse(call("preview", dict(req, target="A002", rev=1))["ok"])
+        bind(scope="其他")
+        self.assertFalse(confirm(cancelled)["ok"])
+        bind()
+        stale = preview()
+        self.send("edit", target="A001", rev=2, changes=dict(markdown="# 新训练池"))
+        self.assertFalse(confirm(stale)["ok"])
+        req["rev"] = 3
+        sources = [p for p in rb.data_dir().rglob("*") if p.is_file() and p != config]
+        before = {p: p.read_bytes() for p in sources}
+        for page in ("/", "/api/data", "/api/markdown?id=A001&rev=2"):
+            self.assertNotIn("probe.py", h.request("GET", page)[2])
+        self.assertNotIn("虚构工作区", str(h.tool_ok("show", dict(id="A001"))))
+        self.assertNotIn("probe.py", rb.reader(rb.load()[0]))
+        ticket = preview()
+        self.assertFalse(count.exists())
+        result = confirm(ticket)
+        self.assertEqual(result["text"], "任务 0 条 <b>仅本人</b>")
+        self.assertTrue(result["checked_at"])
+        self.assertFalse(confirm(ticket)["ok"])
+        self.assertEqual(count.read_text(), "1")
+        self.assertTrue(confirm(preview())["ok"])
+        self.assertEqual(count.read_text(), "11")
+        self.assertNotIn("仅本人</b>", h.request("GET", "/api/data")[2])
+        for code in ("pass", "raise Exception('private')", "print('a'*65537)",
+                     "import time; time.sleep(5)", "import sys;sys.stdout.buffer.write(bytes([255]))"):
+            bind(argv=[sys.executable, "-c", code])
+            with patch.object(service, "CHECK_TIMEOUT", 0.6):
+                failed = confirm(preview())
+            self.assertFalse(failed["ok"])
+            self.assertNotIn("private", str(failed))
+            if "sleep" in code:
+                self.assertIn("超时", str(failed))
+        for text in ("项目池剩余 34 GPU 小时", "个人预算剩余 27 元", "磁盘剩余 18 GB", "缓存采样于 10:00"):
+            bind(argv=[sys.executable, "-X", "utf8", "-c", f"print({text!r})"])
+            self.assertEqual(confirm(preview())["text"], text)
+        self.assertEqual(before, {p: p.read_bytes() for p in sources})
+        self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["rev"], 3)
+        self.assertIn("进行中", h.tool_ok("show", dict(id="E001/R1"))[0]["body"])
+
+    def test_check_busy(self):
+        self.open_project()
+        self.send("asset", kind="环境", title="共享池")
+        app = service.App()
+        req = dict(op="check_environment", target="A001", rev=1)
+        rb.atomic(rb.data_dir() / "environment-checks.local.json",
+                  rb.dump(dict(A001=dict(scope="本机模拟", argv=[sys.executable]))))
+        first, second = (app.preview(req)["token"] for _ in range(2))
+        started, release = threading.Event(), threading.Event()
+        def held(argv):
+            started.set()
+            release.wait(5)
+            return "done"
+        with patch.object(service, "run_check", side_effect=held) as execute:
+            worker = threading.Thread(target=app.confirm, args=(first,))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(3))
+                with self.assertRaises(rb.Rejected):
+                    app.confirm(second)
+                self.assertEqual(app.tool("show", dict(id="A001"))["rev"], 1)
+                app.preview(req)
+            finally:
+                release.set()
+                worker.join(5)
+            execute.assert_called_once()
 
     def test_asset_skills_owner_only_and_historical_selection(self):
         h = self.harness

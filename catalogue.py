@@ -24,7 +24,7 @@ CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at",
 SCHEMAS = {
     "submit": {
         "experiment": ("project", "markdown title purpose handoff body occurred_at"),
-        "asset": ("kind location", "markdown title purpose version body origin source"),
+        "asset": ("kind", "location markdown title purpose version body origin source"),
         "location": ("target rev location status", "basis"),
         "run": ("target rev", "markdown title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
@@ -151,6 +151,8 @@ def validate(channel, req):
     ensure(op in schema, "INVALID_FIELD", "该入口可用动作：" + "、".join(schema), field="op")
     required, optional = schema[op]
     required = set(required.split()) | {"op", "request_id"}
+    if op == "asset" and req.get("kind") != "环境":
+        required.add("location")
     if op in CREATIONS and "markdown" not in req:
         required.add("title")
     unknown = req.keys() - required - set(optional.split()) - {"actor"}
@@ -427,12 +429,14 @@ class Box(LegacyBox):
             ensure(re.fullmatch(RUN_ID, ref) and ref in self.sections,
                    "UNKNOWN_REF", "来源运行不存在 " + ref, ref=ref)
         self.duplicate_title("A", req["title"])
-        self.duplicate_location(req["location"], req.get("version"))
+        if "location" in req:
+            self.duplicate_location(req["location"], req.get("version"))
         key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}")
         top = self.sections[key]
         set_body(top, req)
         top.update({k: req[k] for k in ("origin", "source") if k in req})
-        self.save_location(self.records[key], dict(location=req["location"], status="未核验"), at, who)
+        if "location" in req:
+            self.save_location(self.records[key], dict(location=req["location"], status="未核验"), at, who)
         return dict(id=key, rev=1)
 
     def change(self, req, at, who):
@@ -561,13 +565,14 @@ class Box(LegacyBox):
             origin = changes["origin"]
             ensure(re.fullmatch(RUN_ID, origin) and origin in self.sections, "UNKNOWN_REF", "来源运行不存在", ref=origin)
             ensure(not self.depends_on(origin, row["id"]), "INVALID_FIELD", "来源会造成循环血缘", field="origin")
-        if not changes.keys() & {"version", "location", "locations"}:
-            return
         ensure(not ("location" in changes and "locations" in changes), "INVALID_FIELD", "位置字段请二选一")
         names = changes.get("locations", location_names(row))
         if "location" in changes:
             names = [changes["location"], *names[1:]]
-        ensure(names, "INVALID_FIELD", "至少保留一个位置", field="locations")
+        final_kind = changes.get("kind", value(section, "类型"))
+        ensure(names or final_kind == "环境", "INVALID_FIELD", "非环境资产至少保留一个位置", field="locations")
+        if not changes.keys() & {"version", "location", "locations"}:
+            return
         version = changes.get("version", value(section, "版本"))
         for name in names:
             short("location", name)

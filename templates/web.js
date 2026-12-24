@@ -120,9 +120,50 @@
     }).join('\n');
   }
 
-  async function preview(panel, request) {
+  async function copyText(text, message, panel) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (panel) panel.error.textContent = message;
+      else notice(message);
+    } catch {
+      const fallback = panel || dialog('复制检查请求 · 尚未执行');
+      const input = control(fallback.body, '请手动复制', {type: 'textarea', value: text});
+      input.readOnly = true;
+      input.select();
+    }
+  }
+
+  function checkEnvironment(record) {
+    const panel = dialog('检查一次');
+    const request = {op: 'check_environment', target: record.id, rev: record.rev};
+    const close = button('关闭', () => panel.el.close());
+    const again = button('重新检查', () => {
+      panel.el.close();
+      checkEnvironment(record);
+    });
+    panel.body.textContent = '正在核对检查范围…';
+    panel.actions.append(close);
+    panel.el.addEventListener('close', () => panel.body.replaceChildren(), {once:true});
+    preview(panel, request, {close, again}).catch(error => {
+      panel.body.textContent = error.message;
+    });
+  }
+
+  function environmentAction(record, actions) {
+    const section = record.sections[0];
+    if (record.check_bound) {
+      actions.prepend(button('检查一次', () => checkEnvironment(record)));
+    } else if (section.guide_rev || section.attachments.some(a => ['script', 'skill'].includes(a.type))) {
+      const text = '请读取 Research Box 环境 ' + record.id +
+        '，按本次授权核对相关任务和剩余资源，说明范围、时间及不能确认之处。仅检查，不更新记录。此请求本身不授予远程访问权限。';
+      actions.prepend(button('复制检查请求', () => copyText(text, '已复制，尚未执行')));
+    }
+  }
+
+  async function preview(panel, request, check) {
     panel.error.textContent = '';
     const review = await api('/api/owner/preview', request);
+    if (!panel.el.open) return;
     const description = document.createElement('p');
     description.textContent = review.label;
     const impact = document.createElement('p');
@@ -131,11 +172,26 @@
     summary.textContent = previewSummary(review.change);
     panel.body.replaceChildren(description, impact, ...(Object.keys(review.change).length?[summary]:[]));
     const cancel = button('取消', () => panel.el.close());
-    const confirm = button('确认', async () => {
+    const confirm = button(check ? '确认并检查一次' : '确认', async () => {
       confirm.disabled = true;
+      if (check) {
+        confirm.textContent = '检查中…';
+        panel.actions.replaceChildren(check.close, confirm);
+      }
       panel.error.textContent = '';
       try {
         const result = await api('/api/owner/confirm', {token: review.token});
+        if (check) {
+          if (!panel.el.open) return;
+          const text = [review.label, '查询完成时间　' + result.checked_at,
+            '检查范围　' + result.scope, '', result.text].join('\n');
+          const output = document.createElement('pre');
+          output.textContent = text;
+          panel.body.replaceChildren(output);
+          panel.actions.replaceChildren(check.close, button('复制结果', () =>
+            copyText(text, '已复制结果', panel)), check.again);
+          return;
+        }
         if (result.project || request.op === 'dismiss_samples') {
           projectFilter = result.project || null;
           const query = result.project ? '?' + new URLSearchParams({project: result.project}) : '';
@@ -145,7 +201,9 @@
         await refresh();
       } catch (error) {
         panel.error.textContent = error.message;
-        confirm.disabled = false;
+        if (check) {
+          if (panel.el.open) panel.actions.replaceChildren(check.close, check.again);
+        } else confirm.disabled = false;
       }
     }, true);
     panel.actions.hidden = false;
@@ -363,6 +421,14 @@
       const locations = section.locations?.map(x => x.location) ||
         section.body.split('\n').filter(l => l.startsWith('- 位置：')).map(l => l.slice(5));
       const paths = add('locations', locations.join('\n'), true, 'textarea');
+      const updatePlaces = () => {
+        const environment = kind.value === '环境';
+        paths.required = !environment;
+        paths.parentNode.firstChild.textContent = environment ? '访问入口（可选，每行一个）' : labels.locations;
+        paths.placeholder = environment ? '机器别名、工作区或控制台地址' : '每行填写一个位置';
+      };
+      kind.onchange = updatePlaces;
+      updatePlaces();
       fields.locations = () => paths.value.split('\n').map(s => s.trim()).filter(Boolean);
     }
     const values = () => Object.fromEntries(Object.entries(fields).map(([k, read]) => [k, read()]));
@@ -451,6 +517,7 @@
     actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
     if (record.id.startsWith('A')) {
       actions.append(button('追加更正', () => correct(record.id)));
+      if (assetType(record) === '环境') environmentAction(record, actions);
       const editSkill = (skill = {}, item) => ownerForm(item ? 'update_skill' : 'attach_skill',
         record.id, record.rev, [
           ['name', {value: skill.name, required: true, limit: 80}],

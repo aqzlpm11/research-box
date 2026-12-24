@@ -120,6 +120,9 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
 #notice:not(:empty){position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:white;padding:10px 16px;border-radius:10px;z-index:5}
 #notice button{margin-left:10px}
 #ordering{margin:8px 0;font-size:13px}
+#ordering:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+#trash-link{margin-left:auto;font-size:12px;color:var(--muted);padding:5px 3px;text-decoration:none}
+#trash-link:hover,#trash-link:focus-visible{color:var(--green);text-decoration:underline}
 @media(max-width:850px){
   main{grid-template-columns:clamp(252px,36vw,330px) minmax(0,1fr);gap:12px}.bar>small{display:none}
 }
@@ -178,7 +181,9 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
     <input type="search" id="query" aria-label="搜索所有记录" placeholder="查编号、项目、路径或文档"></label>
     <nav aria-label="分类" id="tabs"></nav>
     <div id="ordering"><label for="order">实验排序 </label>
-      <select class="project-filter" id="order"><option value="recent">最近更新</option><option value="date">发生时间</option></select></div>
+      <select class="project-filter" id="order"><option value="recent">最近更新</option><option value="date">发生时间</option></select>
+      <a id="trash-link" href="#records?trash=1" hidden>回收站</a>
+    </div>
     <div class="asset-types" id="asset-types" aria-label="资产类别" hidden></div>
     <div id="list"></div>
   </aside>
@@ -388,11 +393,14 @@ function showList(){
   const matches=projectRows();
   const experiments=matches.filter(r=>r.id.startsWith('E'));
   const assets=matches.filter(r=>r.id.startsWith('A'));
-  $('tabs').innerHTML=Object.keys(names).map(k=>'<button data-tab="'+k+'" aria-pressed="'+(!trash&&k===tab)+'">'+
+  $('tabs').innerHTML=Object.keys(names).map(k=>'<button data-tab="'+k+'" aria-pressed="'+(k===tab)+'">'+
     names[k]+'<small>'+(k==='A'?data.records.filter(r=>r.id.startsWith('A')).length:
-      data.records.filter(r=>r.id.startsWith('E')&&(!projectFilter||r.project===projectFilter)).length)+'</small></button>').join('')+
-    (data.web&&!data.starter?'<button data-tab="trash" aria-pressed="'+trash+'">回收站</button>':'');
+      data.records.filter(r=>r.id.startsWith('E')&&(!projectFilter||r.project===projectFilter)).length)+'</small></button>').join('');
   $('ordering').hidden=tab==='A';
+  $('trash-link').hidden=!data.web||data.starter||tab!=='E';
+  $('trash-link').textContent=trash?'返回实验':'回收站';
+  $('trash-link').href=trash?'#records':'#records?trash=1';
+  $('order').labels[0].textContent=trash?'回收站排序':'实验排序';
   $('asset-types').hidden=true;
   const directory=q?searchDirectory(q):trash?experimentDirectory(experiments):
     tab==='A'?assetDirectory(assets):experimentDirectory(experiments);
@@ -435,7 +443,8 @@ function renderGuides(s,guideRev,from){
 function renderLocations(s,plain){
   const locations=[...(s.locations||[]),...plain.map(location=>({location,history:[]}))];
   if(!locations.length)return '';
-  return blockTable('存放位置',['位置','状态','核验记录'],locations.map(item=>{
+  const environment=sectionField(s,'类型')==='环境';
+  return blockTable(environment?'访问入口':'存放位置',environment?['入口','上次核验','核验记录']:['位置','状态','核验记录'],locations.map(item=>{
     const latest=item.history.at(-1);
     const history=item.history.filter(check=>check.at||check.basis).map(check=>'<p>'+
       esc([check.at,check.status,check.basis].filter(Boolean).join(' · '))+'</p>').join('');
@@ -451,9 +460,11 @@ function renderRelations(s){
     '<div class="table-scroll"><table class="compact">'+columnHeaders(['编号','记录或材料','用途'])+
     '<tbody>'+incoming.map(edge=>{
     const other=byId[edge.ref.split('/')[0]];
-    const name=edge.title||other.sections.find(s=>s.key===edge.ref)?.label||other.title;
+    const section=other.sections.find(item=>item.key===edge.ref);
+    const name=edge.title||section?.label||other.title;
+    const state=edge.kind==='input'&&sectionField(s,'类型')==='环境'&&section&&sectionField(section,'状态');
     return '<tr><td class="mono">'+edge.ref+'</td><td><a href="'+esc(url(edge.ref,{report:edge.item}))+
-      '">'+esc(name)+'</a></td><td>'+esc(labels[edge.kind]+(edge.role?' · '+edge.role:''))+'</td></tr>';
+      '">'+esc(name)+'</a>'+(state?'<small class="summary">上次登记为'+esc(state)+'</small>':'')+'</td><td>'+esc(labels[edge.kind]+(edge.role?' · '+edge.role:''))+'</td></tr>';
   }).join('')+'</tbody></table></div></details>';
 }
 function renderSection(s,focus,guideRev,from){
@@ -642,7 +653,7 @@ $('stamp').textContent='本地快照';
 $('tabs').onclick=e=>{
   const btn=e.target.closest('button');
   if(!btn)return;
-  const target=btn.dataset.tab==='trash'?'#records?trash=1':btn.dataset.tab==='A'?'#records?kind=A':'#records';
+  const target=btn.dataset.tab==='A'?'#records?kind=A':'#records';
   history.pushState(null,'',target);
   route();
 };

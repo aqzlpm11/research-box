@@ -19,7 +19,7 @@ from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, 
 from relations import index
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
 FOLDERS = ("projects", "assets", "skills")
@@ -406,11 +406,16 @@ def public_row(row, legacy=False):
     return result
 
 
-def reader_data(box, web=False):
+def reader_data(box, web=False, checks=()):
     starter = starter_records(box) if web else []
     rows = starter or sorted_records(box)
+    records = [public_row(r) for r in rows if not r.get("deleted")]
+    if web and not starter:
+        for row in records:
+            if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
+                row["check_bound"] = checks is None or row["id"] in checks
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
-                records=[public_row(r) for r in rows if not r.get("deleted")],
+                records=records,
                 trash=[public_row(r) for r in rows if r.get("deleted")] if web else [],
                 deleted_ids=[r["id"] for r in rows if r.get("deleted")],
                 enums=dict(kinds=KINDS, roles=ROLES, states=list(NEXT)),
@@ -418,8 +423,8 @@ def reader_data(box, web=False):
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
-def reader(box, web=False):
-    data = reader_data(box, web)
+def reader(box, web=False, checks=()):
+    data = reader_data(box, web, checks)
     template = read(ROOT / "templates/reader.html").replace("@@VERSION@@", VERSION)
     parser = read(ROOT / "templates/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
     template = template.replace("/*MARKED*/", parser)
@@ -505,8 +510,12 @@ def commit(channel, req, confirm=None, *, source=None):
             cache[cache_key] = [req, result]
             atomic(cache_path, dump(cache))
             return result
-        if req["op"] == "report":
+        if req["op"] in ("report", "asset", "location") and "location" in req:
             check_location(req["location"])
+        if req["op"] == "edit":
+            changes = req["changes"]
+            for place in changes.get("locations", []) + ([changes["location"]] if "location" in changes else []):
+                check_location(place)
         if req["op"] in SKILL_ACTIONS:
             ensure(source == "web.owner", "FORBIDDEN", "请在 WebUI 资产页确认 Skill 变更")
         if source and "id" in result:
@@ -564,6 +573,7 @@ def describe(box):
         }
     for op in CREATIONS:
         actions["submit"][op]["one_of"] = ["markdown", "title"]
+    actions["submit"]["asset"]["location"] = "仅环境可省略访问入口，其他类型必填位置"
     return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 listing=dict(parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",

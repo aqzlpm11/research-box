@@ -474,6 +474,17 @@ class CliNormalTests(Base):
                        "DUPLICATE")
         lab.check_ok()
 
+    def test_environment_entry(self):
+        lab = self.lab
+        env = lab.send_ok("submit", dict(op="asset", kind="环境", title="训练池"))
+        self.assertEqual(env["id"], "A001")
+        lab.send_error("submit", dict(op="asset", kind="模型", title="缺位置"), "INVALID_FIELD")
+        lab.send_error("submit", dict(op="edit", target="A001", rev=1, changes={"kind": "数据"}), "INVALID_FIELD")
+        for i, changes in enumerate([dict(location="west"), dict(locations=[]),
+                                     dict(kind="数据", location="lab:/data"), dict(kind="环境", locations=[])], 1):
+            lab.send_ok("submit", dict(op="edit", target="A001", rev=i, changes=changes))
+        lab.check_ok()
+
     def test_sparse_experiment(self):
         self.lab.project()
         created = self.lab.send_ok("submit", dict(op="experiment", project="音频", title="只有标题"))

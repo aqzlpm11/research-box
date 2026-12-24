@@ -3,7 +3,10 @@ from datetime import datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Event, Lock, Thread
+from pathlib import Path
+import re
+import subprocess
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -46,7 +49,7 @@ def action_schema(channel):
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
-    changes["locations"] = dict(type="array", items=TEXT, minItems=1)
+    changes["locations"] = dict(type="array", items=TEXT, description="仅最终类型为环境时允许空数组")
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
     typed["changes"] = dict(schema(changes), minProperties=1)
@@ -60,6 +63,10 @@ def action_schema(channel):
         branches.append(schema(props, required))
         if op in CREATIONS:
             branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
+        if op == "asset":
+            props["location"] = dict(type="string", description="环境访问入口可选，其他资产必填位置")
+            branches[-1].update({"if": {"properties": {"kind": {"const": "环境"}}},
+                                 "else": {"required": ["location"]}})
         combined.update(props)
     if len(branches) > 1:
         combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}
@@ -100,10 +107,106 @@ def read_args(name, args, defaults):
     return SimpleNamespace(**(defaults | args))
 
 
+CHECK_TIMEOUT = 30
+CHECK_LIMIT = 64 * 1024
+
+
+def local_checks():
+    path = rb.data_dir() / "environment-checks.local.json"
+    try:
+        if path.is_symlink():
+            raise ValueError
+        if not path.exists():
+            return {}
+        if not path.is_file() or path.stat().st_size > BODY_LIMIT:
+            raise ValueError
+        config = rb.parse_json(rb.read(path))
+        if not isinstance(config, dict) or not all(re.fullmatch(r"A[0-9]{3,}", k) for k in config):
+            raise ValueError
+        return config
+    except (OSError, ValueError, RecursionError):
+        raise Rejected("INVALID_FIELD", "本机环境检查配置无法读取，请库主核对") from None
+
+
+def web_checks():
+    try:
+        return set(local_checks())
+    except Rejected:
+        # A damaged file must not break browsing or silently choose another method.
+        return None
+
+
+def check_binding(box, req):
+    ensure(set(req) == {"op", "target", "rev"} and isinstance(req["target"], str)
+           and type(req["rev"]) is int, "INVALID_FIELD", "仅接受环境编号和修订号")
+    row = box.target(req, r"A[0-9]{3,}")
+    ensure(rb.value(row["sections"][0], "类型") == "环境", "INVALID_FIELD", "只能检查正式环境")
+    config = local_checks()
+    ensure(req["target"] in config, "INVALID_STATE", "该环境未绑定本机检查")
+    item = config[req["target"]]
+    message = "本机绑定无效，请库主核对范围和固定程序"
+    ensure(isinstance(item, dict) and set(item) == {"scope", "argv"}, "INVALID_FIELD", message)
+    scope, argv = item["scope"], item["argv"]
+    ensure(isinstance(scope, str) and scope.strip() and isinstance(argv, list) and argv
+           and all(isinstance(v, str) and "\x00" not in v for v in argv), "INVALID_FIELD", message)
+    for part in [scope, *argv]:
+        rb.check_location(part)
+        ensure(not re.search(r"(?i)(?:^|[\s-])(?:password|token|api[_-]?key|secret|authorization)(?:\s|[:=]|$)",
+                             part), "INVALID_FIELD", message)
+    program = Path(argv[0])
+    ensure(program.is_absolute() and not argv[0].replace("\\", "/").startswith("//")
+           and program.suffix.lower() not in (".cmd", ".bat"), "INVALID_FIELD", message)
+    return row["title"], scope, tuple(argv)
+
+
+def run_check(argv):
+    """Read only bounded stdout. Never put the command or stderr in diagnostics."""
+    failure = "本机检查程序不可用或执行失败，任务状态未确认"
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, shell=False, bufsize=0,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, ValueError):
+        raise Rejected("INVALID_STATE", failure) from None
+    output = bytearray()
+    finished = Event()
+
+    def collect():
+        try:
+            with process.stdout as stream:
+                while len(output) <= CHECK_LIMIT:
+                    chunk = stream.read(min(8192, CHECK_LIMIT + 1 - len(output)))
+                    if not chunk:
+                        process.wait()
+                        break
+                    output.extend(chunk)
+        except OSError:
+            output.clear()
+        finally:
+            finished.set()
+
+    try:
+        Thread(target=collect, daemon=True).start()
+        ensure(finished.wait(CHECK_TIMEOUT), "INVALID_STATE", "本次检查超时，任务状态未确认")
+        ensure(len(output) <= CHECK_LIMIT, "INVALID_STATE", "检查摘要超过 64 KiB")
+        ensure(process.returncode == 0, "INVALID_STATE", failure)
+        try:
+            text = output.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            raise Rejected("INVALID_STATE", "检查结果需要 UTF-8 文本") from None
+        ensure(text, "INVALID_STATE", "检查未返回摘要，任务状态未确认")
+        return text
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 class App:
     def __init__(self):
         self.owner_cookie = secrets.token_urlsafe(32)
         self.pending = {}
+        self.checking = set()
         self.lock = Lock()
 
     def tool(self, name, args):
@@ -129,7 +232,15 @@ class App:
                "INVALID_FIELD", "页面操作只接受业务字段")
         req = dict(raw)
         box, _, _ = rb.load()
-        if req.get("op") == "dismiss_samples":
+        if req.get("op") == "check_environment":
+            binding = check_binding(box, req)
+            title, scope, _ = binding
+            label = req["target"] + " · " + title
+            summary = {"检查范围": scope}
+            impact = "本次只读查询，不修改实验或任务。请确认已获授权。"
+            route = "check"
+            req = (req, binding)
+        elif req.get("op") == "dismiss_samples":
             ensure(set(req) == {"op"} and rb.starter_records(box), "INVALID_STATE", "当前没有示例数据")
             label = "清除示例数据"
             summary = {}
@@ -178,7 +289,23 @@ class App:
                 rb.atomic(rb.data_dir() / rb.SAMPLES_DISMISSED, "dismissed\n")
                 del self.pending[token]
                 return dict(ok=True)
-            return rb.commit("owner", req, lambda: True, source="web.owner")
+            if route != "check":
+                return rb.commit("owner", req, lambda: True, source="web.owner")
+            del self.pending[token]
+            req, binding = req
+            target = req["target"]
+            ensure(target not in self.checking, "INVALID_STATE", "该环境正在检查，请勿重复启动")
+            self.checking.add(target)
+        try:
+            current = check_binding(rb.load()[0], req)
+            ensure(current == binding, "INVALID_STATE", "绑定已改变，请重新预览")
+            _, scope, argv = current
+            text = run_check(argv)
+            return dict(ok=True, target=target, scope=scope, text=text,
+                        checked_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+        finally:
+            with self.lock:
+                self.checking.discard(target)
 
 
 def rpc(app, msg):
@@ -340,11 +467,11 @@ class Handler(BaseHTTPRequestHandler):
                 content = connection_document(name, self.server.server_port)
                 self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
-                self.emit(200, rb.reader(rb.load()[0], web=True), "text/html; charset=utf-8", cookie=True)
+                self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/ui.js":
                 self.emit(200, rb.read(rb.ROOT / "templates/web.js"), "text/javascript; charset=utf-8")
             elif path == "/api/data":
-                self.emit(200, rb.reader_data(rb.load()[0], web=True))
+                self.emit(200, rb.reader_data(rb.load()[0], web=True, checks=web_checks()))
             elif path == "/api/markdown":
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
