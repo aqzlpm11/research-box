@@ -15,12 +15,20 @@ DECISIONS = ("采纳", "暂缓", "不采纳")
 SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
+EDIT_FIELDS = {
+    "E": ("title", "purpose", "handoff", "occurred_at"),
+    "R": ("title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+}
 SCHEMAS = {
     "submit": {
-        "experiment": ("project title purpose handoff", ""),
+        "experiment": ("project title purpose handoff", "occurred_at"),
         "asset": ("kind title purpose version location", "origin source"),
         "location": ("target rev location status", "basis"),
-        "run": ("target rev title inputs method state result handoff", "occurred_at"),
+        "run": ("target rev title inputs method state result", "handoff occurred_at"),
+        "edit": ("target rev changes", ""),
+        "delete": ("target rev", ""),
+        "restore": ("target rev", ""),
         "update": ("target rev state result handoff", "inputs method"),
         "handoff": ("target rev handoff", ""),
         "report": ("target rev title summary location", ""),
@@ -98,6 +106,8 @@ def validate(channel, req):
     for name, value in req.items():
         if name in ("rev", "item"):
             positive(name, value)
+        elif name == "changes":
+            ensure(isinstance(value, dict) and value, "INVALID_FIELD", "changes 需要非空对象", field=name)
         elif name == "inputs":
             ensure(isinstance(value, list), "INVALID_FIELD", "inputs 必须是数组", field=name)
         else:
@@ -108,8 +118,13 @@ def validate(channel, req):
         ensure(re.fullmatch(r"[\w-][\w .-]*", project) and not project.endswith(".")
                and not re.match(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)", canonical, re.I),
                "INVALID_FIELD", "项目名必须是安全的本地目录名", field="project")
-    if "occurred_at" in req and req["occurred_at"] != "未知":
-        occurred = req["occurred_at"]
+    if "occurred_at" in req:
+        check_date(req["occurred_at"])
+    return op
+
+
+def check_date(occurred):
+    if occurred != "未知":
         try:
             if len(occurred) == 10:
                 date.fromisoformat(occurred)
@@ -120,7 +135,6 @@ def validate(channel, req):
         except ValueError:
             valid_date = False
         ensure(valid_date, "INVALID_FIELD", "occurred_at 请填写 ISO 日期、时间或未知", field="occurred_at")
-    return op
 
 
 def check_report_summary(summary):
@@ -277,8 +291,10 @@ class Box(LegacyBox):
             pending.extend(i["ref"] for i in section.get("inputs", []) if "ref" in i)
         return False
 
-    def duplicate_title(self, prefix, title, project=""):
+    def duplicate_title(self, prefix, title, project="", exclude=None):
         for row in self.records.values():
+            if row.get("deleted") or row["id"] == exclude:
+                continue
             if row["id"].startswith(prefix) and row["project"] == project and norm(row["title"]) == norm(title):
                 raise Rejected("DUPLICATE", "同名记录已存在 " + row["id"], id=row["id"])
 
@@ -298,6 +314,8 @@ class Box(LegacyBox):
         ensure(re.fullmatch(pattern, key), "INVALID_FIELD", "目标类型不适用 " + key, field="target")
         rev = row.get("rev", 1)
         ensure(req["rev"] == rev, "REV_CONFLICT", f"{row['id']} 已更新，请重读", current_rev=rev)
+        ensure(not row.get("deleted") or req["op"] in ("delete", "restore"),
+               "RECORD_DELETED", "实验已移入回收站，请先恢复 " + row["id"], id=row["id"])
         return row
 
     def apply_current(self, channel, req, at, *, finding=None, tool_only=False):
@@ -318,6 +336,8 @@ class Box(LegacyBox):
             ensure(project in self.projects, "PROJECT_CLOSED", "项目未开放 " + project)
             self.duplicate_title("E", req["title"], project)
             key = self.add("E", req["title"], f"- 目的：{req['purpose']}\n- 交接：{req['handoff']}", project)
+            if "occurred_at" in req:
+                self.sections[key]["occurred_at"] = req["occurred_at"]
             return dict(id=key, rev=1)
         if op == "asset":
             return self.create_asset(req, at, who)
@@ -366,6 +386,7 @@ class Box(LegacyBox):
         asset = r"A[0-9]{3,}"
         experiment = r"E[0-9]{3,}"
         patterns = dict(location=asset, guide=asset, withdraw_guide=asset,
+                        edit=f"(?:{asset}|{experiment}|{RUN_ID})", delete=experiment, restore=experiment,
                         attach=f"(?:{asset}|{experiment}|{RUN_ID})",
                         correct=f"(?:{asset}|{RUN_ID})", report=f"(?:{experiment}|{RUN_ID})",
                         run=experiment, update=RUN_ID, handoff=experiment)
@@ -374,7 +395,21 @@ class Box(LegacyBox):
         section, top = self.sections[target], row["sections"][0]
         rev = row["rev"] + 1
         receipt = dict(id=target, rev=rev)
-        if op == "location":
+        if op in ("delete", "restore"):
+            deleted = op == "delete"
+            receipt["deleted"] = deleted
+            running = [s["key"] for s in row["sections"][1:] if value(s, "状态") == "进行中"]
+            if deleted and running:
+                receipt.update(running=running, warning="仍有进行中的运行，删除记录不会停止任务")
+            if bool(row.get("deleted")) == deleted:
+                return dict(receipt, rev=row["rev"], changed=False)
+            row.update(deleted=deleted, deleted_at=at if deleted else None)
+        elif op == "edit":
+            old_title, old_section = row["title"], section.copy()
+            self.edit(row, section, req["changes"], at, who)
+            ensure(old_title != row["title"] or old_section != section,
+                   "DUPLICATE", "记录没有变化", id=target)
+        elif op == "location":
             self.save_location(row, req, at, who)
         elif op == "attach" or op in SKILL_ACTIONS:
             receipt["item"] = change_attachment(section, req)
@@ -400,9 +435,83 @@ class Box(LegacyBox):
                 ensure(value(top, "交接") != req["handoff"], "DUPLICATE", "交接无变化", id=target)
             else:
                 receipt["id"] = self.change_run(row, req, at, who)
-            top["body"] = f"- 目的：{value(top, '目的')}\n- 交接：{req['handoff']}"
+            if "handoff" in req:
+                top["body"] = f"- 目的：{value(top, '目的')}\n- 交接：{req['handoff']}"
         row["rev"] = rev
         return receipt
+
+    def edit(self, row, section, changes, at, who):
+        target = section["key"]
+        kind = "R" if "/" in target else target[0]
+        unknown = changes.keys() - set(EDIT_FIELDS[kind])
+        ensure(not unknown, "INVALID_FIELD", f"不可编辑的字段 {sorted(unknown)}", unknown_fields=sorted(unknown))
+        for name, content in changes.items():
+            if name in ("inputs", "locations"):
+                ensure(isinstance(content, list), "INVALID_FIELD", name + " 需要数组", field=name)
+            elif content is not None or name not in ("occurred_at", "source", "origin"):
+                short(name, content)
+                if name in MENTION_FIELDS:
+                    self.check_refs(content)
+        if "occurred_at" in changes:
+            if changes["occurred_at"] is not None:
+                check_date(changes["occurred_at"])
+            if changes["occurred_at"] is not None or section.get("occurred_at"):
+                section["occurred_at"] = changes["occurred_at"]
+        if "title" in changes:
+            if kind == "R":
+                section["label"] = target.split("/")[1] + " " + changes["title"]
+            else:
+                if changes["title"] != row["title"]:
+                    self.duplicate_title(kind, changes["title"], row["project"], target)
+                row["title"] = changes["title"]
+        if kind == "A":
+            self.edit_asset(row, section, changes, at, who)
+        if "state" in changes:
+            ensure(changes["state"] in NEXT, "INVALID_STATE", "运行状态未开放")
+        fields = {"purpose": "用途" if kind == "A" else "目的", "handoff": "交接", "kind": "类型",
+                  "version": "版本", "state": "状态", "method": "做法", "result": "结果", "actor": "经手"}
+        replacements = {label: changes[k] for k, label in fields.items() if k in changes}
+        if "inputs" in changes:
+            section["inputs"] = self.checked_inputs(changes["inputs"], target)
+            replacements["使用"] = format_inputs(section["inputs"])
+        lines = []
+        for line in section["body"].splitlines():
+            label = line.removeprefix("- ").partition("：")[0]
+            lines.append(f"- {label}：{replacements[label]}" if label in replacements else line)
+        section["body"] = "\n".join(lines)
+
+    def edit_asset(self, row, section, changes, at, who):
+        if "kind" in changes:
+            ensure(changes["kind"] in KINDS, "INVALID_FIELD", "资产类型未开放", field="kind")
+        for field in ("origin", "source"):
+            if field in changes:
+                if changes[field] is None:
+                    section.pop(field, None)
+                else:
+                    section[field] = changes[field]
+        ensure(not ("origin" in section and "source" in section), "INVALID_FIELD", "origin 和 source 至多提供一项")
+        if changes.get("origin"):
+            origin = changes["origin"]
+            ensure(re.fullmatch(RUN_ID, origin) and origin in self.sections, "UNKNOWN_REF", "来源运行不存在", ref=origin)
+            ensure(not self.depends_on(origin, row["id"]), "INVALID_FIELD", "来源会造成循环血缘", field="origin")
+        if not changes.keys() & {"version", "location", "locations"}:
+            return
+        ensure(not ("location" in changes and "locations" in changes), "INVALID_FIELD", "位置字段请二选一")
+        names = changes.get("locations", location_names(row))
+        if "location" in changes:
+            names = [changes["location"], *names[1:]]
+        ensure(names, "INVALID_FIELD", "至少保留一个位置", field="locations")
+        version = changes.get("version", value(section, "版本"))
+        for name in names:
+            short("location", name)
+            self.duplicate_location(name, version, row["id"])
+        ensure(len(set(names)) == len(names), "DUPLICATE", "资产位置重复")
+        if "location" in changes or "locations" in changes:
+            old = {entry["location"]: entry for entry in locations(row)}
+            section["locations"] = [old.get(name) or dict(location=name, history=[
+                dict(status="未核验", at=at, who=who, basis="")]) for name in names]
+            section["body"] = "\n".join(line for line in section["body"].splitlines()
+                                         if not line.startswith("- 位置："))
 
     def save_location(self, row, req, at, who):
         status, name = req["status"], req["location"]

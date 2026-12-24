@@ -21,15 +21,21 @@ def section_mentions(section, legacy=False):
 
 def index(rows):
     links = {}
+    deleted = set()
     for row in rows:
         for section in row["sections"]:
             links[section["key"]] = {"outgoing": [], "incoming": []}
+            if row.get("deleted"):
+                deleted.add(section["key"])
 
     def add(source, target, kind, **extra):
         if source == target or target not in links:
             return
-        links[source]["outgoing"].append(dict(ref=target, kind=kind, **extra))
-        links[target]["incoming"].append(dict(ref=source, kind=kind, **extra))
+        for key, direction, ref in ((source, "outgoing", target), (target, "incoming", source)):
+            edge = dict(ref=ref, kind=kind, **extra)
+            if ref in deleted:
+                edge["deleted"] = True
+            links[key][direction].append(edge)
 
     for row in rows:
         for section in row["sections"]:

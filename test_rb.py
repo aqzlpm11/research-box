@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -28,7 +29,11 @@ class LegacyLibrary(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         for name in ("templates", "examples"):
             shutil.copytree(rb.ROOT / name, self.root / name)
-        self.log = self.root / rb.LOG
+        env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="")
+        env.start()
+        self.addCleanup(env.stop)
+        (self.root / "data").mkdir()
+        self.log = self.root / "data" / rb.LOG
         self.log.write_text("", encoding="utf-8")
         self.ctx = patch.object(rb, "ROOT", self.root)
         self.ctx.start()
@@ -161,8 +166,8 @@ class LegacyCompatibilityTests(LegacyLibrary):
         self.recover()
         rb.inspect(expected)
         rb.inspect_page(box)
-        e_path = self.root / "projects/音频/E001.md"
-        a_path = self.root / "assets/A001.md"
+        e_path = self.root / "data" / "projects/音频/E001.md"
+        a_path = self.root / "data" / "assets/A001.md"
         self.assertTrue(e_path.exists() and a_path.exists())
 
         e_path.unlink()

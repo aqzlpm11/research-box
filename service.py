@@ -13,7 +13,7 @@ import sys
 import webbrowser
 
 import rb
-from catalogue import (SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
+from catalogue import (EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
                        Rejected, attachments, ensure)
 
 PORT = 8765
@@ -42,6 +42,11 @@ def action_schema(channel):
     typed = dict(rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
+    changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
+    changes["locations"] = dict(type="array", items=TEXT, minItems=1)
+    for field in ("occurred_at", "source", "origin"):
+        changes[field] = {"type": ["string", "null"]}
+    typed["changes"] = dict(schema(changes), minProperties=1)
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
         props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
@@ -61,7 +66,7 @@ TOOLS = {
     "describe": ("查看接口、字段、枚举与开放项目。示例 {}", schema({})),
     "list": ('查询正式记录。示例 {"kind":"E","query":"去重"}',
              schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "A"]), query=TEXT,
-                         offset={"type": "integer", "minimum": 0}, limit=POSITIVE))),
+                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=POSITIVE))),
     "show": ('读正式 E/R/A 及关联或指定修订。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, rev=POSITIVE), ["id"])),
     "submit": ('提交事实并立即收到校验结果。示例 {"op":"handoff","request_id":"handoff-1","target":"E001","rev":1,'
@@ -81,6 +86,7 @@ def read_args(name, args, defaults):
     for key, val in args.items():
         spec = props[key]
         matches = ((isinstance(val, str) and len(val) <= 500) if spec["type"] == "string"
+                   else type(val) is bool if spec["type"] == "boolean"
                    else type(val) is int and val >= spec["minimum"])
         ensure(matches and ("enum" not in spec or val in spec["enum"]), "INVALID_FIELD", f"{key} 无效")
     return SimpleNamespace(**(defaults | args))
@@ -104,7 +110,8 @@ class App:
             read_args(name, args, {})
             return rb.describe(box)
         if name == "list":
-            return rb.list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0, limit=50)))
+            return rb.list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0,
+                                                                  limit=50, deleted=False)))
         if name == "show":
             return rb.parse_json(rb.show(box, read_args(name, args, dict(rev=None, markdown=False)), legacy=False))
         return {"suggestions": rb.inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
@@ -160,7 +167,7 @@ class App:
             _, route, req = pending
             if route == "samples":
                 ensure(rb.starter_records(rb.load()[0]), "INVALID_STATE", "当前没有示例数据")
-                rb.atomic(rb.ROOT / rb.SAMPLES_DISMISSED, "dismissed\n")
+                rb.atomic(rb.data_dir() / rb.SAMPLES_DISMISSED, "dismissed\n")
                 del self.pending[token]
                 return dict(ok=True)
             return rb.commit("owner", req, lambda: True, source="web.owner")
@@ -179,7 +186,7 @@ def rpc(app, msg):
     if method == "initialize":
         version = params.get("protocolVersion")
         return dict(reply, result=dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[0],
-                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version="0.0.1")))
+                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version="0.0.2")))
     if method == "ping":
         return dict(reply, result={})
     if method == "tools/list":
@@ -314,6 +321,12 @@ class Handler(BaseHTTPRequestHandler):
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
                 box, _, _ = rb.load()
+                if "rev" in args:
+                    rev = args["rev"][0]
+                    ensure(rev.isascii() and rev.isdigit() and len(rev) <= 12, "INVALID_FIELD", "修订号无效")
+                    content = rb.show(box, SimpleNamespace(id=ident, rev=int(rev), markdown=True))
+                    self.emit(200, content, "text/plain; charset=utf-8")
+                    return
                 record = (next((r for r in rb.starter_records(box) if r["id"] == ident), None)
                           if args.get("scope") == ["starter"] else box.records.get(ident))
                 ensure(record is not None, "UNKNOWN_REF", "记录不存在")
@@ -333,6 +346,10 @@ class Handler(BaseHTTPRequestHandler):
                 ensure(version is None or version in PROTOCOLS, "INVALID_FIELD", "MCP 协议版本不支持")
                 out = rpc(self.app, req)
                 self.emit(202 if out is None else 200, b"" if out is None else out)
+            elif path == "/api/submit":
+                ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run"),
+                       "FORBIDDEN", "页面只接受编辑、补录、删除和恢复")
+                self.emit(200, rb.commit("submit", req, source="web.submit"))
             elif path == "/api/owner/preview":
                 self.emit(200, self.app.preview(req))
             elif path == "/api/owner/confirm":

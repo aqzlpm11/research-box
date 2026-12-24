@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
 
 from admission import KINDS, NEXT, REF as LEGACY_REF, require
-from catalogue import (ATTACHMENT_TYPES, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
+from catalogue import (ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
                        SUBMIT_TYPES, attachments, check_location,
                        Rejected, check_report_summary, ensure, is_tool_suggestion, short, value)
 from relations import index
@@ -48,9 +49,22 @@ def request():
     return req
 
 
+def data_dir():
+    setting = os.environ.get("RESEARCH_BOX_DATA_DIR")
+    base = Path(setting).expanduser() if setting else ROOT / "data"
+    ensure(base.is_absolute() and not str(base).startswith(("//", "\\\\")),
+           "STORE_CONFLICT", "RESEARCH_BOX_DATA_DIR 需要本机绝对路径")
+    ensure(base.resolve() == base and (base == ROOT / "data" or
+           (not base.is_relative_to(ROOT) and not ROOT.is_relative_to(base))),
+           "STORE_CONFLICT", "数据目录请使用默认 data 或仓库外的独立目录，不接受重定向")
+    return base
+
+
 @contextmanager
-def locked():
-    lock = ROOT / ".rb.lock"
+def locked(base=None):
+    base = base or data_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    lock = base / ".rb.lock"
     deadline = time.monotonic() + 3
     while True:
         try:
@@ -85,22 +99,28 @@ def checksum(previous, body):
     return hashlib.sha256((previous + dump(body)).encode("utf-8")).hexdigest()
 
 
-def load(until=None):
+def load(until=None, *, storage=None):
     """Replay admitted actions. Checksums detect accidental edits, not identity."""
     box = Box()
     previous = ""
-    log_path = ROOT / LOG
+    base = storage or data_dir()
+    log_path = base / LOG
+    if storage is None and base == ROOT / "data" and (ROOT / LOG).exists():
+        marker = base / ".legacy-checksum"
+        ensure(log_path.is_file() and marker.is_file() and not marker.is_symlink() and not (ROOT / LOG).is_symlink()
+               and read(marker) == hashlib.sha256((ROOT / LOG).read_bytes()).hexdigest(),
+               "STORE_CONFLICT", "发现旧版账本或旧账本发生变化。请停止旧服务，核对后运行 python rb.py migrate")
     try:
         require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
         if log_path.exists():
             log = read(log_path)
         else:
             for name in FOLDERS:
-                folder = ROOT / name
+                folder = base / name
                 require(not folder.is_symlink() and folder.resolve() == folder
                         and (not folder.exists() or not any(folder.iterdir())),
                         "正式记录目录已有内容，请从备份恢复账本")
-            inspect_page(box, allow_missing=True)
+            inspect_page(box, allow_missing=True, storage=base)
             log = ""
     except (OSError, ValueError) as exc:
         raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
@@ -117,7 +137,7 @@ def load(until=None):
             format_seen = ver
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
-            old_view = markdown(old) if old else None
+            old_view = projection(old) if old else None
             if ver == 1:
                 result = box.apply(channel, req, at)
                 if req["op"] in {"suggest", "decide"}:
@@ -137,7 +157,7 @@ def load(until=None):
                 require(result == event["receipt"], "回执不匹配")
                 box.requests[key] = (req, result)
                 attach_source(box, event, result)
-            record_revision(box, result, i, at, old_view)
+            record_revision(box, result, i, event, old_view)
             previous = digest
             box.checkpoint = digest
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -145,14 +165,24 @@ def load(until=None):
     return box, log, previous
 
 
-def record_revision(box, result, seq, at, old_view=None):
+def record_revision(box, result, seq, event, old_view=None):
     box.sequence = seq
     if "id" not in result:
         return
     key = result["id"].split("/")[0]
     box.revisions[key, result["rev"]] = seq
     if key in box.records:
-        box.records[key]["updated_at"] = at
+        row = box.records[key]
+        at, req = event["at"], event["request"]
+        row.setdefault("created_at", at)
+        row["updated_at"] = at
+        section = box.sections[result["id"]]
+        section.setdefault("created_at", at)
+        section["updated_at"] = at
+        if req["op"] in ("edit", "delete", "restore"):
+            row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
+                op=req["op"], at=at, source=event.get("source", event["channel"]),
+                actor=req.get("actor", "未署名"), fields=list(req.get("changes", {}))))
         if old_view is not None:
             box.previous_views[key] = old_view
 
@@ -171,6 +201,8 @@ def tool_suggestions(box):
 
 def markdown(row, focus=None):
     lines = [f"# {row['id']} {row['title']}", "", f"> 只读 · rev {row['rev']} · 通过 rb.py 提交"]
+    if row.get("deleted"):
+        lines.append("> 已移入回收站 · " + row["deleted_at"])
     for s in row["sections"]:
         if focus and s["key"] != focus:
             continue
@@ -222,16 +254,24 @@ def literal(text):
     return f"{fence} {text} {fence}"
 
 
-def views(box):
-    return {ROOT / row["path"]: markdown(row) for row in box.records.values()}
+def projection(row):
+    if row.get("deleted"):
+        return f"# {row['id']} 已移入回收站\n\n> rev {row['rev']} · {row['deleted_at']} · 在工作台恢复\n"
+    return markdown(row)
 
 
-def inspect(expected, allow_missing=False, previous=None):
+def views(box, storage=None):
+    base = storage or data_dir()
+    return {base / row["path"]: projection(row) for row in box.records.values()}
+
+
+def inspect(expected, allow_missing=False, previous=None, storage=None):
     """A handwritten file is never an input, even if its format is valid."""
     errors = []
     managed = {path.parent for path in expected}
+    root = storage or data_dir()
     for name in FOLDERS:
-        base = ROOT / name
+        base = root / name
         todo = [base]
         while todo:
             path = todo.pop()
@@ -240,20 +280,20 @@ def inspect(expected, allow_missing=False, previous=None):
             if path.is_dir() and (path == base or path in managed):
                 todo.extend(path.iterdir())
             elif path.exists() and path not in expected:
-                errors.append(f"未登记文件或目录 {path.relative_to(ROOT)}")
+                errors.append(f"未登记文件或目录 {path.relative_to(root)}")
     for path, content in expected.items():
         if not path.exists() and allow_missing:
             continue
         if not path.is_file():
-            errors.append(f"副本缺失或被改写 {path.relative_to(ROOT)}")
+            errors.append(f"副本缺失或被改写 {path.relative_to(root)}")
             continue
         try:
             actual = read(path)
         except (OSError, UnicodeError):
-            errors.append(f"副本无法读取 {path.relative_to(ROOT)}")
+            errors.append(f"副本无法读取 {path.relative_to(root)}")
             continue
         if actual != content and actual != (previous or {}).get(path):
-            errors.append(f"副本缺失或被改写 {path.relative_to(ROOT)}")
+            errors.append(f"副本缺失或被改写 {path.relative_to(root)}")
     ensure(not errors, "STORE_CONFLICT", "，".join(errors) + "。请先核对、移出冲突文件，再用 python rb.py 重建。")
 
 
@@ -300,7 +340,7 @@ def examples():
 
 
 def starter_records(box):
-    if box.projects or box.records or (ROOT / SAMPLES_DISMISSED).exists():
+    if box.projects or box.records or (data_dir() / SAMPLES_DISMISSED).exists():
         return []
     rows = examples()
     keys = {s["key"] for row in rows for s in row["sections"]}
@@ -318,15 +358,31 @@ def public_section(section, legacy=False):
     return result
 
 
+def experiment_meta(row):
+    explicit = row["sections"][0].get("occurred_at")
+    known = [s["occurred_at"][:10] for s in row["sections"][1:] if s.get("occurred_at") not in (None, "", "未知")]
+    inferred = explicit in (None, "", "未知")
+    return dict(deleted=row.get("deleted", False), deleted_at=row.get("deleted_at"),
+                occurred_at=explicit, display_date=min(known, default=None) if inferred else explicit,
+                date_inferred=inferred and bool(known))
+
+
 def public_row(row, legacy=False):
-    return dict(row, sections=[public_section(s, legacy) for s in row["sections"]])
+    result = dict(row, sections=[public_section(s, legacy) for s in row["sections"]])
+    if row["id"].startswith("E"):
+        result.update(experiment_meta(row))
+    return result
 
 
 def reader_data(box, web=False):
     starter = starter_records(box) if web else []
     rows = starter or sorted_records(box)
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
-                records=[public_row(r) for r in rows], starter=bool(starter), links=index(rows),
+                records=[public_row(r) for r in rows if not r.get("deleted")],
+                trash=[public_row(r) for r in rows if r.get("deleted")] if web else [],
+                deleted_ids=[r["id"] for r in rows if r.get("deleted")],
+                enums=dict(kinds=KINDS, roles=ROLES, states=list(NEXT)),
+                starter=bool(starter), links=index(rows),
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
@@ -341,8 +397,8 @@ def sealed_page(page):
     return page + PAGE_SEAL + checksum("", page) + " -->\n"
 
 
-def inspect_page(box, allow_missing=False, allow_stale=False):
-    path = ROOT / "index.html"
+def inspect_page(box, allow_missing=False, allow_stale=False, storage=None):
+    path = (storage or data_dir()) / "index.html"
     ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "阅读页不接受重定向")
     if allow_missing and not path.exists():
         return
@@ -362,7 +418,7 @@ def publish(box, before, page, *, changed_only=False):
         if before.get(path) != content or (not changed_only and not path.exists()):
             atomic(path, content)
     if page is not None:
-        atomic(ROOT / "index.html", page)
+        atomic(data_dir() / "index.html", page)
 
 
 def view_status(box, receipt):
@@ -379,6 +435,20 @@ def commit(channel, req, confirm=None, *, source=None):
     with locked():
         box, log, previous = load()
         key = (source or channel, request_id)
+        # No-op trash requests still need stable retries after a later restore.
+        cache_path = data_dir() / ".noop-receipts.json"
+        ensure(not cache_path.is_symlink(), "STORE_CONFLICT", "回执缓存不接受重定向")
+        try:
+            cache = parse_json(read(cache_path)) if cache_path.exists() else {}
+            require(isinstance(cache, dict), "回执缓存格式异常")
+        except (OSError, ValueError) as exc:
+            raise Rejected("STORE_CONFLICT", f"无法读取回执缓存：{exc}") from None
+        cache_key = dump(key)
+        if cache_key in cache:
+            prior, receipt = cache[cache_key]
+            ensure(json.dumps(req, sort_keys=True) == json.dumps(prior, sort_keys=True),
+                   "REQUEST_CONFLICT", "该请求号已用于不同内容")
+            return receipt
         if key in box.requests:
             prior, receipt = box.requests[key]
             ensure(json.dumps(req, sort_keys=True) == json.dumps(prior, sort_keys=True),
@@ -388,7 +458,7 @@ def commit(channel, req, confirm=None, *, source=None):
         if not source:
             inspect(before)
         event = dict(v=FORMAT, seq=len(log.splitlines()) + 1,
-                     at=datetime.now().astimezone().isoformat(timespec="seconds"),
+                     at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                      channel=channel, request=req)
         if source:
             event["source"] = source
@@ -396,6 +466,10 @@ def commit(channel, req, confirm=None, *, source=None):
             event["tool_only"] = True
         result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                       ok=True, request_id=key[1])
+        if result.get("changed") is False:
+            cache[cache_key] = [req, result]
+            atomic(cache_path, dump(cache))
+            return result
         if req["op"] == "report":
             check_report_summary(req["summary"])
             check_location(req["location"])
@@ -404,7 +478,7 @@ def commit(channel, req, confirm=None, *, source=None):
         if source and "id" in result:
             row = box.records.get(result["id"].split("/")[0])
             if row:
-                path = ROOT / row["path"]
+                path = data_dir() / row["path"]
                 try:
                     current = read(path) if path.is_file() and path.resolve() == path else None
                 except (OSError, UnicodeError):
@@ -423,10 +497,10 @@ def commit(channel, req, confirm=None, *, source=None):
             ensure(confirm and confirm(), "FORBIDDEN", "库主未确认")
         event["receipt"] = result
         attach_source(box, event, result)
-        record_revision(box, result, event["seq"], event["at"])
+        record_revision(box, result, event["seq"], event)
         event["checksum"] = checksum(previous, event)
         box.checkpoint = event["checksum"]
-        atomic(ROOT / LOG, log.rstrip("\n") + ("\n" if log else "") + dump(event) + "\n")
+        atomic(data_dir() / LOG, log.rstrip("\n") + ("\n" if log else "") + dump(event) + "\n")
         try:
             if source:
                 publish(box, before, None if page_conflict else reader(box), changed_only=True)
@@ -454,7 +528,7 @@ def describe(box):
             op: dict(required=["op", "request_id", *required.split()], optional=["actor", *optional.split()])
             for op, (required, optional) in SCHEMAS[channel].items()
         }
-    return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions,
+    return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 limits=dict(default=500, **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
                 location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
@@ -468,6 +542,8 @@ def list_records(box, args):
     rows = []
     for row in sorted_records(box):
         prefix = row["id"][0]
+        if bool(row.get("deleted")) != getattr(args, "deleted", False):
+            continue
         if prefix not in {"E", "A"} or (args.kind and args.kind != prefix):
             continue
         if args.project and row["project"] != args.project:
@@ -475,6 +551,9 @@ def list_records(box, args):
         if q and q not in dump(row).casefold():
             continue
         item = {k: row[k] for k in ("id", "title", "project", "rev")}
+        item.update(created_at=row.get("created_at"), updated_at=row.get("updated_at"))
+        if prefix == "E":
+            item.update(experiment_meta(row))
         summary = value(row["sections"][0], "交接" if prefix == "E" else "用途")
         item["summary"] = summary.partition("。")[0] if prefix == "E" else summary
         rows.append(item)
@@ -496,7 +575,9 @@ def show(box, args, *, legacy=True):
     links = index(box.records.values())
     if focus:
         record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
-                      project=row["project"], rev=row["rev"])
+                      project=row["project"], rev=row["rev"], deleted=row.get("deleted", False),
+                      deleted_at=row.get("deleted_at"), title=box.sections[focus]["label"].partition(" ")[2],
+                      history=[h for h in row.get("history", []) if h["target"] == focus])
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
                  guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
@@ -519,15 +600,46 @@ def inbox(box, args):
                  else bool(args.id or q or args.status) or item["decision"] in {"待审", "暂缓"})]
 
 
+def migrate():
+    """Verify the old library before publishing a fresh copy. Leave the originals intact."""
+    dest = data_dir()
+    with locked(ROOT), locked(dest):
+        ensure((ROOT / LOG).is_file() and not (ROOT / LOG).is_symlink(),
+               "STORE_CONFLICT", "没有可迁移的旧账本")
+        ensure(not any(p.name != ".rb.lock" for p in dest.iterdir()),
+               "STORE_CONFLICT", "目标目录非空，未合并或覆盖任何记录")
+        box, _, _ = load(storage=ROOT)
+        inspect(views(box, ROOT), allow_missing=True, storage=ROOT)
+        inspect_page(box, allow_missing=True, allow_stale=True, storage=ROOT)
+        with tempfile.TemporaryDirectory(dir=dest) as folder:
+            stage = Path(folder)
+            shutil.copyfile(ROOT / LOG, stage / LOG)
+            if (ROOT / SAMPLES_DISMISSED).exists():
+                atomic(stage / SAMPLES_DISMISSED, "dismissed\n")
+            for path, content in views(box, stage).items():
+                atomic(path, content)
+            atomic(stage / "index.html", reader(box))
+            copied, _, _ = load(storage=stage)
+            ensure(copied.checkpoint == box.checkpoint, "STORE_CONFLICT", "迁移时账本已变化")
+            inspect(views(copied, stage), storage=stage)
+            inspect_page(copied, storage=stage)
+            atomic(stage / ".legacy-checksum", hashlib.sha256((stage / LOG).read_bytes()).hexdigest())
+            for path in sorted(stage.iterdir(), key=lambda p: p.name == LOG):
+                path.rename(dest / path.name)
+    return box.sequence
+
+
 def main():
     parser = Parser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("migrate", help="校验并复制仓库根目录的旧库，保留原件")
     for name, help_text in [("submit", "标准输入 JSON，提交事实"), ("suggest", "标准输入 JSON，提交工具改进建议"),
                             ("describe", "动作、字段、枚举和项目"),
                             ("check", "只核对账本和正式文件")]:
         sub.add_parser(name, help=help_text)
     listing = sub.add_parser("list", help="按项目、类别和关键词查正式记录")
     listing.add_argument("--project")
+    listing.add_argument("--deleted", action="store_true", help="只查实验回收站")
     listing.add_argument("--kind", choices=["E", "A"])
     listing.add_argument("--query", "--keyword", default="")
     listing.add_argument("--offset", type=int, default=0)
@@ -542,6 +654,9 @@ def main():
     ideas.add_argument("--status", choices=["全部", "待审", *DECISIONS])
     sub.add_parser("new", help="旧写入口，已停用").add_argument("old", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.cmd == "migrate":
+        print(f"迁移完成 · {migrate()} 条操作，旧库保留")
+        return
     if args.cmd == "new":
         raise Rejected("FORBIDDEN", "new 已停用。请先运行 python rb.py describe，再经 submit 登记")
     if args.cmd in ("submit", "suggest"):
@@ -564,7 +679,7 @@ def main():
         else:
             before = views(box)
             recover = args.cmd is None
-            previous = {ROOT / box.records[key]["path"]: content for key, content in box.previous_views.items()}
+            previous = {data_dir() / box.records[key]["path"]: content for key, content in box.previous_views.items()}
             inspect(before, allow_missing=recover, previous=previous if recover else None)
             inspect_page(box, allow_missing=recover, allow_stale=recover)
             if args.cmd is None:

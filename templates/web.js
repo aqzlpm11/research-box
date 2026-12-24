@@ -1,6 +1,9 @@
 /* Interactive controls for the local service. The offline reader uses its own snapshot. */
 (() => {
   const labels = {
+    title: '标题', purpose: '目的 / 用途', handoff: '交接', actor: '经手人', method: '做法', result: '结果',
+    locations: '存放位置（每行一个）', origin: '来源运行编号', version: '版本', day: '发生日期（可清空）',
+    time: '具体时刻（可选）', zone: '时区（可选，如 +08:00 或 Z）', ref: '编号', detail: '细节', guide_rev: '说明版本',
     op: '操作', target: '记录', project: '项目', rev: '当前修订', applies: '适用条件',
     verify: '验收办法', text: '说明正文', source: '固定版本来源', reason: '理由',
     decision: '决定', statement: '更正内容', basis: '依据',
@@ -207,13 +210,186 @@
     $('start-project')?.append(button('新建项目', newProject, true));
   }
 
+  function choice(parent, label, name, choices, selected) {
+    const input = control(parent, label);
+    const select = document.createElement('select');
+    select.name = name;
+    for (const value of choices) select.add(new Option(value, value));
+    if (selected) select.value = selected;
+    input.replaceWith(select);
+    return select;
+  }
+
+  function dateControls(form, original) {
+    const date = original && original !== '未知' ? original : '';
+    const day = control(form, 'day', {type: 'date', value: date.slice(0, 10)});
+    const clock = control(form, 'time', {type: 'time', value: date.slice(11, 19).split(/[Z+-]/)[0]});
+    clock.step = '1';
+    const zone = control(form, 'zone', {value: date.slice(11).match(/Z|[+-]\d\d:?\d\d$/)?.[0] || ''});
+    const initial = [day.value, clock.value, zone.value].join('|');
+    day.onchange = () => { if (!day.value) clock.value = zone.value = ''; };
+    return () => {
+      if (initial === [day.value, clock.value, zone.value].join('|')) return original;
+      if ((!day.value && clock.value) || (!clock.value && zone.value)) throw Error('请先填写日期和对应的时刻。');
+      return day.value ? day.value + (clock.value ? 'T' + clock.value + zone.value.trim() : '') : null;
+    };
+  }
+
+  function inputControls(form, original) {
+    const group = document.createElement('div');
+    function add(item = {}) {
+      const row = document.createElement('fieldset');
+      row.className = 'input-entry';
+      choice(row, '输入角色', 'role', data.enums.roles, item.role);
+      for (const key of ['ref', 'detail', 'guide_rev']) control(row, key, {value: item[key]});
+      row.append(button('移除此项', () => row.remove()));
+      group.append(row);
+    }
+    for (const item of original || []) add(item);
+    form.append(group, button('添加输入', () => add()));
+    return () => [...group.children].map(row => {
+      const item = {};
+      for (const input of row.querySelectorAll('select,input')) {
+        const value = input.value.trim();
+        if (value) item[input.name] = input.name === 'guide_rev' ? Number(value) : value;
+      }
+      return item;
+    });
+  }
+
+  function notice(message, undo) {
+    const host = $('notice');
+    host.textContent = message;
+    if (undo) host.append(button('撤销', undo));
+    host.append(button('关闭', () => host.replaceChildren()));
+  }
+
+  async function moveRecord(record, op, rev = record.rev) {
+    const target = record.id;
+    try {
+      const result = await api('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
+      history.pushState(null, '', result.deleted ? '#records' : '#records/' + target);
+      await refresh();
+      notice((result.deleted ? target + ' 已移入回收站' : target + ' 已恢复') +
+        (result.warning ? ' · ' + result.warning : '') + (result.view_status ? ' · 副本待刷新' : ''),
+        result.deleted ? () => moveRecord(record, 'restore', result.rev) : null);
+    } catch (error) { notice(error.message); }
+  }
+
+  function editRecord(record, section, creating = false) {
+    const target = section.key;
+    const run = creating || target.includes('/');
+    const asset = target.startsWith('A');
+    const panel = dialog((creating ? '补录运行 · ' : '编辑 · ') + target);
+    const form = document.createElement('form');
+    panel.body.append(form);
+    const fields = {};
+    const current = label => creating ? '' : field({sections: [section]}, label);
+    const add = (key, value, required = true, type = 'text') => {
+      const input = control(form, key, {value, required, type});
+      fields[key] = () => input.value.trim() || null;
+      return input;
+    };
+    add('title', creating ? '' : run ? section.label.slice(section.label.indexOf(' ') + 1) : record.title);
+    if (!asset) fields.occurred_at = dateControls(form, creating ? null : section.occurred_at);
+    if (run) {
+      const state = choice(form, '状态', 'state', data.enums.states, current('状态') || '未知');
+      fields.state = () => state.value;
+      add('actor', current('经手'), !creating);
+      add('method', current('做法'));
+      add('result', current('结果'));
+      if (!creating && !section.inputs) {
+        const legacy = document.createElement('p');
+        legacy.textContent = '原始输入：' + current('使用') + '。添加输入后将替换这段旧记录。';
+        form.append(legacy);
+      }
+      fields.inputs = inputControls(form, creating ? [] : section.inputs);
+    } else if (asset) {
+      const kind = choice(form, '资产类型', 'kind', data.enums.kinds, current('类型'));
+      fields.kind = () => kind.value;
+      add('purpose', current('用途'));
+      add('version', current('版本'));
+      add('origin', section.origin, false);
+      add('source', section.source, false).parentNode.firstChild.textContent = '外部来源';
+      const locations = section.locations?.map(x => x.location) ||
+        section.body.split('\n').filter(l => l.startsWith('- 位置：')).map(l => l.slice(5));
+      const paths = add('locations', locations.join('\n'), true, 'textarea');
+      fields.locations = () => paths.value.split('\n').map(s => s.trim()).filter(Boolean);
+    } else {
+      add('purpose', current('目的'));
+      add('handoff', current('交接'));
+    }
+    const values = () => Object.fromEntries(Object.entries(fields).map(([k, read]) => [k, read()]));
+    const initial = values();
+    const actions = bar();
+    const save = document.createElement('button');
+    save.className = 'action-button primary-action';
+    save.textContent = creating ? '保存补录' : '保存';
+    actions.append(button('取消', () => panel.el.close()), save);
+    form.append(actions);
+    const ids = new Map();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const next = values();
+        const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) =>
+          JSON.stringify(v) !== JSON.stringify(initial[k])));
+        if (!creating && !Object.keys(changes).length) throw Error('还没有改动。');
+        if (!next.occurred_at) delete next.occurred_at;
+        if (!next.actor) delete next.actor;
+        const request = creating ? {op: 'run', ...next} : {op: 'edit', changes};
+        const key = JSON.stringify(request);
+        if (!ids.has(key)) ids.set(key, crypto.randomUUID());
+        const result = await api('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
+        panel.el.close();
+        history.replaceState(null, '', '#records/' + result.id);
+        await refresh();
+        if (result.view_status) notice('已入账，副本待刷新。');
+      } catch (error) {
+        panel.error.textContent = error.message;
+        save.disabled = false;
+      }
+    };
+  }
+
+  function revisions(record) {
+    const panel = dialog(record.id + ' · 历史版本');
+    const select = choice(panel.body, '修订', 'revision',
+      Array.from({length: record.rev}, (_, i) => String(record.rev - i)));
+    const note = document.createElement('p');
+    const content = document.createElement('pre');
+    panel.body.append(note, content);
+    panel.actions.append(button('关闭', () => panel.el.close()));
+    select.onchange = async () => {
+      const rev = select.value;
+      const change = record.history?.find(x => x.rev === Number(rev));
+      note.textContent = change ? [change.target, change.at, change.source, change.actor].join(' · ') : '';
+      try {
+        const response = await fetch('/api/markdown?' + new URLSearchParams({id: record.id, rev}));
+        if (!response.ok) throw Error('无法读取历史版本。');
+        const text = await response.text();
+        if (rev === select.value) content.textContent = text;
+      } catch (error) { panel.error.textContent = error.message; }
+    };
+    select.onchange();
+  }
+
   function detail(record) {
     if (data.starter) return;
     const correct = target => ownerForm('correct', target, record.rev, [
       ['statement', {required: true, limit: 500}], ['basis', {required: true, limit: 500}],
     ]);
+    if (!/^[AE]/.test(record.id)) return;
+    const actions = bar();
+    $('record-title').after(actions);
+    actions.append(button('历史版本', () => revisions(record)));
+    if (record.deleted) {
+      actions.prepend(button('恢复实验', () => moveRecord(record, 'restore'), true));
+      return;
+    }
+    actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
     if (record.id.startsWith('A')) {
-      const actions = bar();
       actions.append(button('追加更正', () => correct(record.id)));
       const editSkill = (skill = {}, item) => ownerForm(item ? 'update_skill' : 'attach_skill',
         record.id, record.rev, [
@@ -243,10 +419,12 @@
         if (current) actions.append(button('撤下说明', () => ownerForm('withdraw_guide', record.id, record.rev,
           [['reason', {required: true, limit: 500}]])));
       }
-      $('record-title').after(actions);
     } else if (record.id.startsWith('E')) {
+      actions.append(button('补录运行', () => editRecord(record, record.sections[0], true)),
+        button('移入回收站', () => moveRecord(record, 'delete')));
       for (const section of record.sections.slice(1)) {
-        $(section.key).querySelector('.flex').append(button('追加更正', () => correct(section.key)));
+        $(section.key).querySelector('.flex').append(button('编辑', () => editRecord(record, section)),
+          button('追加更正', () => correct(section.key)));
       }
     }
   }

@@ -60,13 +60,15 @@ class Lab:
             shutil.copy2(ROOT / name, self.root / name)
         shutil.copytree(ROOT / "templates", self.root / "templates")
         shutil.copytree(ROOT / "examples", self.root / "examples")
-        (self.root / "history.jsonl").write_text("", encoding="utf-8")
+        (self.root / "data").mkdir()
+        (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
         (self.root / "_owner_runner.py").write_text(OWNER_CODE, encoding="utf-8")
         (self.root / "_popup_runner.py").write_text(OWNER_POPUP, encoding="utf-8")
         self.seq = 0
 
     def env(self, extra=None):
         env = os.environ.copy()
+        env.pop("RESEARCH_BOX_DATA_DIR", None)
         env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
         if extra:
             env.update(extra)
@@ -192,7 +194,7 @@ class Lab:
         return out
 
     def history_bytes(self):
-        return (self.root / "history.jsonl").read_bytes()
+        return (self.root / "data" / "history.jsonl").read_bytes()
 
     def tree(self):
         result = {}
@@ -570,7 +572,7 @@ class WriteSafetyTests(Base):
         self.assertEqual(lab.history_bytes(), history)
         self.assertEqual(lab.tree(), tree)
 
-        index = lab.root / "index.html"
+        index = lab.root / "data" / "index.html"
         index.unlink()
         stale = lab.send_ok("submit", request)
         self.assertEqual(stale, dict(first, view_status="stale"))
@@ -590,7 +592,7 @@ class WriteSafetyTests(Base):
         self.brief()
         lab.send_ok("submit", {"op": "handoff", "target": "E001", "rev": 1,
                                "handoff": "第二轮交接。"})
-        index = lab.root / "index.html"
+        index = lab.root / "data" / "index.html"
         old_page = index.read_bytes()
         lab.send_ok("submit", {"op": "handoff", "target": "E001", "rev": 2,
                                "handoff": "第三轮交接。"})
@@ -618,7 +620,7 @@ class WriteSafetyTests(Base):
     def test_handwritten_projection_is_not_overwritten_without_recovery(self):
         lab = self.lab
         self.brief()
-        projection = lab.root / "projects/音频/E001.md"
+        projection = lab.root / "data" / "projects/音频/E001.md"
         original = projection.read_bytes()
         projection.write_text("手写覆盖内容", encoding="utf-8")
         history = lab.history_bytes()

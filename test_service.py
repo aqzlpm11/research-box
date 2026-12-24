@@ -5,13 +5,15 @@
 """
 import http.client
 import json
-from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import rb
 import service
@@ -169,7 +171,11 @@ class ServiceAcceptanceT13(unittest.TestCase):
         # 服务读取 rb.ROOT/templates 渲染页面，空库需要空账本。
         source_root = Path(rb.__file__).resolve().parent
         shutil.copytree(source_root / "templates", self.root / "templates")
-        (self.root / "history.jsonl").write_text("", encoding="utf-8")
+        env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="")
+        env.start()
+        self.addCleanup(env.stop)
+        (self.root / "data").mkdir()
+        (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
         self.old_root = rb.ROOT
         rb.ROOT = self.root
         try:
@@ -204,6 +210,132 @@ class ServiceAcceptanceT13(unittest.TestCase):
     def open_project(self):
         self.harness.browser_login()
         self.harness.owner("project", project=self.project)
+
+    def test_backfill_edit_history_and_trash(self):
+        self.open_project()
+        h = self.harness
+        def submit(op, rid, **fields):
+            return h.tool_ok("submit", dict(op=op, request_id=rid, **fields))[0]
+
+        def show(key="E001", **args):
+            return h.tool_ok("show", dict(id=key, **args))[0]
+
+        exp = dict(project=self.project, title="对照", purpose="验证", handoff="保持交接")
+        submit("experiment", "exp", **exp, occurred_at="2026-06-30")
+        run = dict(target="E001", title="测试", inputs=[], method="比较", result="原始结果")
+        submit("run", "r1", **run, rev=1, state="失败", actor="甲", occurred_at="2026-06-22")
+        submit("run", "r2", **run, rev=2, state="进行中", occurred_at="2026-05-11")
+        first = show("E001/R1")
+        self.assertEqual(show()["display_date"], "2026-06-30")
+        submit("edit", "clear", target="E001", rev=3, changes=dict(occurred_at=None))
+        self.assertTrue(show()["date_inferred"])
+        self.assertEqual(show()["display_date"], "2026-05-11")
+        edit = dict(target="E001/R1", rev=4, actor="乙", changes=dict(
+            title="修订", actor="丙", state="完成", result="500 条", occurred_at="2026-04-11T23:40:00-08:00"))
+        receipt = submit("edit", "edit", **edit)
+        self.assertEqual(submit("edit", "edit", **edit), receipt)
+        self.assertEqual(receipt["rev"], 5)
+        changed = show("E001/R1")
+        self.assertEqual(changed["created_at"], first["created_at"])
+        self.assertEqual(changed["history"][-1]["actor"], "乙")
+        self.assertIn("状态：完成", changed["body"])
+        self.assertIn("经手：丙", changed["body"])
+        self.assertEqual(first["body"], show("E001/R1", rev=4)["body"])
+        self.assertEqual(show()["display_date"], "2026-04-11")
+        self.assertIn("保持交接", show()["sections"][0]["body"])
+        for i, (rev, changes, code) in enumerate([
+                (4, {"title": "过期"}, "REV_CONFLICT"), (5, {}, "INVALID_FIELD"),
+                (5, {"created_at": "伪造"}, "INVALID_FIELD"), (5, {"state": "取消"}, "INVALID_STATE"),
+                (5, {"occurred_at": "2026-02-29"}, "INVALID_FIELD"), (5, {"result": "@A999"}, "UNKNOWN_REF")]):
+            err, failed, _ = h.tool_call("submit", dict(edit, op="edit", rev=rev, changes=changes, request_id=f"bad{i}"))
+            self.assertTrue(failed)
+            self.assertEqual(err["error"]["code"], code)
+        submit("asset", "a", title="产物", kind="数据", purpose="保留", origin="E001/R1", version="1", location="a")
+        submit("attach", "image", target="E001/R1", rev=5, name="曲线", type="image", location="loss.png")
+        deleted = submit("delete", "delete", target="E001", rev=6)
+        self.assertEqual(deleted["running"], ["E001/R2"])
+        self.assertEqual(show("E001/R1")["deleted_at"], show()["deleted_at"])
+        self.assertTrue(show("A001")["relations"]["outgoing"][0]["deleted"])
+        self.assertEqual(h.tool_ok("list", dict(kind="E"))[0]["total"], 0)
+        trash = h.tool_ok("list", dict(kind="E", deleted=True, project=self.project, query="对照"))[0]
+        self.assertEqual(trash["records"][0]["id"], "E001")
+        self.assertNotIn("loss.png", rb.read(rb.data_dir() / "index.html"))
+        self.assertNotIn("loss.png", rb.read(rb.data_dir() / show()["path"]))
+        error, _, _ = h.tool_call("submit", dict(edit, op="edit", request_id="hidden", rev=7))
+        self.assertEqual(error["error"]["code"], "RECORD_DELETED")
+        ledger = rb.data_dir() / rb.LOG
+        before = ledger.read_bytes()
+        noop = submit("delete", "again", target="E001", rev=7)
+        self.assertFalse(noop["changed"])
+        self.assertEqual(before, ledger.read_bytes())
+        submit("experiment", "another", **exp)
+        submit("restore", "restore", target="E001", rev=7)
+        self.assertEqual(submit("delete", "again", target="E001", rev=7), noop)
+        self.assertFalse(show()["deleted"])
+        self.assertTrue(show(rev=7)["deleted"])
+        self.assertEqual(show("E001/R1")["attachments"][0]["location"], "loss.png")
+        self.assertNotIn("deleted", show("A001")["relations"]["outgoing"][0])
+        self.assertEqual(h.tool_ok("list", dict(kind="E"))[0]["total"], 2)
+        self.assertEqual(show()["rev"], 8)
+
+    def test_web_edit_and_cycle_protection(self):
+        self.open_project()
+        h = self.harness
+        h.tool_ok("submit", dict(op="experiment", request_id="e", project=self.project,
+                                 title="对照", purpose="验证", handoff="等待"))
+        h.tool_ok("submit", dict(op="asset", request_id="a", title="资产", kind="数据", purpose="用途",
+                                 version="1", location="first", source="外部"))
+        endpoint = "/api/submit"
+        headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+        run = dict(op="run", request_id="run", target="E001", rev=1, title="补录", state="完成",
+                   method="测试", result="ok", inputs=[dict(ref="A001", role="数据")])
+        self.assertNotEqual(h.request("POST", endpoint, run)[0], 200)
+        self.assertEqual(h.request("POST", endpoint, run, headers)[0], 200)
+        asset = dict(op="edit", request_id="asset-edit", rev=1, target="A001",
+                     changes=dict(source=None, origin="E001/R1", version="2", locations=["new", "first"]))
+        self.assertEqual(h.tool_call("submit", asset)[0]["error"]["code"], "INVALID_FIELD")
+        h.tool_ok("submit", dict(op="edit", request_id="unlink", target="E001/R1", rev=2, changes={"inputs": []}))
+        self.assertEqual(h.request("POST", endpoint, asset, headers)[0], 200)
+        shown = h.tool_ok("show", {"id": "A001"})[0]
+        self.assertEqual([loc["location"] for loc in shown["sections"][0]["locations"]], ["new", "first"])
+        self.assertIn("外部", h.request("GET", "/api/markdown?id=A001&rev=1")[2])
+        self.assertIn("循环", h.tool_call("submit", dict(op="edit", request_id="cycle", target="E001/R1",
+                         rev=3, changes={"inputs": run["inputs"]}))[0]["error"]["message"])
+        for op, rev in [("delete", 3), ("restore", 4)]:
+            req = dict(op=op, request_id=op, target="E001", rev=rev)
+            self.assertEqual(h.request("POST", endpoint, req, headers)[0], 200)
+            data = h.json_request("GET", "/api/data")[2]
+            self.assertEqual(len(data["trash"]), int(op == "delete"))
+
+    def test_migration_isolated_directory_and_conflicts(self):
+        self.open_project()
+        self.harness.tool_ok("submit", dict(op="experiment", request_id="e", project=self.project,
+                                           title="迁移", purpose="验证", handoff="待复核"))
+        source = rb.data_dir()
+        for child in source.iterdir():
+            child.rename(self.root / child.name)
+        ledger = (self.root / rb.LOG).read_bytes()
+        with self.assertRaises(rb.Rejected):
+            rb.load()
+        view = next((self.root / "projects").rglob("*.md"))
+        prior = view.read_bytes()
+        view.write_text("手写内容", encoding="utf-8")
+        with self.assertRaises(rb.Rejected):
+            rb.migrate()
+        self.assertEqual(rb.read(view), "手写内容")
+        view.write_bytes(prior)
+        self.assertEqual(rb.migrate(), 2)
+        self.assertEqual((source / rb.LOG).read_bytes(), ledger)
+        self.assertEqual(rb.load()[0].records["E001"]["title"], "迁移")
+        with self.assertRaises(rb.Rejected):
+            rb.migrate()
+        os.environ["RESEARCH_BOX_DATA_DIR"] = str(self.workspace / "external")
+        self.assertEqual(rb.load()[0].sequence, 0)
+        self.assertEqual(rb.migrate(), 2)
+        self.assertEqual((rb.data_dir() / rb.LOG).read_bytes(), ledger)
+        os.environ["RESEARCH_BOX_DATA_DIR"] = str(self.root / "unprotected")
+        with self.assertRaises(rb.Rejected):
+            rb.load()
 
     def test_connection_guide_matches_mcp_on_selected_port(self):
         h = self.harness
@@ -240,7 +372,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertIn("Resolve-Path", guide)
         self.assertIn("'--stdio'", overlay)
         info = h.rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["serverInfo"]
-        self.assertEqual(info, {"name": "research-box", "version": "0.0.1"})
+        self.assertEqual(info, {"name": "research-box", "version": "0.0.2"})
         self.assertEqual(h.tool_ok("describe", {})[0]["projects"], [])
 
     def test_stdio_and_http_share_tools_ledger_and_request_ids(self):
@@ -275,7 +407,24 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(shown["title"], request["title"])
         repeated, _ = self.harness.tool_ok("submit", request)
         self.assertEqual(repeated, receipt)
-        self.assertEqual(len(rb.read(self.root / rb.LOG).splitlines()), 2)
+        self.assertEqual(len(rb.read(self.root / "data" / rb.LOG).splitlines()), 2)
+        edit = dict(op="edit", request_id="stdio-edit", target="E001", rev=1,
+                    changes=dict(purpose="补充信息", occurred_at="2025-03-01"))
+        delete = dict(op="delete", request_id="stdio-delete", target="E001", rev=2)
+        calls = [rpc_message(i, "tools/call", name="submit", arguments=req)
+                 for i, req in enumerate((edit, delete), 1)]
+        calls.append(rpc_message(3, "tools/call", name="list", arguments=dict(deleted=True)))
+        result = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
+                                input="\n".join(calls) + "\n", capture_output=True, encoding="utf-8",
+                                timeout=10, cwd=self.workspace, check=True)
+        edited, deleted, trash = [json.loads(line)["result"]["structuredContent"]
+                                  for line in result.stdout.splitlines()]
+        self.assertEqual(edited["rev"], 2)
+        self.assertEqual(trash["records"][0]["occurred_at"], "2025-03-01")
+        self.assertEqual(self.harness.tool_ok("submit", delete)[0], deleted)
+        self.assertTrue(self.harness.tool_ok("show", {"id": "E001"})[0]["deleted"])
+        self.harness.tool_ok("submit", dict(op="restore", target="E001", rev=3, request_id="http-restore"))
+        self.assertEqual(self.harness.tool_ok("list", {})[0]["total"], 1)
 
     def add_starter_fixture(self):
         shutil.copytree(self.old_root / "examples", self.root / "examples")
@@ -294,11 +443,11 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(h.request("GET", "/api/markdown?id=E001&scope=starter")[0], 200)
 
         h.owner("dismiss_samples")
-        self.assertEqual((self.root / rb.LOG).read_bytes(), b"")
+        self.assertEqual((self.root / "data" / rb.LOG).read_bytes(), b"")
         _, _, data = h.json_request("GET", "/api/data")
         self.assertFalse(data["starter"])
         self.assertEqual(data["records"], [])
-        self.assertTrue((self.root / rb.SAMPLES_DISMISSED).is_file())
+        self.assertTrue((self.root / "data" / rb.SAMPLES_DISMISSED).is_file())
         self.assertEqual(h.request("GET", "/api/markdown?id=E001&scope=starter")[0], 404)
 
     def test_first_project_replaces_starter_view(self):
@@ -308,10 +457,10 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertFalse(data["starter"])
         self.assertEqual(data["projects"], [self.project])
         self.assertEqual(data["records"], [])
-        self.assertFalse((self.root / rb.SAMPLES_DISMISSED).exists())
+        self.assertFalse((self.root / "data" / rb.SAMPLES_DISMISSED).exists())
 
     def test_clean_checkout_initializes_ledger_on_first_write(self):
-        ledger = self.root / rb.LOG
+        ledger = self.root / "data" / rb.LOG
         ledger.unlink()
         _, _, data = self.harness.json_request("GET", "/api/data")
         self.assertEqual(data["projects"], [])
@@ -333,7 +482,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
                                        "handoff": "待核对报告。"})
         request = {"op": "report", "request_id": "feedback-report", "target": record["id"],
                    "rev": record["rev"], "title": "覆盖对照", "location": "local:/result"}
-        ledger_path = self.root / rb.LOG
+        ledger_path = self.root / "data" / rb.LOG
         before = ledger_path.read_bytes()
         missing, failed, _ = h.tool_call("submit", request)
         self.assertTrue(failed)
@@ -439,7 +588,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
                  "receipt": {"ok": True, "request_id": "legacy-review", "id": "S001", "rev": 1,
                              "decision": "待审"}}
         event["checksum"] = rb.checksum("", event)
-        ledger = self.root / rb.LOG
+        ledger = self.root / "data" / rb.LOG
         ledger.write_text(rb.dump(event) + "\n", encoding="utf-8")
         previous = ledger.read_bytes()
         h = self.harness

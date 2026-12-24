@@ -72,7 +72,7 @@ class Box:
 
     def add(self, prefix, title, body, project=""):
         for other in self.records.values():
-            if other["project"] == project and other["id"][0] == prefix:
+            if not other.get("deleted") and other["project"] == project and other["id"][0] == prefix:
                 require(norm(title) != norm(other["title"]), "同名记录已存在 " + other["id"])
         key = f"{prefix}{1 + sum(k[0] == prefix for k in self.records):03d}"
         folder = {"E": "projects/" + project, "A": "assets", "K": "skills"}[prefix]
