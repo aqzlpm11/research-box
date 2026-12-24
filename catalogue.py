@@ -16,22 +16,23 @@ SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
-    "E": ("title", "purpose", "handoff", "occurred_at"),
-    "R": ("title", "occurred_at", "actor", "state", "inputs", "method", "result"),
-    "A": ("title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+    "E": ("body", "title", "purpose", "handoff", "occurred_at"),
+    "R": ("body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
+CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")
 SCHEMAS = {
     "submit": {
-        "experiment": ("project title purpose handoff", "occurred_at"),
-        "asset": ("kind title purpose version location", "origin source"),
+        "experiment": ("project title", "purpose handoff body occurred_at"),
+        "asset": ("kind title location", "purpose version body origin source"),
         "location": ("target rev location status", "basis"),
-        "run": ("target rev title inputs method state result", "handoff occurred_at"),
+        "run": ("target rev title", "inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
         "restore": ("target rev", ""),
-        "update": ("target rev state result handoff", "inputs method"),
+        "update": ("target rev", "state result handoff inputs method body"),
         "handoff": ("target rev handoff", ""),
-        "report": ("target rev title summary location", ""),
+        "report": ("target rev title location", "summary"),
         "attach": ("target rev name type location", "description path"),
     },
     "suggest": {"suggest": ("problem example proposal", "")},
@@ -62,6 +63,20 @@ class Rejected(ValueError):
 def ensure(condition, code, message, **details):
     if not condition:
         raise Rejected(code, message, **details)
+
+
+def check_body(text):
+    ensure(isinstance(text, str) and text.strip() and not re.search(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text),
+        "INVALID_FIELD", "正文需要非空文本，不含非法控制字符", field="body")
+
+
+def set_body(section, fields):
+    if "body" in fields:
+        if fields["body"] is None:
+            section.pop("body_text", None)
+        else:
+            section["body_text"] = fields["body"]
 
 
 def short(name, value):
@@ -106,6 +121,8 @@ def validate(channel, req):
     for name, value in req.items():
         if name in ("rev", "item"):
             positive(name, value)
+        elif name == "body":
+            check_body(value)
         elif name == "changes":
             ensure(isinstance(value, dict) and value, "INVALID_FIELD", "changes 需要非空对象", field=name)
         elif name == "inputs":
@@ -137,20 +154,12 @@ def check_date(occurred):
         ensure(valid_date, "INVALID_FIELD", "occurred_at 请填写 ISO 日期、时间或未知", field="occurred_at")
 
 
-def check_report_summary(summary):
-    text = norm(summary).rstrip(".。!?;:，、")
-    location_only = re.fullmatch(
-        r"(?:详情|详)?(?:请)?(?:见|参见|参考)(?:下方|以下)?(?:附件|报告|原文|链接|文档|日志|材料)\d*", text)
-    ensure(not location_only, "INVALID_FIELD", "报告摘要请补一句实际观察，例如两组各覆盖多少样本。",
-           field="summary")
-
-
 def attachments(section):
     # Keep old report receipts and Markdown byte-compatible during replay.
     items = list(section.get("attachments", []))
     for i, r in enumerate(section.get("reports", [])):
         items.insert(r.get("index", i), dict(type="report", name=r["title"],
-                                             description=r["summary"], location=r["location"]))
+                                             description=r.get("summary", ""), location=r["location"]))
     return items
 
 
@@ -299,6 +308,8 @@ class Box(LegacyBox):
                 raise Rejected("DUPLICATE", "同名记录已存在 " + row["id"], id=row["id"])
 
     def duplicate_location(self, location, version, exclude=None):
+        if not version:
+            return
         for row in self.records.values():
             if (row["id"].startswith("A") and row["id"] != exclude
                     and value(row["sections"][0], "版本") == version and location in location_names(row)):
@@ -335,7 +346,8 @@ class Box(LegacyBox):
             project = req["project"]
             ensure(project in self.projects, "PROJECT_CLOSED", "项目未开放 " + project)
             self.duplicate_title("E", req["title"], project)
-            key = self.add("E", req["title"], f"- 目的：{req['purpose']}\n- 交接：{req['handoff']}", project)
+            key = self.add("E", req["title"], f"- 目的：{req.get('purpose', '')}\n- 交接：{req.get('handoff', '')}", project)
+            set_body(self.sections[key], req)
             if "occurred_at" in req:
                 self.sections[key]["occurred_at"] = req["occurred_at"]
             return dict(id=key, rev=1)
@@ -374,9 +386,10 @@ class Box(LegacyBox):
             ensure(re.fullmatch(RUN_ID, ref) and ref in self.sections,
                    "UNKNOWN_REF", "来源运行不存在 " + ref, ref=ref)
         self.duplicate_title("A", req["title"])
-        self.duplicate_location(req["location"], req["version"])
-        key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req['purpose']}\n- 版本：{req['version']}")
+        self.duplicate_location(req["location"], req.get("version"))
+        key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}")
         top = self.sections[key]
+        set_body(top, req)
         top.update({k: req[k] for k in ("origin", "source") if k in req})
         self.save_location(self.records[key], dict(location=req["location"], status="未核验"), at, who)
         return dict(id=key, rev=1)
@@ -421,7 +434,7 @@ class Box(LegacyBox):
                     continue
                 ensure(norm(report["name"]) != norm(req["title"]) and report["location"] != req["location"],
                        "DUPLICATE", "同一处已有同名或同位置材料", id=target, item=index)
-            report = dict(title=req["title"], summary=req["summary"], location=req["location"], who=who, format=2)
+            report = dict(title=req["title"], summary=req.get("summary", ""), location=req["location"], who=who, format=2)
             if len(items) != len(reports):
                 report["index"] = len(items)
             reports.append(report)
@@ -436,7 +449,7 @@ class Box(LegacyBox):
             else:
                 receipt["id"] = self.change_run(row, req, at, who)
             if "handoff" in req:
-                top["body"] = f"- 目的：{value(top, '目的')}\n- 交接：{req['handoff']}"
+                top["body"] = f"- 目的：{value(top, '目的')}\n- 交接：{req.get('handoff', '')}"
         row["rev"] = rev
         return receipt
 
@@ -446,12 +459,15 @@ class Box(LegacyBox):
         unknown = changes.keys() - set(EDIT_FIELDS[kind])
         ensure(not unknown, "INVALID_FIELD", f"不可编辑的字段 {sorted(unknown)}", unknown_fields=sorted(unknown))
         for name, content in changes.items():
-            if name in ("inputs", "locations"):
+            if name == "body" and content is not None:
+                check_body(content)
+            elif name in ("inputs", "locations"):
                 ensure(isinstance(content, list), "INVALID_FIELD", name + " 需要数组", field=name)
-            elif content is not None or name not in ("occurred_at", "source", "origin"):
+            elif content is not None or name not in CLEARABLE:
                 short(name, content)
                 if name in MENTION_FIELDS:
                     self.check_refs(content)
+        set_body(section, changes)
         if "occurred_at" in changes:
             if changes["occurred_at"] is not None:
                 check_date(changes["occurred_at"])
@@ -470,14 +486,15 @@ class Box(LegacyBox):
             ensure(changes["state"] in NEXT, "INVALID_STATE", "运行状态未开放")
         fields = {"purpose": "用途" if kind == "A" else "目的", "handoff": "交接", "kind": "类型",
                   "version": "版本", "state": "状态", "method": "做法", "result": "结果", "actor": "经手"}
-        replacements = {label: changes[k] for k, label in fields.items() if k in changes}
+        replacements = {label: changes[k] or "" for k, label in fields.items() if k in changes}
         if "inputs" in changes:
             section["inputs"] = self.checked_inputs(changes["inputs"], target)
             replacements["使用"] = format_inputs(section["inputs"])
         lines = []
         for line in section["body"].splitlines():
             label = line.removeprefix("- ").partition("：")[0]
-            lines.append(f"- {label}：{replacements[label]}" if label in replacements else line)
+            lines.append(f"- {label}：{replacements.pop(label)}" if label in replacements else line)
+        lines.extend(f"- {label}：{content}" for label, content in replacements.items() if content)
         section["body"] = "\n".join(lines)
 
     def edit_asset(self, row, section, changes, at, who):
@@ -549,10 +566,10 @@ class Box(LegacyBox):
         section["guide_rev"] = rev
 
     def change_run(self, row, req, at, who):
-        state = req["state"]
-        ensure(state in NEXT, "INVALID_STATE", "运行状态未开放")
         creating = req["op"] == "run"
         if creating:
+            state = req.get("state", "未知")
+            ensure(state in NEXT, "INVALID_STATE", "运行状态未开放")
             number = len(row["sections"])
             target = f"{row['id']}/R{number}"
             section = dict(key=target, label=f"R{number} {req['title']}", occurred_at=req.get("occurred_at", ""))
@@ -560,23 +577,31 @@ class Box(LegacyBox):
             target = req["target"]
             section = self.sections[target]
             old = value(section, "状态")
-            ensure(state in NEXT[old], "INVALID_STATE", f"禁止 {old} → {state}，重试请新增运行")
+            ensure(NEXT[old], "INVALID_STATE", "终态请用 edit 修订，重试请新增运行")
+            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff"},
+                   "INVALID_FIELD", "update 至少提供一个业务字段")
+            state = req.get("state", old)
+            ensure(state == old or state in NEXT[old], "INVALID_STATE", f"禁止 {old} → {state}，重试请新增运行")
 
         method = req.get("method", value(section, "做法"))
         inputs = section.get("inputs")
         if "inputs" in req:
             inputs = self.checked_inputs(req["inputs"], target)
         input_text = value(section, "使用") if inputs is None else format_inputs(inputs)
-        result = req["result"]
+        result = req.get("result", value(section, "结果"))
         if not creating:
             ensure(state != old or result != value(section, "结果") or method != value(section, "做法")
-                   or inputs != section.get("inputs"), "DUPLICATE", "运行没有新增事实，可单独提交交接", id=target)
+                   or inputs != section.get("inputs")
+                   or ("body" in req and req["body"] != section.get("body_text"))
+                   or ("handoff" in req and req["handoff"] != value(row["sections"][0], "交接")),
+                   "DUPLICATE", "运行和交接均无变化", id=target)
             if "initial" not in section:
                 section["initial"] = dict(body=section["body"], inputs=section.get("inputs"))
             section.setdefault("updates", []).append(dict(at=at, who=who, state=state, result=result,
                                                           method=method, inputs=inputs))
         body = f"- 状态：{state}\n- 经手：{who}\n- 使用：{input_text}\n- 做法：{method}\n- 结果：{result}"
         section["body"] = body
+        set_body(section, req)
         if inputs is not None:
             section["inputs"] = inputs
         if creating:

@@ -13,7 +13,7 @@ import sys
 import webbrowser
 
 import rb
-from catalogue import (EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
+from catalogue import (CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
                        Rejected, attachments, ensure)
 
 PORT = 8765
@@ -39,12 +39,12 @@ def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
+    typed = dict(body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
     changes["locations"] = dict(type="array", items=TEXT, minItems=1)
-    for field in ("occurred_at", "source", "origin"):
+    for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
     typed["changes"] = dict(schema(changes), minProperties=1)
     combined = {}
@@ -64,13 +64,16 @@ def action_schema(channel):
 
 TOOLS = {
     "describe": ("查看接口、字段、枚举与开放项目。示例 {}", schema({})),
-    "list": ('查询正式记录。示例 {"kind":"E","query":"去重"}',
-             schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "A"]), query=TEXT,
-                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=POSITIVE))),
-    "show": ('读正式 E/R/A 及关联或指定修订。示例 {"id":"E001/R1"}',
+    "list": ('按片段定位 E/R/A。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。',
+             schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
+                         parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
+                         query=dict(type="string", description="编号或原文片段，不区分大小写"),
+                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
+    "show": ('读指定修订及关联。原文见 R 的 body_text、E/A 的 sections[0].body_text；旧 body 是字段行。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, rev=POSITIVE), ["id"])),
-    "submit": ('提交事实并立即收到校验结果。示例 {"op":"handoff","request_id":"handoff-1","target":"E001","rev":1,'
-               '"handoff":"已确认输入。下一步发起运行。"}', action_schema("submit")),
+    "submit": ('只记新事实，body 可写原文，实际使用的资产登记在 inputs，交接变化时再写 handoff。'
+               '示例 {"op":"run","request_id":"listen-01","target":"E001","rev":1,'
+               '"title":"抽听","body":"长静音后吞掉句首，原音频待核对。"}', action_schema("submit")),
     "suggest": ('提出 Research Box 工具改进建议。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
@@ -186,7 +189,7 @@ def rpc(app, msg):
     if method == "initialize":
         version = params.get("protocolVersion")
         return dict(reply, result=dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[0],
-                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version="0.0.2")))
+                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version=rb.VERSION)))
     if method == "ping":
         return dict(reply, result={})
     if method == "tools/list":
@@ -222,7 +225,7 @@ def serve_stdio():
                 response = rpc(app, message)
         if response is not None:
             try:
-                stdout.write((rb.dump(response) + "\n").encode("utf-8", errors="backslashreplace"))
+                stdout.write((rb.dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
                 stdout.flush()
             except BrokenPipeError:
                 return
@@ -230,7 +233,7 @@ def serve_stdio():
 
 def connection_document(name, port):
     template = rb.read(rb.ROOT / "templates" / name)
-    return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}")
+    return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}").replace("@@VERSION@@", rb.VERSION)
 
 
 def error_details(exc):

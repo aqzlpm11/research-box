@@ -178,6 +178,9 @@ class ServiceAcceptanceT13(unittest.TestCase):
         (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
         self.old_root = rb.ROOT
         rb.ROOT = self.root
+        self.start_server()
+
+    def start_server(self):
         try:
             made = service.make_server(port=0)
         except Exception:
@@ -372,7 +375,10 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertIn("Resolve-Path", guide)
         self.assertIn("'--stdio'", overlay)
         info = h.rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["serverInfo"]
-        self.assertEqual(info, {"name": "research-box", "version": "0.0.2"})
+        self.assertEqual(info, {"name": "research-box", "version": rb.VERSION})
+        badge = f'<small class="version-tag">v{info["version"]}</small>'
+        for document in (page, h.request("GET", "/")[2], rb.reader(rb.load()[0])):
+            self.assertEqual(document.count(badge), 1)
         self.assertEqual(h.tool_ok("describe", {})[0]["projects"], [])
 
     def test_stdio_and_http_share_tools_ledger_and_request_ids(self):
@@ -380,7 +386,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         for name in ("service.py", "rb.py", "admission.py", "catalogue.py", "relations.py"):
             shutil.copy2(self.old_root / name, self.root / name)
         request = dict(op="experiment", request_id="two-transports", project=self.project,
-                       title="两种入口", purpose="核对账本", handoff="待验证。")
+                       title="两种入口", body="行\u2028段\u2029", purpose="核对账本", handoff="待验证。")
 
         def rpc_message(ident, method, **params):
             return rb.dump(dict(jsonrpc="2.0", id=ident, method=method, params=params))
@@ -405,9 +411,11 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(receipt["id"], "E001")
         shown, _ = self.harness.tool_ok("show", {"id": receipt["id"]})
         self.assertEqual(shown["title"], request["title"])
+        self.assertEqual(shown["sections"][0]["body_text"], request["body"])
+        self.reject("REQUEST_CONFLICT", **dict(request, body="另一个版本"))
         repeated, _ = self.harness.tool_ok("submit", request)
         self.assertEqual(repeated, receipt)
-        self.assertEqual(len(rb.read(self.root / "data" / rb.LOG).splitlines()), 2)
+        self.assertEqual(len(rb.read(self.root / "data" / rb.LOG).strip().split("\n")), 2)
         edit = dict(op="edit", request_id="stdio-edit", target="E001", rev=1,
                     changes=dict(purpose="补充信息", occurred_at="2025-03-01"))
         delete = dict(op="delete", request_id="stdio-delete", target="E001", rev=2)
@@ -482,22 +490,208 @@ class ServiceAcceptanceT13(unittest.TestCase):
                                        "handoff": "待核对报告。"})
         request = {"op": "report", "request_id": "feedback-report", "target": record["id"],
                    "rev": record["rev"], "title": "覆盖对照", "location": "local:/result"}
-        ledger_path = self.root / "data" / rb.LOG
-        before = ledger_path.read_bytes()
-        missing, failed, _ = h.tool_call("submit", request)
+        for i, patch in enumerate(({}, {"summary": "见附件"}, {"summary": "两组各覆盖 500 条样本。"}), 1):
+            req = dict(request, request_id=f"report-{i}", title=f"对照{i}", rev=i,
+                       location=f"lab:/report{i}.html", **patch)
+            accepted, _ = h.tool_ok("submit", req)
+            self.assertEqual(accepted["item"], i)
+        before = (rb.data_dir() / rb.LOG).read_bytes()
+        error, failed, _ = h.tool_call("submit", dict(req, request_id="duplicate", rev=4))
         self.assertTrue(failed)
-        self.assertEqual(missing["error"]["missing_fields"], ["summary"])
-        invalid, failed, _ = h.tool_call("submit", dict(request, summary="详情见附件。"))
-        self.assertTrue(failed)
-        self.assertEqual(invalid["error"]["code"], "INVALID_FIELD")
-        self.assertEqual(invalid["error"]["field"], "summary")
-        self.assertIn("实际观察", invalid["error"]["message"])
-        self.assertEqual(ledger_path.read_bytes(), before)
+        self.assertEqual(error["error"]["code"], "DUPLICATE")
+        self.assertEqual((rb.data_dir() / rb.LOG).read_bytes(), before)
+        materials = h.tool_ok("show", {"id": record["id"]})[0]["attachments"]
+        self.assertEqual([a["name"] for a in materials], ["对照1", "对照2", "对照3"])
         self.assertEqual(h.tool_ok("inbox", {})[0]["suggestions"], [])
 
-        accepted, _ = h.tool_ok("submit", dict(request, summary="两组各覆盖 500 条样本。"))
-        self.assertEqual(accepted["item"], 1)
-        self.assertEqual(accepted["rev"], record["rev"] + 1)
+    def send(self, op, **fields):
+        self.serial = getattr(self, "serial", 0) + 1
+        req = {"op": op, "request_id": f"sparse-{self.serial}", **fields}
+        return self.harness.tool_ok("submit", req)[0]
+
+    def reject(self, code, **request):
+        ledger = rb.data_dir() / rb.LOG
+        before = ledger.read_bytes()
+        error, failed, _ = self.harness.tool_call("submit", {"request_id": "rejected", **request})
+        self.assertTrue(failed)
+        self.assertEqual(error["error"]["code"], code)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_sparse_writes(self):
+        self.open_project()
+        self.send("experiment", project=self.project, title="问题", handoff="保持")
+        self.send("run", target="E001", rev=1, title="观察")
+        self.send("update", target="E001/R1", rev=2, method="方法", state="未知")
+        self.send("update", target="E001/R1", rev=3, state="进行中")
+        patch = dict(op="update", target="E001/R1", rev=4)
+        self.reject("INVALID_FIELD", **patch)
+        self.reject("DUPLICATE", **patch, method="方法")
+        self.reject("UNKNOWN_REF", **patch, inputs=[dict(role="数据", ref="A999")], handoff="错误")
+        self.send(**patch, state="完成")
+        self.reject("INVALID_STATE", op="update", target="E001/R1", rev=5, method="修订")
+        self.send("edit", target="E001/R1", rev=5, changes=dict(method=None, result="补记"))
+        exp = self.harness.tool_ok("show", dict(id="E001"))[0]
+        self.assertIn("保持", exp["sections"][0]["body"])
+        self.assertIn("补记", exp["sections"][1]["body"])
+        for title in ("甲", "乙"):
+            self.send("asset", kind="模型", title=title, location="lab:/same")
+        self.send("location", target="A001", rev=1, location="lab:/copy", status="未核验")
+        self.send("edit", target="A001", rev=2, changes=dict(version="1", purpose="验证"))
+        self.reject("DUPLICATE", op="edit", target="A002", rev=1, changes=dict(version="1"))
+        self.send("edit", target="A001", rev=3, changes=dict(version=None, purpose=None))
+        self.send("edit", target="A002", rev=1, changes=dict(version="1"))
+        self.reject("INVALID_FIELD", op="edit", target="A002", rev=2, changes=dict(title=None))
+
+    def test_body_roundtrip_and_relations(self):
+        self.open_project()
+        h = self.harness
+        self.send("experiment", project=self.project, title="问题", body="实验正文")
+        self.send("asset", title="模型", kind="模型", location="a", body="模型正文")
+        self.send("asset", title="对照", kind="模型", location="b")
+        raw = ("  # 观察\r\n\t|样本|结果|\n## R99\n- 状态：完成\n@A001 和 @A777，" +
+               "汉" * 620 + "\u2028下一行\u2029\n`@A002`\n```py\n@A002\n```\n</script><img src=x>  ")
+        req = dict(op="run", target="E001", title="抽听", rev=1, body=raw, request_id="body")
+        receipt = h.tool_ok("submit", req)[0]
+        self.assertEqual(receipt, h.tool_ok("submit", req)[0])
+        self.assertEqual(len((rb.data_dir() / rb.LOG).read_bytes().splitlines()), 5)
+        self.assertNotIn("</script><img", h.request("GET", "/")[2])
+        self.assertIn("````\n", rb.read(rb.data_dir() / "projects" / self.project / "E001.md"))
+        h.close()
+        self.thread.join(timeout=3)
+        self.start_server()
+        h = self.harness
+        first = h.tool_ok("show", dict(id=receipt["id"]))[0]
+        self.assertEqual(first["body_text"], raw)
+        self.assertIn("状态：未知", first["body"])
+        self.assertEqual(first["relations"]["outgoing"], [dict(ref="A001", kind="mention")])
+        self.send("run", target="E001", rev=2, title="登记", inputs=[dict(role="模型", ref="A001")])
+        self.send("update", target="E001/R1", rev=3, state="进行中")
+        self.send("update", target="E001/R1", rev=4, body="新正文")
+        self.send("update", target="E001/R1", rev=5, method="方法", handoff="交接")
+        self.assertEqual(h.tool_ok("show", dict(id=receipt["id"], rev=4))[0]["body_text"], raw)
+        self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["relations"]["incoming"],
+                         [dict(kind="input", ref="E001/R2", role="模型")])
+        self.send("location", target="A001", rev=1, location="c", status="未核验")
+        for target, rev, body in [("A001", 2, "模型正文"), ("E001", 6, "实验正文"), ("E001/R1", 8, "新正文")]:
+            def current():
+                record = h.tool_ok("show", dict(id=target))[0]
+                return record if "/" in target else record["sections"][0]
+            self.assertEqual(current()["body_text"], body)
+            self.send("edit", target=target, rev=rev, changes=dict(body="  补记\n  "))
+            self.assertEqual(current()["body_text"], "  补记\n  ")
+            self.send("edit", target=target, rev=rev+1, changes=dict(body=None))
+            self.assertNotIn("body_text", current())
+        for bad in (False, "  \n", "bad\0", "x\x01"):
+            self.reject("INVALID_FIELD", op="experiment", project=self.project, title="错误", body=bad)
+        self.reject("INVALID_FIELD", op="edit", target="E001", rev=10, changes=dict(body_text="非法"))
+        before = (rb.data_dir() / rb.LOG).read_bytes()
+        status, _, result = h.json_request("POST", "/mcp", dict(body="a" * service.BODY_LIMIT))
+        self.assertEqual((status, result["error"]["code"]), (400, "INVALID_FIELD"))
+        self.assertEqual(before, (rb.data_dir() / rb.LOG).read_bytes())
+
+
+    def test_run_retrieval(self):
+        self.open_project()
+        h = self.harness
+        def find(**args):
+            return h.tool_ok("list", args)[0]
+        self.send("experiment", project=self.project, title="第一组")
+        self.send("asset", kind="数据", title="资料", location="lab:/shared-needle")
+        for n in range(1, 13):
+            patch = {}
+            if n == 2:
+                patch = dict(method="PairCode", body="文" * 300 + "PairCode 原文 原线索" + "后" * 200)
+            if n == 10:
+                patch = dict(inputs=[dict(role="数据", ref="A001", detail="PairCode Cb32f")])
+            self.send("run", target="E001", rev=n, title=f"操作{n}", **patch)
+        self.assertEqual(find()["total"], 2)
+        self.assertEqual(find(kind="E")["records"][0]["run_count"], 12)
+        matches = find(query="  pAIRcode  ")
+        self.assertEqual(matches["total"], 2)
+        self.assertEqual({m["match"]["field"] for m in matches["records"]}, {"method", "inputs.detail"})
+        self.assertEqual(find(kind="E", query="paircode")["records"][0]["match"]["id"], "E001/R2")
+        self.assertEqual(find(kind="A", query="paircode")["total"], 0)
+        match = find(query="原线索")["records"][0]
+        self.assertIn("原线索", match["match"]["snippet"])
+        self.assertLessEqual(max(len(match["match"]["snippet"]), len(match["summary"])), 120)
+        self.assertEqual(find(query=" @e001/r1 ")["records"][0]["id"], "E001/R1")
+        pages = [find(parent="E001", limit=5, offset=i) for i in (0, 5, 10)]
+        self.assertEqual([p["total"] for p in pages], [12]*3)
+        self.assertEqual([r["id"] for p in pages for r in p["records"]], [f"E001/R{i}" for i in range(1, 13)])
+        self.assertEqual(find(parent="E001", query="paircode")["total"], 2)
+        for args, code in [({"parent": "R1"}, "INVALID_FIELD"), ({"parent": "E999"}, "UNKNOWN_REF"),
+                           ({"parent": "E001", "kind": "A"}, "INVALID_FIELD"), ({"limit": 201}, "INVALID_FIELD")]:
+            self.assertEqual(h.tool_call("list", args)[0]["error"]["code"], code)
+        h.owner("project", project="其他")
+        self.send("experiment", project="其他", title="第二组")
+        self.send("run", target="E002", rev=1, title="另一次", body="CB32F")
+        self.assertEqual(find(kind="R", query="cb32f")["total"], 2)
+        self.assertEqual(find(query="cb32f", project=self.project)["total"], 1)
+        self.assertEqual(find(parent="E001", project="其他")["total"], 0)
+        self.send("update", target="E001/R2", rev=13, result="历史观察")
+        self.send("update", target="E001/R2", rev=14, body="SHARED-needle", result="新结果")
+        self.send("report", target="E001", rev=15, title="评估", location="lab:/report",
+                  summary="shared-needle", request_id="internal-request-id")
+        self.assertEqual(find(query="shared-needle")["total"], 3)
+        self.assertEqual(find(query="LAB:/REPORT")["total"], 1)
+        for word in ("原线索", "internal-request-id", "updates", "initial", "历史观察", "文件内独有词"):
+            self.assertEqual(find(query=word)["total"], 0)
+        self.send("delete", target="E001", rev=16)
+        self.assertEqual(find(parent="E001")["total"], 0)
+        self.assertEqual(find(deleted=True)["total"], 1)
+        self.assertEqual(find(query="shared-needle", deleted=True)["total"], 2)
+        self.assertEqual(find(query="shared-needle")["total"], 1)
+        self.send("restore", target="E001", rev=17)
+        self.assertEqual(find(query="shared-needle", kind="R")["records"][0]["id"], "E001/R2")
+        self.assertIn("原线索", h.tool_ok("show", dict(id="E001/R2", rev=13))[0]["body_text"])
+
+
+    def test_second_client_recovers_original_in_two_calls(self):
+        self.project = "虚构听评"
+        self.open_project()
+        e = self.send("experiment", request_id="ex-01", project=self.project, title="长静音会影响识别吗？")
+        self.assertEqual((e["id"], e["rev"]), ("E001", 1))
+        body = ("20 条中有 3 条在长静音后吞掉句首。\n\n"
+                "其中 2 条原音频也听不清，不能归因于模型。\n线索在 lab-a:/listen/cases.csv。")
+        run = self.send("run", request_id="listen-01", target=e["id"], rev=e["rev"],
+                        title="抽听长静音样本", body=body)
+        reader = Harness(self.harness.server)
+        reader.port, reader.rpc_id = self.harness.port, 0
+        page = reader.tool_ok("list", dict(query="吞掉句首"))[0]
+        self.assertEqual(page["total"], 1)
+        hit = page["records"][0]
+        self.assertEqual((hit["id"], hit["kind"], hit["rev"], hit["state"], hit["match"]["field"]),
+                         ("E001/R1", "R", 2, "未知", "body"))
+        self.assertIn("吞掉句首", hit["match"]["snippet"])
+        shown = reader.tool_ok("show", dict(id=hit["id"]))[0]
+        self.assertEqual(reader.rpc_id, 2)
+        self.assertEqual(shown["body_text"], body)
+        self.assertIn("- 状态：未知", shown["body"])
+        update = dict(request_id="listen-02", target=hit["id"], rev=run["rev"], result="需要复核原音频。")
+        self.assertEqual(self.send("update", **update)["rev"], 3)
+        self.assertEqual(self.send("update", **update)["rev"], 3)
+        self.reject("REV_CONFLICT", op="update", **dict(update, request_id="listen-03"))
+        current = reader.tool_ok("show", dict(id=e["id"]))[0]["sections"]
+        self.assertEqual(current[1]["body_text"], body)
+        self.assertIn("- 状态：未知", current[1]["body"])
+        self.assertEqual(rb.value(current[0], "交接"), "")
+        old = reader.tool_ok("show", dict(id=hit["id"], rev=2))[0]
+        self.assertNotIn(update["result"], old["body"])
+
+    def test_stale_view_search_and_conflict(self):
+        self.open_project()
+        self.send("experiment", project=self.project, title="旧实验", purpose="对照", handoff="待复核")
+        path = rb.data_dir() / "projects" / self.project / "E001.md"
+        before = path.read_bytes()
+        request = dict(project=self.project, title="补记", request_id="stale-note", body="找回滞后记录")
+        with patch.object(rb, "publish", side_effect=OSError("模拟失败")):
+            self.assertEqual(self.send("experiment", **request)["view_status"], "stale")
+        self.assertEqual(self.harness.tool_ok("list", dict(query="滞后记录"))[0]["total"], 1)
+        self.assertEqual(self.send("experiment", **request)["id"], "E002")
+        self.assertEqual(path.read_bytes(), before)
+        path.write_bytes(before + b"manual")
+        self.reject("STORE_CONFLICT", op="edit", target="E001", rev=1, changes=dict(body="不要覆盖"))
+        self.assertEqual(path.read_bytes(), before + b"manual")
 
     def test_asset_skills_owner_only_and_historical_selection(self):
         h = self.harness

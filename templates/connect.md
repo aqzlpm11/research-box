@@ -70,3 +70,15 @@ claude mcp list
 ## 使用记录
 
 登记前调用 `describe`、`list`、`show` 查项目及已有记录。用 `submit` 提交事实，跟进工具返回的校验结果。用 `suggest` 提 Research Box 工具本身的改进，`inbox` 用来查这些提议。开放项目由库主在 WebUI 操作。
+
+## 用 MCP 记录与检索
+
+开始前调用 `describe` 确认项目，再查重。记得片段用 `list(query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。原文在 R 的 `body_text` 或 E/A 的 `sections[0].body_text`，旧 `body` 只含格式化字段行。
+
+只记这次新知道的事。用 `body` 写原话，可含多段、标题和代码。实际用过的资产尽量登记在 `inputs`。整体判断、分工或下一步变化时再更新 `handoff`。不确定的事不要猜。交接前核对事实。
+
+最小示例（项目已开放，每次新动作换请求号）
+
+```json
+{"op":"experiment","request_id":"ex-01","project":"虚构听评","title":"长静音会影响识别吗？"}
+```

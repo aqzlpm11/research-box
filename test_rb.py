@@ -83,6 +83,17 @@ class LegacyLibrary(unittest.TestCase):
 
 
 class LegacyCompatibilityTests(LegacyLibrary):
+    def test_append_sparse_note_after_legacy_replay(self):
+        self.write_fixture(self.full_requests())
+        self.recover()
+        path = self.root / "data" / "projects" / "音频" / "E001.md"
+        before = path.read_bytes()
+        receipt = rb.commit("submit", dict(op="experiment", request_id="legacy-note",
+                                           project="音频", title="新问题", body="补记"))
+        self.assertEqual(receipt["id"], "E002")
+        self.assertEqual(rb.load()[0].records["E001"]["rev"], 4)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_legacy_fixture_replays_and_projects(self):
         lines, last_digest = self.write_fixture(self.full_requests())
         box, log, previous = rb.load()

@@ -271,7 +271,7 @@ class ValidationTests(Base):
               "purpose": "x", "handoff": "y"}
         lab.send_error("submit", e1, "PROJECT_CLOSED")
         cases = [
-            ({"op": "experiment", "project": "音频", "title": "x", "purpose": "x"}, "INVALID_FIELD"),
+            ({"op": "experiment", "project": "音频", "purpose": "x"}, "INVALID_FIELD"),
             ({"op": "experiment", "project": "音频", "title": "x", "purpose": "x", "handoff": "y", "loss": 0.1}, "INVALID_FIELD"),
             ({"op": "experiment", "project": "音频", "title": "x", "purpose": "x", "handoff": "y", "id": "E999"}, "INVALID_FIELD"),
             ({"op": "experiment", "project": "音频", "title": "x", "purpose": "x", "handoff": "y", "at": "2026-01-01"}, "INVALID_FIELD"),
@@ -463,6 +463,9 @@ class CliNormalTests(Base):
         self.assertEqual(len(listing["records"]), 2)
         self.assertEqual(listing["total"], 3)
         listing = lab.query("list", "--query", "重试训练")
+        self.assertEqual([r["id"] for r in listing["records"]], ["E001/R2"])
+        listing = lab.query("list", "--kind", "E", "--query", "重试训练")
+        self.assertEqual(listing["records"][0]["match"]["id"], "E001/R2")
         self.assertEqual([r["id"] for r in listing["records"]], ["E001"])
         lab.send_error("submit", {"op": "experiment", "project": "音频", "title": "基线",
                                   "purpose": "x", "handoff": "y"}, "DUPLICATE")
@@ -470,6 +473,11 @@ class CliNormalTests(Base):
                                   "purpose": "x", "version": "v2", "location": "lab-a:/x"},
                        "DUPLICATE")
         lab.check_ok()
+
+    def test_sparse_experiment(self):
+        self.lab.project()
+        created = self.lab.send_ok("submit", dict(op="experiment", project="音频", title="只有标题"))
+        self.assertEqual(created["rev"], 1)
 
     def test_locations_reports_suggestions_and_inbox(self):
         lab = self.lab
@@ -552,7 +560,9 @@ class CliNormalTests(Base):
         self.assertEqual(rc, 1)
         self.assertEqual(obj["error"]["code"], "UNKNOWN_REF")
         listing = lab.query("list", "--query", "@A001")
-        self.assertEqual({x["id"] for x in listing["records"]}, {"A001", "E001"})
+        self.assertEqual([x["id"] for x in listing["records"]], ["A001", "E001/R1"])
+        grouped = lab.query("list", "--kind", "E", "--query", "@A001")
+        self.assertEqual(grouped["records"][0]["match"]["id"], "E001/R1")
         lab.check_ok()
 
 

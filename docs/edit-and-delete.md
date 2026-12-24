@@ -26,17 +26,21 @@
 
 `describe` 的 `edit_fields` 列出各目标允许的字段。请求最外层的 `actor` 表示这次编辑的经手人，`changes.actor` 用于修正运行记录里的原经手人。
 
+[自由正文方案](experiment-view.md#4-最少写什么哪些只是提示)允许 E、R、A 用 `changes.body` 替换正文。省略保留原文，`null` 表示清空。补写时先读当前正文和修订号，再把保留的文字和补充段落一起提交。可用 `null` 清空正文、发生时间、目的、交接、做法、结果、资产版本或来源。输入用空数组清空。
+
 | 目标 | `changes` 可用字段 |
 |---|---|
-| E | `title`、`purpose`、`handoff`、`occurred_at` |
-| E/R | `title`、`occurred_at`、`actor`、`state`、`inputs`、`method`、`result` |
-| A | `title`、`kind`、`purpose`、`version`、`source`、`origin`、`location` 或 `locations` |
+| E | `body`、`title`、`purpose`、`handoff`、`occurred_at` |
+| E/R | `body`、`title`、`occurred_at`、`actor`、`state`、`inputs`、`method`、`result` |
+| A | `body`、`title`、`kind`、`purpose`、`version`、`source`、`origin`、`location` 或 `locations` |
 
 `location` 修正首个位置，其他位置保留。`locations` 传完整的非空位置字符串数组，保留相同位置的核验历史，新位置从未核验开始。两种写法不可并用。单独追加副本或更新核验状态仍用 `location` 动作。由外部来源改为运行产物时同时传 `"source": null` 和 `"origin": "E013/R2"`。
 
 录错了就改原记录。真的又跑了一次就新增 R。改错模型版本号可以编辑 A，换了一份权重应另建 A。这是记账习惯，由 Agent 结合事实判断，系统不逐次要求举证。
 
 ### 发生时间和入账时间分开
+
+以下日期规则适用于详情中的时间信息、按发生时间查看、编辑与历史。日常实验列表和概览不显示时间戳，排序与补录能力保留。具体呈现见[实验阅读设计](experiment-view.md#3-时间只有在回答时间问题时出现)。
 
 | 字段 | 谁维护 | 约定 |
 |---|---|---|

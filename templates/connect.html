@@ -12,6 +12,7 @@
     .bar,main{width:min(780px,94%);margin:auto}
     .bar{display:flex;align-items:center;justify-content:space-between;padding:12px 0}
     .bar b{font-size:18px}
+    .version-tag{font:600 11px/1.5 system-ui;color:#146654;background:#e8f4ee;border-radius:5px;padding:1px 6px;vertical-align:middle}
     main{padding:20px 0 48px}
     section{margin:12px 0;padding:16px;border:1px solid #e0e5e2;border-radius:9px;background:white}
     h1,h2,p{margin:0 0 8px}
@@ -29,14 +30,14 @@
   </style>
 </head>
 <body>
-  <header><div class="bar"><b>Research Box</b><a href="/#records">返回工作台</a></div></header>
+  <header><div class="bar"><b>Research Box <small class="version-tag">v@@VERSION@@</small></b><a href="/#records">返回工作台</a></div></header>
   <main>
     <h1>连接 Agent</h1>
     <p>两种方式都可连接本机 Research Box。日常让 Agent 记实验，优先选由 Harness 自动启动。</p>
 
     <section aria-labelledby="give-agent">
       <h2 id="give-agent">把这句话交给 Agent</h2>
-      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。请在本机确认 Research Box 仓库位置和可用的 Python 3.10+，用 python -B service.py --stdio 启动。将 service.py 解析为该仓库内的完整路径，仅写入本机配置。找不到仓库时请先问我。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。</textarea>
+      <textarea id="agent-prompt" readonly aria-labelledby="give-agent">请把 Research Box 配到当前本机 Harness，使用 stdio，由 Harness 自动启动。请在本机确认 Research Box 仓库位置和可用的 Python 3.10+，用 python -B service.py --stdio 启动。将 service.py 解析为该仓库内的完整路径，仅写入本机配置。找不到仓库时请先问我。配置后调用 describe 验证。运行着 WebUI 时可参阅 @@ORIGIN@@/connect.md。 开始任务前先查重。记得片段用 list(query="吞掉句首")，列某实验的运行用 list(parent="E001")，将返回的完整编号传给 show(id="E001/R1")。原文在 R 的 body_text 或 E/A 的 sections[0].body_text，旧 body 只含格式化字段行。只记这次新知道的事。用 body 写原话，可含多段、标题和代码。实际用过的资产尽量登记在 inputs。整体判断、分工或下一步变化时再更新 handoff。不确定的事不要猜。交接前核对事实。最小示例见连接文档。</textarea>
       <div class="actions">
         <button type="button" class="primary" data-copy="agent-prompt">复制给 Agent</button>
         <a href="/connect.md">打开纯文本安装指南</a>

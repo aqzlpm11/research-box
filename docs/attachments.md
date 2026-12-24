@@ -21,7 +21,7 @@
 | `name` | 必填 | 能让人和 Agent 区分用途的短名称 |
 | `type` | 必填 | 初始支持 `document`、`report`、`image`、`script`、`skill`、`other` |
 | `location` | 必填 | 一般附件填原文件位置。Skill 填可克隆的 Git 仓库地址，允许本地 Git 路径 |
-| `description` | 可选 | Skill 建议写适用场景。沿用现有 `report` 接口时由必填的结果摘要填入 |
+| `description` | 可选 | Skill 建议写适用场景。沿用现有 `report` 接口时由可选的结果摘要填入 |
 | `path` | 可选 | 仓库内相对路径。Skill 指向包含 `SKILL.md` 的目录，省略时使用仓库根目录 |
 
 归属由父对象确定。无附件时返回空列表，WebUI 不展示空栏目。Git 仓库位置和仓库内路径分开保存，方便多个 Skill 共用一次本地克隆。
@@ -71,7 +71,7 @@ attachments:
 - **读取**。MCP 的 `show` 随父对象返回附件元数据。WebUI 在详情页显示附件名和类型，展开可见说明、位置和仓库子目录。读取时不访问地址、不下载内容、不安装 Skill。
 - **登记**。沿用 `submit` 的请求号、目标编号和修订号。增加一个 `attach` 动作，内容为一条附件。Agent 可挂普通材料。共享 Skill 只挂在资产下，由库主在 WebUI 确认挂载、改指向或撤下。撤下仅影响当前索引，保留历史，不删除本地文件或 Git 内容。
 - **检查**。同一父对象内，相同的类型、位置和子路径只挂一次。不同子目录可以共用同一个仓库。子路径不得为绝对路径或包含 `..`。登记时只检查格式，实际安装时才核对目录和 `SKILL.md`。
-- **兼容**。原有 `report(title, summary, location)` 映射为 `type=report`，标题和摘要分别对应 `name` 与 `description`，只保存一份。已有简短操作说明和历史 K 引用继续可读，不强制迁移成 Git Skill。
+- **兼容**。原有 `report(title, location, summary?)` 映射为 `type=report`，标题和摘要分别对应 `name` 与 `description`，只保存一份。已有简短操作说明和历史 K 引用继续可读，不强制迁移成 Git Skill。
 
 ## 4. Agent 如何使用和改进 Skill
 

@@ -78,7 +78,7 @@
   async function refresh() {
     const updated = await api('/api/data');
     Object.assign(data, updated);
-    $('stamp').textContent = '本机服务 · ' + data.time;
+    $('stamp').textContent = '本机服务';
     $('inbox').textContent = '工具改进建议 ' + data.suggestions.filter(s => ['待审', '暂缓'].includes(s.decision)).length;
     route();
   }
@@ -285,20 +285,23 @@
     panel.body.append(form);
     const fields = {};
     const current = label => creating ? '' : field({sections: [section]}, label);
-    const add = (key, value, required = true, type = 'text') => {
+    const add = (key, value, required = false, type = 'text') => {
       const input = control(form, key, {value, required, type});
       fields[key] = () => input.value.trim() || null;
       return input;
     };
-    add('title', creating ? '' : run ? section.label.slice(section.label.indexOf(' ') + 1) : record.title);
+    add('title', creating ? '' : run ? section.label.slice(section.label.indexOf(' ') + 1) : record.title, true);
+    const note = add('body', creating ? '' : section.body_text || '', false, 'textarea');
+    note.parentNode.firstChild.textContent = '正文';
+    fields.body = () => note.value.trim() ? note.value : null;
     if (!asset) fields.occurred_at = dateControls(form, creating ? null : section.occurred_at);
     if (run) {
       const state = choice(form, '状态', 'state', data.enums.states, current('状态') || '未知');
       fields.state = () => state.value;
-      add('actor', current('经手'), !creating);
+      add('actor', current('经手'));
       add('method', current('做法'));
       add('result', current('结果'));
-      if (!creating && !section.inputs) {
+      if (!creating && !section.inputs && current('使用')) {
         const legacy = document.createElement('p');
         legacy.textContent = '原始输入：' + current('使用') + '。添加输入后将替换这段旧记录。';
         form.append(legacy);
@@ -336,8 +339,12 @@
         const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) =>
           JSON.stringify(v) !== JSON.stringify(initial[k])));
         if (!creating && !Object.keys(changes).length) throw Error('还没有改动。');
-        if (!next.occurred_at) delete next.occurred_at;
-        if (!next.actor) delete next.actor;
+        if (creating) {
+          for (const [key, value] of Object.entries(next)) {
+            if (value == null || (Array.isArray(value) && !value.length)) delete next[key];
+          }
+          if (next.state === '未知') delete next.state;
+        }
         const request = creating ? {op: 'run', ...next} : {op: 'edit', changes};
         const key = JSON.stringify(request);
         if (!ids.has(key)) ids.set(key, crypto.randomUUID());
@@ -462,7 +469,7 @@
   }
 
   window.rbWeb = {projects, detail, inbox, startProject};
-  $('stamp').textContent = '本机服务 · ' + data.time;
+  $('stamp').textContent = '本机服务';
   const connect = document.createElement('a');
   connect.className = 'action-button';
   connect.href = '/connect';
