@@ -215,6 +215,57 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.harness.browser_login()
         self.harness.owner("project", project=self.project)
 
+    def test_local_experiment_pins(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# 对照")
+        h = self.harness
+        path = "/api/owner/pin"
+        req = dict(target="E001", pinned=True)
+
+        def pin(**changes):
+            headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+            return h.json_request("POST", path, {**req, **changes}, headers)[0]
+
+        def snapshots():
+            base = rb.data_dir()
+            return {p: p.read_bytes() for p in [base / rb.LOG, base / "index.html", *base.rglob("*.md")]}
+
+        before = snapshots()
+        shown = h.tool_ok("show", dict(id="E001"))[0]
+        for headers in ({"Cookie": h.cookie}, {"Origin": f"http://127.0.0.1:{h.port}"}):
+            self.assertEqual(h.json_request("POST", path, req, headers)[0], 403)
+        for changes in (dict(target="A001"), dict(target="E001/R1"), dict(pinned=1), dict(extra=True)):
+            self.assertEqual(pin(**changes), 400)
+        self.assertEqual(pin(target="E999"), 404)
+        self.reject("INVALID_FIELD", op="pin", **req)
+        self.assertEqual(pin(), 200)
+        self.assertEqual(pin(), 200)
+        self.assertEqual(snapshots(), before)
+        self.assertNotIn("pinned", rb.reader_data(rb.load()[0])["records"][0])
+        self.assertEqual(h.tool_ok("show", dict(id="E001"))[0], shown)
+        h.close()
+        self.thread.join(timeout=3)
+        self.start_server()
+        h = self.harness
+        h.browser_login()
+
+        def web():
+            return h.json_request("GET", "/api/data")[2]
+
+        self.assertTrue(web()["records"][0]["pinned"])
+        self.send("delete", target="E001", rev=1)
+        self.assertEqual(pin(), 404)
+        self.assertNotIn("pinned", web()["trash"][0])
+        self.send("restore", target="E001", rev=2)
+        self.assertTrue(web()["records"][0]["pinned"])
+        self.assertEqual(pin(pinned=False), 200)
+        self.assertFalse(web()["records"][0]["pinned"])
+        prefs = rb.data_dir() / rb.PIN_FILE
+        prefs.write_text("broken", encoding="utf-8")
+        self.assertFalse(web()["records"][0]["pinned"])
+        self.assertEqual(pin(), 409)
+        self.assertEqual(rb.read(prefs), "broken")
+
     def test_backfill_edit_history_and_trash(self):
         self.open_project()
         h = self.harness

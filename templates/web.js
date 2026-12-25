@@ -501,6 +501,40 @@
     select.onchange();
   }
 
+  function pinButton(record) {
+    if (typeof record.pinned !== 'boolean') return '';
+    const label = (record.pinned ? '取消置顶 ' : '置顶 ') + record.id;
+    return '<button type="button" class="pin" data-pin="' + record.id + '" aria-pressed="' + record.pinned +
+      '" title="' + label + '" aria-label="' + label + '">' +
+      '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" transform="rotate(35)">' +
+      '<path d="M6 3h12l-2 2v6l3 3v1H5v-1l3-3V5zM12 15v7"/></svg></button>';
+  }
+
+  const pendingPins = new Set();
+  document.addEventListener('click', async event => {
+    const control = event.target.closest('button.pin');
+    if (!control) return;
+    const target = control.dataset.pin;
+    if (pendingPins.has(target)) return;
+    pendingPins.add(target);
+    try {
+      const result = await api('/api/owner/pin', {target, pinned: control.getAttribute('aria-pressed') !== 'true'});
+      const record = byId[target];
+      if (typeof record?.pinned !== 'boolean') return;
+      record.pinned = result.pinned;
+      if (mode !== 'records') return;
+      const host = control.closest('#list, #detail');
+      const focused = document.activeElement === control;
+      showList();
+      const selector = 'button[data-pin="' + target + '"]';
+      const detailPin = $('detail').querySelector(selector);
+      if (detailPin) detailPin.outerHTML = pinButton(record);
+      if (focused) host?.querySelector(selector)?.focus({preventScroll: true});
+    } catch (error) { notice(error.message); }
+    finally { pendingPins.delete(target); }
+  });
+
   function detail(record) {
     if (data.starter) return;
     const correct = target => ownerForm('correct', target, record.rev, [
@@ -515,6 +549,7 @@
       return;
     }
     actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
+    actions.insertAdjacentHTML('afterbegin', pinButton(record));
     if (record.id.startsWith('A')) {
       actions.append(button('追加更正', () => correct(record.id)));
       if (assetType(record) === '环境') environmentAction(record, actions);
@@ -589,7 +624,7 @@
     }
   }
 
-  window.rbWeb = {projects, detail, inbox, startProject};
+  window.rbWeb = {projects, detail, inbox, startProject, pinButton};
   $('stamp').textContent = '本机服务';
   const connect = document.createElement('a');
   connect.className = 'action-button';

@@ -19,7 +19,8 @@ from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, 
 from relations import index
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.5"
+VERSION = "0.0.6"
+PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
 FOLDERS = ("projects", "assets", "skills")
@@ -406,12 +407,51 @@ def public_row(row, legacy=False):
     return result
 
 
+def read_pins():
+    path = data_dir() / PIN_FILE
+    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "置顶文件不接受重定向")
+    try:
+        ids = parse_json(read(path))
+    except FileNotFoundError:
+        return set()
+    except (ValueError, RecursionError):
+        ids = None
+    ensure(isinstance(ids, list) and all(isinstance(key, str) and re.fullmatch(r"E[0-9]{3,}", key)
+                                        for key in ids), "STORE_CONFLICT", "置顶文件格式异常，请检查 " + PIN_FILE)
+    return set(ids)
+
+
+def set_pin(req):
+    ensure(isinstance(req, dict) and set(req) == {"target", "pinned"} and
+           isinstance(req["pinned"], bool) and isinstance(req["target"], str) and
+           re.fullmatch(r"E[0-9]{3,}", req["target"]), "INVALID_FIELD", "请指定实验编号和置顶状态")
+    key = req["target"]
+    with locked():
+        row = load()[0].records.get(key)
+        ensure(row and not row.get("deleted"), "UNKNOWN_REF", "找不到可置顶的实验")
+        pins = read_pins()
+        if (key in pins) != req["pinned"]:
+            if req["pinned"]:
+                pins.add(key)
+            else:
+                pins.remove(key)
+            atomic(data_dir() / PIN_FILE, dump(sorted(pins)))
+        return dict(ok=True, pinned=key in pins)
+
+
 def reader_data(box, web=False, checks=()):
     starter = starter_records(box) if web else []
     rows = starter or sorted_records(box)
     records = [public_row(r) for r in rows if not r.get("deleted")]
     if web and not starter:
+        try:
+            pins = read_pins()
+        except (OSError, ValueError):
+            # A broken preference must not block reading or be overwritten on the next click.
+            pins = set()
         for row in records:
+            if row["id"].startswith("E"):
+                row["pinned"] = row["id"] in pins
             if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
                 row["check_bound"] = checks is None or row["id"] in checks
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,

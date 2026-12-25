@@ -48,7 +48,16 @@ nav small{font-size:12px;margin-left:5px}#list{max-height:calc(100vh - 220px);ov
 #list .compact th[scope=rowgroup]{background:var(--tint);color:var(--green);border-top:1px solid #dce7e0;padding-block:4px}
 #list .compact td.version{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 #list .compact tr:has([aria-current=true]) td,#list .compact tbody tr:has(a):hover td{background:#edf5ef}
-#list .compact a[aria-current=true]{font-weight:700}
+#list .compact tr:has([aria-current=true]) td:first-child{box-shadow:inset 3px 0 var(--green)}
+#list .compact td:has(.pin){position:relative;padding-right:34px}
+.pin{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:6px;color:var(--muted)}
+.pin:hover,.pin[aria-pressed=true]{color:var(--green);background:var(--tint)}
+.pin[aria-pressed=true] svg{fill:currentColor}
+#list .pin{position:absolute;right:2px;top:2px}
+@media(hover:hover) and (pointer:fine){
+  #list tr:not(:hover):not(:focus-within) .pin[aria-pressed=false]{opacity:0}
+}
+@media(any-pointer:coarse){#list .pin{opacity:1!important}}
 .asset-types{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 7px}
 .asset-types[hidden]{display:none}
 .asset-types button{padding:1px 7px;border:1px solid var(--line);border-radius:5px;font-size:12px}
@@ -379,12 +388,16 @@ function assetDirectory(assets){
           esc(version||'—')+'</td></tr>';
       }).join('')+'</tbody>').join('')+'</table>';
 }
+function orderedExperiments(experiments){
+  if($('order').value==='date')experiments=chronological(experiments,r=>r.display_date,true);
+  return experiments.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));
+}
 function experimentDirectory(experiments){
   if(!experiments.length)return '';
-  if($('order').value==='date')experiments=chronological(experiments,r=>r.display_date,true);
   return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
-    experiments.map(r=>'<tr><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
+    orderedExperiments(experiments).map(r=>'<tr><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
       (selected===r.id)+'">'+esc(r.title)+'</a>'+
+      (window.rbWeb?.pinButton(r)||'')+
       ($('order').value==='date'?'<small class="summary">'+esc(dateLabel(r))+'</small>':'')+
       (summary(r)?'<small class="summary">'+esc(summary(r))+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
 }
@@ -633,7 +646,8 @@ function route(){
   const fromKey=params.get('from');
   const from=focus&&fromKey?.includes('/')&&links[fromKey]?fromKey:undefined;
   tab=names[ident?.[0]]?ident[0]:params.get('kind')==='A'?'A':'E';
-  selected=ident||projectRows().find(r=>r.id[0]===tab)?.id;
+  const candidates=projectRows().filter(r=>r.id[0]===tab);
+  selected=ident||(tab==='E'?orderedExperiments(candidates):candidates)[0]?.id;
   window.rbWeb?.projects();
   $('query').value=history.state?.query||'';
   showList();

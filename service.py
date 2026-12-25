@@ -504,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
                 ensure(version is None or version in PROTOCOLS, "INVALID_FIELD", "MCP 协议版本不支持")
                 out = rpc(self.app, req)
                 self.emit(202 if out is None else 200, b"" if out is None else out)
+            elif path == "/api/owner/pin":
+                self.emit(200, rb.set_pin(req))
             elif path == "/api/submit":
                 ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run"),
                        "FORBIDDEN", "页面只接受编辑、补录、删除和恢复")
