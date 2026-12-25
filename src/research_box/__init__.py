@@ -1,0 +1,1 @@
+"""Research Box application modules."""

@@ -7,7 +7,7 @@ import re
 import stat
 from urllib.parse import unquote
 
-from validation import Rejected, check_body, ensure
+from .validation import Rejected, check_body, ensure
 
 MIB = 1024 * 1024
 IMAGE_LIMIT = 16 * MIB

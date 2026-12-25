@@ -1,10 +1,11 @@
 """Admission rules for format 2. Format 1 remains in admission.py for replay."""
 from datetime import date, datetime
+import json
 import re
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
 
-from admission import LIMIT, norm
+from .admission import LIMIT, norm, require
 
 RECORD_ID = r"[EAK][0-9]{3,}"
 RUN_ID = r"E[0-9]{3,}/R[1-9][0-9]*"
@@ -35,7 +36,7 @@ SCHEMAS = {
         "report": ("target rev", "item title location summary save markdown images"),
         "attach": ("target rev name type location", "description path"),
     },
-    "suggest": {"suggest": ("problem example proposal", "")},
+    "suggest": {"suggest": ("problem example proposal", "rule_id policy_rev")},
     "owner": {
         "project": ("project", ""),
         "attach_skill": ("target rev name location", "description path"),
@@ -52,6 +53,15 @@ MENTION_FIELDS = {
     "purpose", "handoff", "method", "result", "summary", "description", "applies", "verify", "text", "statement",
 }
 MENTION_LABELS = {"目的", "交接", "用途", "做法", "结果"}
+
+
+def parse_json(raw):
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs), "JSON 中有重名字段")
+        return dict(pairs)
+    def reject_constant(token):
+        raise ValueError("不是有效 JSON 数值 " + token)
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
 
 
 class Rejected(ValueError):
@@ -158,8 +168,11 @@ def validate(channel, req):
     ensure(not (unknown or missing), "INVALID_FIELD", f"缺少 {sorted(missing)}，未开放 {sorted(unknown)}",
            missing_fields=sorted(missing), unknown_fields=sorted(unknown))
     for name, value in req.items():
-        if name in ("rev", "item"):
+        if name in ("rev", "item", "policy_rev"):
             positive(name, value)
+        elif name == "rule_id":
+            ensure(isinstance(value, str) and re.fullmatch(r"AC[0-9]{2,6}", value),
+                   "INVALID_FIELD", "规则编号示例 AC03", field=name)
         elif name == "save":
             ensure(type(value) is bool, "INVALID_FIELD", "save 需要布尔值")
         elif name == "images":

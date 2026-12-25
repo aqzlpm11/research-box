@@ -8,7 +8,7 @@ import sys
 from unittest.mock import patch
 
 import rb
-from service_fixture import ServiceFixture
+from .service_fixture import ServiceFixture
 
 
 class ReportTests(ServiceFixture):
@@ -163,7 +163,7 @@ class ReportTests(ServiceFixture):
         self.assertEqual(get(2), get(3))
         self.assertNotEqual(get(2), get(4))
         self.assertEqual(h.tool_ok("show", dict(id="E001", item=1))[0]["summary"], "修正摘要")
-        with patch("report_files.IMAGE_LIMIT", 10):
+        with patch("src.research_box.report_files.IMAGE_LIMIT", 10):
             self.reject("INVALID_FIELD", op="report", rev=4, item=1, **req)
         draft.write_text("![越界](../curve.png)", encoding="utf-8")
         self.reject("INVALID_FIELD", op="report", rev=4, item=1, **req)
@@ -200,7 +200,7 @@ class ReportTests(ServiceFixture):
             self.reject("INVALID_FIELD", **entry, markdown="![图](a.png)", images={"a.png": str(path)})
         self.reject("INVALID_FIELD", **entry, markdown="只写文字", images={"unused.png": str(image)})
         self.reject("INVALID_FIELD", **entry, markdown="正文", location=str(image))
-        with patch("report_files.local_file", side_effect=AssertionError("too early")):
+        with patch("src.research_box.report_files.local_file", side_effect=AssertionError("too early")):
             self.reject("INVALID_FIELD", **entry, item=42, location="none.md", save=True)
             self.reject("REV_CONFLICT", **dict(entry, rev=2), location="none.md", save=True)
         self.assertFalse((rb.data_dir() / "images").exists())

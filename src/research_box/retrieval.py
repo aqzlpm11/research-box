@@ -1,7 +1,7 @@
 """Project-scoped record listings, matching and snippets."""
 import re
 
-from catalogue import attachments, ensure, location_names, value
+from .catalogue import attachments, ensure, location_names, value
 
 
 def experiment_meta(row):

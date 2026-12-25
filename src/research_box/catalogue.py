@@ -2,8 +2,8 @@
 from pathlib import PureWindowsPath
 import re
 
-from admission import Box as LegacyBox, KINDS, NEXT, norm
-from validation import (ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, DOCUMENT_FIELDS,
+from .admission import Box as LegacyBox, KINDS, NEXT, norm
+from .validation import (ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, DOCUMENT_FIELDS,
                         EDIT_FIELDS, LOCATION_HINT, LOCATION_STATES, MENTION_FIELDS, ROLES, RUN_ID,
                         SKILL_ACTIONS, Rejected, address, check_body, check_date, check_images,
                         check_location, document_fields, ensure, mentions, positive, set_body, short, validate)

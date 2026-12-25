@@ -77,7 +77,7 @@
   async function moveRecord(record, op, rev = record.rev) {
     const target = record.id;
     try {
-      const result = await api('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
+      const result = await reviewedWrite('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
       history.pushState(null, '', result.deleted ? '#records' : '#records/' + target);
       await refresh();
       notice((result.deleted ? target + ' 已移入回收站' : target + ' 已恢复') +
@@ -262,7 +262,7 @@
           creating ? {op: 'run', ...next} : {op: 'edit', changes};
         const key = JSON.stringify(request);
         if (!ids.has(key)) ids.set(key, crypto.randomUUID());
-        const result = await api('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
+        const result = await reviewedWrite('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
         panel.el.close();
         history.replaceState(null, '', url(result.id, {report: report?.item}));
         await refresh();

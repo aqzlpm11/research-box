@@ -35,7 +35,7 @@ def check(name, data):
     for number, line in enumerate(text.splitlines(), 1):
         if name.endswith(".gitignore") and line.startswith("/"):
             line = line[1:]  # Anchored repository pattern
-        if path == "templates/vendor/marked.umd.js":
+        if path == "src/web/vendor/marked.umd.js":
             # The vendor grammar contains JS regex literals and character classes.
             line = re.sub(r"(?<=\.replace\()/[A-Za-z]+/g(?=,)", "REGEX", line)
             for group in (r"[\s\S]", r"[^ \t\n]", r"[^\w\s@]"):

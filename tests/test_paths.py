@@ -21,7 +21,7 @@ class PathGuardTests(unittest.TestCase):
     def test_vendor_paths(self):
         import contextlib
         import io
-        name = "templates/vendor/marked.umd.js"
+        name = "src/web/vendor/marked.umd.js"
         pattern = b"x.replace(" + b"/".join([b"", b"word", b"g,''); "]) + br"[\s\S]".replace(b"\\", b"\\\\")
         self.assertTrue(check(name, pattern))
         self.assertTrue(check("abc0123456:" + name, pattern))

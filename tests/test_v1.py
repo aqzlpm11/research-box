@@ -13,9 +13,9 @@ import tempfile
 import time
 import unittest
 
-from service_fixture import copy_runtime
+from .service_fixture import copy_runtime
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 OWNER_CODE = r'''
 import json, os, sys
@@ -58,7 +58,7 @@ class Lab:
         self.root = Path(self.tmp.name).resolve() / "lib"
         self.root.mkdir()
         copy_runtime(ROOT, self.root)
-        shutil.copytree(ROOT / "templates", self.root / "templates")
+        shutil.copytree(ROOT / "src/web", self.root / "src/web")
         shutil.copytree(ROOT / "examples", self.root / "examples")
         (self.root / "data").mkdir()
         (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
@@ -587,7 +587,8 @@ class WriteSafetyTests(Base):
                    "handoff": "首次交接。", "request_id": "receipt-check-001"}
         first = lab.send_ok("submit", request)
         self.assertEqual(first, {"id": "E001", "rev": 2, "ok": True,
-                                 "request_id": "receipt-check-001"})
+                                 "request_id": "receipt-check-001",
+                                 "autocheck": {"mode": "off", "policy_rev": 1, "outcome": "off", "rule_ids": []}})
         history = lab.history_bytes()
         tree = lab.tree()
         again = lab.send_ok("submit", request)

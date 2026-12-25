@@ -1,7 +1,7 @@
 """T13 验收：浏览器库主 + MCP 共用同一本机库。
 
 图片测试使用 requirements.txt 中的依赖。要求 service.make_server(port=0) 且读取可 patch 的 rb.ROOT。
-运行：python -m unittest test_service.py -v
+运行：python -m unittest tests.test_service -v
 """
 import json
 import os
@@ -16,7 +16,7 @@ from unittest.mock import patch
 import rb
 import service
 from check_paths import LOCAL
-from service_fixture import Harness, ServiceFixture, _find_dict
+from .service_fixture import Harness, ServiceFixture, _find_dict
 
 
 class ServiceAcceptanceT13(ServiceFixture):

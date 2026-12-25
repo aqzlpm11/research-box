@@ -1,10 +1,10 @@
-// Run with node --test test_markdown.js. Use the same lexer and renderer as the offline page.
+// Run with node --test tests/test_markdown.js. Use the same lexer and renderer as the offline page.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {runInNewContext} = require('node:vm');
-const marked = require('./templates/vendor/marked.umd.js');
-const renderer = readFileSync(require.resolve('./templates/markdown.js'), 'utf8');
+const marked = require('../src/web/vendor/marked.umd.js');
+const renderer = readFileSync(require.resolve('../src/web/markdown.js'), 'utf8');
 const render = runInNewContext(renderer + '\nrenderMarkdown', {
   marked, ids: /@[EAR]\d+/g, links: {},
   esc: text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),

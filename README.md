@@ -6,6 +6,10 @@ Research Box 用 Markdown 记录研究。每个实验是一份持续修订的研
 
 [本机 WebUI](http://127.0.0.1:8765/) · [Agent 规约](AGENTS.md) · [接口及例子](docs/interface.md)
 
+## 仓库布局
+
+应用代码在 `src/research_box/`，网页和连接页资源在 `src/web/`，隔离测试在 `tests/`。根目录保留原有启动和维护命令。运行时请保留完整的 `src/` 目录，默认数据位置仍为根目录下的 `data/`。
+
 ## 用 MCP 记录与检索
 
 开始前调用 `describe` 确认项目，再查重。记得片段用 `list(project="口语识别", query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。用 show 读取 markdown 和 rev。编辑时合并保留的内容，提交 changes.markdown 替换全文。
@@ -24,7 +28,7 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 
 ## 编辑与官方 Skill
 
-点击「编辑」直接修改 Markdown，可切换预览。点弹窗外或按 Esc 可暂存编辑，重新打开同一条记录继续。草稿仅在当前页面内存中，点 ×、取消或重新加载页面会丢弃。引用记录默认折叠，展开可查看来源。阅读页使用本地 [Marked 18.0.5](https://github.com/markedjs/marked/tree/v18.0.5) 分词，只渲染允许的元素。[第三方许可](templates/vendor/marked.LICENSE)。
+点击「编辑」直接修改 Markdown，可切换预览。点弹窗外或按 Esc 可暂存编辑，重新打开同一条记录继续。草稿仅在当前页面内存中，点 ×、取消或重新加载页面会丢弃。引用记录默认折叠，展开可查看来源。阅读页使用本地 [Marked 18.0.5](https://github.com/markedjs/marked/tree/v18.0.5) 分词，只渲染允许的元素。[第三方许可](src/web/vendor/marked.LICENSE)。
 
 在「连接 Agent」页面复制官方 Skill 安装指令或下载压缩包。也可把客户端的 research-box 技能目录链接到 [skills/research-box](skills/research-box/SKILL.md)。随仓库升级后重载客户端，验证能找到三个模板并调用 describe。仅复制安装时先对照上次安装的版本，保留有改动的副本。MCP 可独立使用。
 
@@ -128,7 +132,30 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 
 服务在 `submit` 写入前本地校验字段、引用、修订和状态迁移。报告摘要可选，有观察时建议写下，便于检索。MCP 直接把错误码、描述和适用的字段信息返回给提交者。Agent 可以修正后再提交。
 
-当前版本采用确定性规则。AutoCheck 和定期 Dream 已停用。旧模型巡检条目留在历史账本供重放。
+### AutoCheck（默认不检查）
+
+在「工具改进建议 → 编辑规则」选择档位、本机模型和启用的规则。保存后对当前库所有项目生效。读取、已成功请求重放、反馈和修改设置都不会调用模型。旧巡检和 Dream 保持停用。
+
+- **不检查**只执行原有程序校验。
+- **建议**遇到拒绝或故障先不写入。核实反馈后可以修改，也可在 30 分钟内明确选择「仍按原内容写入」。
+- **强制**要求模型本次放行。模型故障时仍可在设置里修复或关闭检查。
+
+启用前，在本机数据目录创建 `autocheck-models.local.json`。下面是虚构配置，地址应替换为获准接收本库材料的本机 Chat Completions 接口。只支持回环 IP，不跟随重定向。密钥仅通过环境变量读取，无需认证时省略 `key_env`。可用状态仅检查配置和环境变量，不试发材料。
+
+```json
+{
+  "local-review": {
+    "url": "http://127.0.0.1:8080/v1/chat/completions",
+    "model": "example-reviewer",
+    "key_env": "RB_REVIEW_TOKEN",
+    "timeout": 20
+  }
+}
+```
+
+模型会收到启用规则和待审文字，可能包括项目、输入、报告、操作说明及位置。不要写入秘密或未授权材料。图片只发相对图名与替代文字。策略保存在 `autocheck-policy.json`，短期重试摘要保存在 `.autocheck-retries.json`。这些文件都只放在本机数据目录。配置损坏时暂停科研写入，可由库主重设。
+
+从 v0.0.11 升级无需迁移，更新完整仓库后重启 WebUI 和 stdio 进程。用 `describe` 核对档位和规则。建议先在临时库试用。详见[接口](docs/interface.md)和[设计与验收清单](docs/autocheck.md)。
 
 ## 实验置顶
 
@@ -153,7 +180,7 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 
 - `history.jsonl` 是正式记录来源。全新检出从空库启动，首次提交时创建账本。正式账本和生成副本保存在本地。新版写入格式 2，旧格式按原规则重放。历史 K 仍可按完整编号读取。Markdown 和 `index.html` 是可重建副本，`templates/*.md` 供阅读参考。
 - `python rb.py check` 重放历史，核对正式 Markdown 和阅读页的生成校验。若回执带有 `view_status=stale`，用 `show` 查已入账状态，再运行 `python rb.py`。刷新可重建缺失副本、更新已通过校验的旧页面，或修复正好落后一版且内容与历史一致的 Markdown。手工冲突和旧版未带校验的页面请先移到库外保留。账本异常请用可信备份恢复。
-- `python -X utf8 -B -m unittest discover` 在临时空库运行回归测试，`node --test test_markdown.js` 检查 Markdown 渲染。发号和提交串行执行，异常中止若遗留 `.rb.lock`，先确认没有活跃写入者。
+- `python -X utf8 -B -m unittest discover` 在临时空库运行回归测试，`node --test tests/test_markdown.js` 检查 Markdown 渲染。发号和提交串行执行，异常中止若遗留 `.rb.lock`，先确认没有活跃写入者。
 - WebUI 以已提交账本为准。`index.html` 是本地离线快照。报告和资产地址按文字显示。维护命令与旧历史读取器保留给库主恢复和测试。
 
 ## 本机路径检查

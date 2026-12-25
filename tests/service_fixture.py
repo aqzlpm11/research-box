@@ -14,9 +14,10 @@ import service
 
 
 def copy_runtime(source, destination):
-    for name in ("service", "owner", "rb", "retrieval", "report_files", "admission",
-                 "catalogue", "validation", "relations"):
-        shutil.copy2(source / (name + ".py"), destination)
+    for name in ("service.py", "rb.py", "owner.py"):
+        shutil.copy2(source / name, destination)
+    shutil.copytree(source / "src/research_box", destination / "src/research_box",
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
 
 
 def _unwrap(structured):
@@ -168,9 +169,9 @@ class ServiceFixture(unittest.TestCase):
         self.workspace = base / "workspace"
         self.root.mkdir()
         self.workspace.mkdir()
-        # 服务读取 rb.ROOT/templates 渲染页面，空库需要空账本。
-        source_root = Path(rb.__file__).resolve().parent
-        shutil.copytree(source_root / "templates", self.root / "templates")
+        # 服务读取 rb.ROOT/src/web 渲染页面，空库需要空账本。
+        source_root = rb.ROOT
+        shutil.copytree(source_root / "src/web", self.root / "src/web")
         env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR="")
         env.start()
         self.addCleanup(env.stop)

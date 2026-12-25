@@ -313,7 +313,18 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 「工具改进建议」只收 Research Box 本身的使用问题和改法。Agent 用 suggest 提交问题、实例和最小改进，用 inbox 查重。人可在 WebUI 采纳、暂缓或不采纳，也可复制给 Agent。采纳只登记决定。实验记录的校验反馈留在原请求回执。
 
-AutoCheck 和定期 Dream 本期停用。旧模型巡检条目保留在历史账本供重放，工具改进建议只展示工具建议。后续根据反复出现的实际问题决定是否增加规则。
+### AutoCheck 写入检查（v0.0.12）
+
+`describe.autocheck` 返回档位、策略修订和启用规则。配置见[本机设置](../README.md)。`submit` 的顶层可选字段 `skip_autocheck` 只接受布尔值，不属于 changes。自动检查在程序校验之后、落账之前进行，等待期间释放写锁。模型返回后重新核对权限、修订、策略和导入内容。
+
+- `AUTOCHECK_REJECTED` 表示明确违反规则。读取 `autocheck.issues` 的规则号、原文、字段、依据和建议。
+- `AUTOCHECK_UNAVAILABLE` 表示检查未完成。原因可以是连接配置不可用、超时、响应不合约或序列化后请求超过 2 MiB。不会截断正文后放行。
+- `AUTOCHECK_CONTEXT_CHANGED` 表示检查期间候选内容或策略发生变化，重读后重提。过期修订仍返回 `REV_CONFLICT`。配置损坏时返回 `AUTOCHECK_CONFIG`，请库主修复。
+- MCP 返回 `isError=true`，文本和 structuredContent 均保留失败回执。新入账的科研动作在回执中附 `autocheck.outcome`，取值为 `off`、`passed` 或 `overridden`。旧回执不变。
+
+AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+
+HTTP 与 stdio 可在同一库接续提交。网页与 MCP 不能共用跳过资格。库主确认操作还受原预览 180 秒的有效期限制，过期后需重新预览。审核建议不会改变规则，库主须在「工具改进建议」中另行保存策略。旧巡检及 Dream 保持停用。参见[完整请求及回执示例](autocheck.md)。
 
 示例请求走 suggest。
 

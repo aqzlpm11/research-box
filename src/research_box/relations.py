@@ -1,6 +1,6 @@
 """Derive links from admitted records without reading any registered location."""
-from catalogue import attachments, numbered_reports
-from validation import MENTION_LABELS, mentions
+from .catalogue import attachments, numbered_reports
+from .validation import MENTION_LABELS, mentions
 
 
 def section_mentions(section, legacy=False):

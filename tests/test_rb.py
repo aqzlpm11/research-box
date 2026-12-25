@@ -27,7 +27,7 @@ class LegacyLibrary(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        for name in ("templates", "examples"):
+        for name in ("src/web", "examples"):
             shutil.copytree(rb.ROOT / name, self.root / name)
         env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="")
         env.start()
@@ -215,7 +215,8 @@ class LegacyCompatibilityTests(LegacyLibrary):
         out = rb.commit("submit", dict(op="handoff", actor="甲", target="E001", rev=1,
                                        handoff="v2 接续", request_id="compat-req-001"))
         self.assertEqual(out, {"id": "E001", "rev": 2, "ok": True,
-                               "request_id": "compat-req-001"})
+                               "request_id": "compat-req-001",
+                               "autocheck": {"mode": "off", "policy_rev": 1, "outcome": "off", "rule_ids": []}})
         lines = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 4)
         event = json.loads(lines[-1])

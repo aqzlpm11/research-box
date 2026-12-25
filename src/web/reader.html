@@ -471,6 +471,7 @@ function inbox(){
   const card=s=>'<section class="review" data-suggestion="'+s.id+'"><span>'+s.id+' · '+s.decision+'</span><h2>'+esc(s.problem)+'</h2><small>'+
     (s.source==='mcp.suggest'?'研究 Agent · '+esc(s.actor):esc(s.actor))+
     ' · '+esc(s.at.slice(0,10))+'</small>'+
+    (s.rule_id?'<p>规则 '+esc(s.rule_id)+(s.policy_rev?' · 提交时策略 '+s.policy_rev:'')+'</p>':'')+
     '<p>实例　'+esc(s.example)+'</p>'+
     '<p>建议　'+esc(s.proposal)+'</p>'+
     (s.reviewed?'<small>'+esc(s.reviewed.slice(0,10))+' · rev '+s.rev+'</small>':'')+
