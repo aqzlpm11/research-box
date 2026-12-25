@@ -63,9 +63,19 @@ def nodes(text):
         return {}
     try:
         from markdown_it import MarkdownIt
+        from markdown_it.rules_block import html_block
     except ImportError:
         raise Rejected("INVALID_FIELD", "请先安装 requirements.txt 中的 markdown-it-py") from None
+    # Keep Markdown images visible inside disclosures, even without a blank line.
+    def html_except_disclosures(state, start, end, silent):
+        offset = state.bMarks[start] + state.tShift[start]
+        if disclosure.match(state.src, offset, state.eMarks[start]):
+            return False
+        return html_block(state, start, end, silent)
+
+    disclosure = re.compile(r"""</?(?:summary|details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?)\s*>""", re.I)
     parser = MarkdownIt("commonmark").enable("table")
+    parser.block.ruler.at("html_block", html_except_disclosures, {"alt": ["paragraph", "reference", "blockquote"]})
     # Keep unsafe schemes visible to validation instead of silently treating them as text.
     parser.validateLink = lambda url: True
     found = {}

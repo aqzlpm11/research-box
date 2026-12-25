@@ -20,7 +20,7 @@ from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, 
 from relations import index, references
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.9"
+VERSION = "0.0.10"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"

@@ -321,6 +321,28 @@ document.addEventListener('click',e=>{
   document.body.append(viewer);
   viewer.showModal();
 });
+// Match a complete disclosure before Marked consumes it as a raw HTML block.
+// Only the boolean open state survives. Both parts go through our Markdown renderer.
+const disclosureHead=/^ {0,3}<details(\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?\s*>\s*<summary\s*>([\s\S]*?)<\/summary\s*>/i;
+const markdownReader=new marked.Marked({extensions:[{
+  name:'disclosure',level:'block',
+  tokenizer(source){
+    const head=disclosureHead.exec(source);
+    if(!head)return;
+    const bodyStart=head[0].length;
+    const tags=/^ {0,3}(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[\x60~]*[ \t]*$|(\x60+)[^\n]*?\2|<\/?details(?:\s+[^<>]*)?>/gim;
+    tags.lastIndex=bodyStart;
+    let depth=1,match;
+    while((match=tags.exec(source))){
+      if(match[1]||match[2]||source[match.index-1]==='\\')continue;
+      if(match[0][1]!=='/'){depth++;continue}
+      if(--depth)continue;
+      const body=source.slice(bodyStart,match.index).replace(/^[ \t]*\n/,'');
+      return {type:'disclosure',raw:source.slice(0,tags.lastIndex),open:!!head[1],
+        heading:this.lexer.inline(head[2].trim()),tokens:this.lexer.blockTokens(body,[])};
+    }
+  }
+}]});
 function renderMarkdown(source,from,omitTitle=false,doc=null){
   function render(tokens,linked=false){
     return tokens.map(t=>{
@@ -328,6 +350,8 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
       const literal=()=>esc(t.text??t.raw);
       switch(t.type){
         case 'space': case 'def': return '';
+        case 'disclosure':
+          return '<details'+(t.open?' open':'')+'><summary>'+render(t.heading)+'</summary>'+inner()+'</details>';
         case 'heading': return '<h'+t.depth+'>'+inner()+'</h'+t.depth+'>';
         case 'paragraph': return '<p>'+inner()+'</p>';
         case 'blockquote': return '<blockquote>'+inner()+'</blockquote>';
@@ -347,6 +371,8 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
         }
         case 'image': return illustration(t,doc);
         case 'link': {
+          // Marked also emits link tokens for bare URLs, email and angle autolinks.
+          if(!t.raw.startsWith('['))return esc(t.raw);
           if(t.tokens.some(child=>child.type==='image'))return render(t.tokens,true);
           const name=render(t.tokens,true);
           if(linked||!/^https?:\/\//i.test(t.href))return name;
@@ -360,7 +386,7 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
     }).join('');
   }
   try{
-    const tokens=marked.lexer(source);
+    const tokens=markdownReader.lexer(source);
     if(omitTitle&&tokens[0]?.type==='heading'&&tokens[0].depth===1)tokens.shift();
     return render(tokens);
   }catch{
@@ -378,7 +404,12 @@ function rich(text, from){
 }
 const sectionField=(s,name)=>field({sections:[s]},name);
 function summary(r,s=r.sections[0]){
-  const text=(s.markdown||'').split('\n').find(line=>line.trim()&&!/^#{1,6}\s/.test(line))?.trim();
+  const body=s.markdown||'';
+  const first=body.split('\n').find(line=>line.trim()&&!/^#{1,6}\s/.test(line));
+  if(!first)return '';
+  const heading=first.trimStart().toLowerCase().startsWith('<details')
+    ?disclosureHead.exec(body.slice(body.indexOf(first)))?.[2]:null;
+  const text=(heading||first).trim();
   return text?'摘录 · '+text.slice(0,115)+(text.length>115?'…':''):'';
 }
 function* visibleFields(r,s){

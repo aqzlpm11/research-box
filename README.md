@@ -52,6 +52,12 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 实验页先呈现研究文档，再列出所属运行。每次运行只有一个所属实验，可以被多篇研究引用。模型、数据、代码仓、测试集、环境和评测方法用 A 编号。环境 A 记录稳定入口和可选说明，R 记实际节点或镜像。只使用一次的实例可以仅写在 R。位置和报告地址以文字登记。
 
+## Markdown 阅读
+
+外部网址只有写成 `[说明](https://example.invalid)` 或 Markdown 引用式链接时才可点击。直接粘贴的网址、`www` 地址和尖括号包裹的网址保留原文。内部记录引用仍使用 `@A001` 等编号。
+
+折叠内容可单独起一行写 `<details><summary>查看结果</summary>这里是正文</details>`。支持多行、嵌套和 Markdown 排版。使用 `<details open>` 可默认展开。
+
 ## 保存报告与正文插图
 
 在运行服务和 stdio MCP 的 Python 环境中执行 `python -m pip install -r requirements.txt`，再重启服务、重连 MCP。正文插图使用 `![验证曲线](figs/curve.png)`。支持静态 PNG、JPEG 和 WebP。

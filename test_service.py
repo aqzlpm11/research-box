@@ -993,6 +993,20 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertTrue(h.tool_call("show", dict(id="E001", item=1, rev=4, image=str(image)))[1])
         self.assertEqual(h.tool_ok("show", dict(id="E001"))[0]["rev"], 4)
 
+    def test_disclosure_images(self):
+        self.open_project()
+        source = self.workspace / "chart.png"
+        self.fixture_image(source, "blue")
+        body = ("# 折叠内容\n\n<details><summary>结果</summary>![曲线](chart.png)</details>\n\n"
+                "<details open>\n<summary>代码</summary>\n~~~\n![示例](missing.png)\n~~~\n</details>\n\n"
+                "<pre>\n<details><summary>示例</summary>![示例](other.png)</details>\n</pre>")
+        self.send("experiment", project=self.project, markdown=body, images={"chart.png": str(source)})
+        source.unlink()
+        self.send("edit", target="E001", rev=1, changes=dict(markdown=body.replace("结果", "对照结果")))
+        doc = self.harness.tool_ok("show", dict(id="E001"))[0]
+        self.assertEqual(doc["markdown"], body.replace("结果", "对照结果"))
+        self.assertEqual([item["path"] for item in doc["images"]], ["chart.png"])
+
     def test_document_images_rejections(self):
         self.open_project()
         image = self.workspace / "valid.png"
