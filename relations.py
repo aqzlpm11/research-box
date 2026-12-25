@@ -1,5 +1,6 @@
 """Derive links from admitted records without reading any registered location."""
-from catalogue import MENTION_LABELS, attachments, mentions
+from catalogue import attachments, numbered_reports
+from validation import MENTION_LABELS, mentions
 
 
 def section_mentions(section, legacy=False):
@@ -19,23 +20,27 @@ def section_mentions(section, legacy=False):
     return dict.fromkeys(ref for text in texts for ref in mentions(text))
 
 
-def references(row):
-    """Current links for project validation, including explicit inputs and saved reports."""
+def edges(row):
+    """Enumerate once per source, preserving the public relation metadata."""
     for section in row["sections"]:
         key = section["key"]
         if section.get("origin"):
-            yield key, section["origin"], "origin"
+            yield key, section["origin"], "origin", {}
         for item in section.get("inputs", []):
             if "ref" in item:
-                yield key, item["ref"], "input"
-        for ref in section_mentions(section, legacy="inputs" not in section):
-            yield key, ref, "mention"
-        for item in attachments(section):
-            for ref in mentions(item.get("description", "")):
-                yield key, ref, "attachment"
-        for report in section.get("reports", []):
-            for ref in mentions(report.get("markdown", "")):
-                yield key, ref, "report"
+                yield key, item["ref"], "input", dict(role=item["role"])
+        for ref in section_mentions(section, legacy=row["id"].startswith("K") or "inputs" not in section):
+            yield key, ref, "mention", {}
+        reports = dict(numbered_reports(section))
+        for number, entry in enumerate(attachments(section), 1):
+            texts = (entry.get("description", ""), reports.get(number, {}).get("markdown", ""))
+            for ref in dict.fromkeys(ref for text in texts for ref in mentions(text)):
+                yield key, ref, "report", dict(item=number, title=entry["name"])
+
+
+def references(row):
+    for source, target, kind, extra in edges(row):
+        yield source, target, (kind, extra.get("item"))
 
 
 def index(rows, *, scoped=True):
@@ -59,16 +64,6 @@ def index(rows, *, scoped=True):
             links[key][direction].append(edge)
 
     for row in rows:
-        for section in row["sections"]:
-            key = section["key"]
-            if "origin" in section:
-                add(key, section["origin"], "origin")
-            for item in section.get("inputs", []):
-                if "ref" in item:
-                    add(key, item["ref"], "input", role=item["role"])
-            for ref in section_mentions(section, legacy=row["id"].startswith("K") or "inputs" not in section):
-                add(key, ref, "mention")
-            for item, entry in enumerate(attachments(section), 1):
-                for ref in dict.fromkeys(mentions(entry.get("description", ""))):
-                    add(key, ref, "report", item=item, title=entry["name"])
+        for source, target, kind, extra in edges(row):
+            add(source, target, kind, **extra)
     return links

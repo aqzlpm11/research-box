@@ -14,13 +14,15 @@ import tempfile
 import time
 
 from admission import KINDS, NEXT, REF as LEGACY_REF, require
-from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
-                       SUBMIT_TYPES, attachments, check_location, location_names, report_at,
-                       Rejected, ensure, is_tool_suggestion, short, value)
+from catalogue import Box, attachments, is_tool_suggestion, numbered_reports, report_at, value
+from validation import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
+                       SUBMIT_TYPES, check_location,
+                       Rejected, ensure, short)
+from retrieval import experiment_meta, list_records
 from relations import index, references
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.10"
+VERSION = "0.0.11"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -428,21 +430,12 @@ def public_section(section, legacy=False, reading=False):
         result["reports"] = [{k: v for k, v in r.items() if k != "figures"} for r in section["reports"]]
     if section["key"].startswith("E"):
         result["attachments"] = [dict(a, item=i, saved=False) for i, a in enumerate(result["attachments"], 1)]
-        for i, report in enumerate(section.get("reports", [])):
-            entry = result["attachments"][report.get("index", i)]
+        for number, report in numbered_reports(section):
+            entry = result["attachments"][number - 1]
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
                 entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report))
     return result
-
-
-def experiment_meta(row):
-    explicit = row["sections"][0].get("occurred_at")
-    known = [s["occurred_at"][:10] for s in row["sections"][1:] if s.get("occurred_at") not in (None, "", "未知")]
-    inferred = explicit in (None, "", "未知")
-    return dict(deleted=row.get("deleted", False), deleted_at=row.get("deleted_at"),
-                occurred_at=explicit, display_date=min(known, default=None) if inferred else explicit,
-                date_inferred=inferred and bool(known))
 
 
 def document(row, section):
@@ -529,6 +522,8 @@ def reader_data(box, web=False, checks=()):
 def reader(box, web=False, checks=()):
     data = reader_data(box, web, checks)
     template = read(ROOT / "templates/reader.html").replace("@@VERSION@@", VERSION)
+    template = template.replace("/*STYLE*/", read(ROOT / "templates/reader.css"))
+    template = template.replace("/*MARKDOWN*/", read(ROOT / "templates/markdown.js"))
     parser = read(ROOT / "templates/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
     template = template.replace("/*MARKED*/", parser)
     page = template.replace("/*RECORDS*/", dump(data).replace("<", r"\u003c"))
@@ -583,6 +578,12 @@ def apply_document(box, receipt, event):
     receipt["saved_images"] = len(payload["figures"])
 
 
+def has_environment(box, section):
+    return any(item["role"] == "环境" and item.get("ref", "").startswith("A")
+               and value(box.sections[item["ref"]], "类型") == "环境"
+               for item in section.get("inputs", []))
+
+
 def commit(channel, req, confirm=None, *, source=None):
     ensure(isinstance(req, dict), "INVALID_FIELD", "请提交一个 JSON 对象")
     request_id = short("request_id", req.get("request_id"))
@@ -623,9 +624,22 @@ def commit(channel, req, confirm=None, *, source=None):
         target = req["target"] if isinstance(req.get("target"), str) else ""
         previous_text = box.sections.get(target, {}).get("markdown")
         old_row = box.records.get(target.split("/")[0])
+        # Admission only. Historical runs and retries keep their original receipts.
+        section = box.sections.get(target, {})
+        keep_env = "/" in target and has_environment(box, section)
+        was_env = target.startswith("A") and section and value(section, "类型") == "环境"
         previous_refs = set(references(old_row)) if old_row else set()
         result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                       ok=True, request_id=key[1])
+        if req["op"] == "run" or (keep_env and req["op"] in ("edit", "update")):
+            ensure(has_environment(box, box.sections[result["id"] if req["op"] == "run" else target]),
+                   "INVALID_FIELD", "运行须在 inputs 中登记环境，role 填环境，ref 填本项目环境资产编号", field="inputs")
+        if was_env and req["op"] == "edit" and value(section, "类型") != "环境":
+            for run, details in box.sections.items():
+                if "/" in run and any(item.get("ref") == target and item["role"] == "环境"
+                                      for item in details.get("inputs", [])):
+                    ensure(has_environment(box, details), "INVALID_FIELD",
+                           f"请先为 {run} 登记其他环境，再修改资产类型", field="kind")
         if result.get("changed") is False:
             cache[cache_key] = [req, result]
             atomic(cache_path, dump(cache))
@@ -713,6 +727,10 @@ def describe(box):
         actions["submit"][op]["one_of"] = ["markdown", "title"]
     for op in ("experiment", "run", "asset", "update", "edit", "report"):
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
+    run = actions["submit"]["run"]
+    run["required"].append("inputs")
+    run["optional"].remove("inputs")
+    run["usage"] = "inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
@@ -727,158 +745,14 @@ def describe(box):
                                          locations=[dict(location="team:/train", name="团队仓库"),
                                                     dict(location="node:/train", description="补丁尚未回传")]),
                               run=dict(op="run", request_id="listen-01", target="E001", rev=1,
-                                       markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
+                                       inputs=[dict(role="环境", ref="A001")], markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
                               show=dict(id="E001/R1", item=1, rev=3, image="figs/curve.png")),
                 markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
-                limits=dict(default=500, markdown="整条请求 128 KiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
+                limits=dict(default=500, markdown="一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
                 location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
                 submit_attachment_types=SUBMIT_TYPES),
                 inputs=dict(required=["role"], optional=["ref", "detail", "guide_rev"]))
-
-
-SEARCH_LABELS = {
-    "E": {"目的": "purpose", "交接": "handoff"},
-    "R": {"状态": "state", "做法": "method", "结果": "result", "经手": "actor"},
-    "A": {"类型": "kind", "用途": "purpose", "版本": "version"},
-}
-
-
-def search_fields(row, section):
-    """Current visible values only. Keep field order consistent with the offline reader."""
-    key = section["key"]
-    kind = "R" if "/" in key else key[0]
-    yield "id", key
-    yield "title", section["label"].partition(" ")[2] if kind == "R" else row["title"]
-    if kind in ("E", "A"):
-        yield "project", row["project"]
-    for label, name in SEARCH_LABELS[kind].items():
-        yield name, value(section, label)
-    for name in ("origin", "source", "occurred_at", "markdown", "body_text"):
-        if section.get(name):
-            yield "body" if name == "body_text" else name, section[name]
-    if "inputs" not in section:
-        yield "inputs", value(section, "使用")
-    for item in section.get("inputs", []):
-        for name in ("role", "ref", "detail"):
-            yield "inputs." + name, item.get(name, "")
-    if kind == "A":
-        for path in location_names(row):
-            yield "location", path
-        for place in section.get("locations", []):
-            for key in ("name", "description"):
-                if key in place:
-                    yield "locations." + key, place[key]
-        for guide in section.get("guides", []):
-            if guide["rev"] == section.get("guide_rev") and not guide.get("withdrawn"):
-                for name in ("applies", "verify", "text", "source"):
-                    yield "guide." + name, guide.get(name, "")
-    for entry in section.get("corrections", []):
-        for name in ("statement", "basis"):
-            yield "corrections." + name, entry[name]
-    for report in section.get("reports", []):
-        if "markdown" in report:
-            yield "report.markdown", report["markdown"]
-    for entry in attachments(section):
-        for name in ("name", "description", "location", "path"):
-            yield "attachments." + name, entry.get(name, "")
-
-
-def excerpt(text, start=0, length=0):
-    if len(text) <= 120:
-        return text
-    left = min(max(0, start - max(0, (118 - length) // 2)), len(text) - 118)
-    return ("…" if left else "") + text[left:left + 118] + ("…" if left + 118 < len(text) else "")
-
-
-def first_match(row, section, query):
-    for name, text in search_fields(row, section):
-        if not text:
-            continue
-        folded = text.casefold()
-        start = folded.find(query)
-        if start >= 0:
-            if len(folded) != len(text):
-                # Case folding can expand a character. Recover the original offset.
-                offset = 0
-                for i, char in enumerate(text):
-                    offset += len(char.casefold())
-                    if offset > start:
-                        start = i
-                        break
-            return dict(field=name, snippet=excerpt(text, start, len(query)))
-
-
-def list_item(row, section):
-    key = section["key"]
-    kind = "R" if "/" in key else key[0]
-    source = section if kind == "R" else row
-    preferred = value(section, {"E": "交接", "R": "结果", "A": "用途"}[kind])
-    if "markdown" in section:
-        preferred = "\n".join(line for line in section["markdown"].splitlines()
-                              if not line.strip().startswith("# ")).strip()
-    item = dict(id=key, kind=kind, project=row["project"], rev=row["rev"],
-                title=section["label"].partition(" ")[2] if kind == "R" else row["title"],
-                summary=excerpt(preferred or section.get("body_text", "")),
-                created_at=source.get("created_at"), updated_at=source.get("updated_at"))
-    if kind == "E":
-        item.update(experiment_meta(row), run_count=len(row["sections"]) - 1)
-    elif kind == "R":
-        item.update(experiment=row["id"], state=value(section, "状态"),
-                    occurred_at=section.get("occurred_at"), deleted=row.get("deleted", False),
-                    deleted_at=row.get("deleted_at"))
-    return item
-
-
-def list_records(box, args):
-    ensure(args.offset >= 0 and 0 < args.limit <= 200, "INVALID_FIELD", "offset ≥ 0，limit 需为 1–200")
-    parent, kind = getattr(args, "parent", None), args.kind
-    ensure(kind in (None, "E", "R", "A"), "INVALID_FIELD", "kind 仅支持 E、R、A", field="kind")
-    if parent is not None:
-        ensure(kind in (None, "R") and re.fullmatch(r"E[0-9]{3,}", parent),
-               "INVALID_FIELD", "parent 需要完整实验编号，仅与 R 同用", field="parent")
-        ensure(parent in box.records, "UNKNOWN_REF", "找不到实验 " + parent, ref=parent)
-        kind = "R"
-    project = args.project
-    if project is None:
-        if parent:
-            project = box.records[parent]["project"]
-        else:
-            ensure(len(box.projects) <= 1, "INVALID_FIELD", "多个项目时请先用 describe 确认 project", field="project")
-            project = box.projects[0] if box.projects else ""
-    q = args.query.strip().removeprefix("@").casefold()
-    rows = []
-    for row in box.records.values():
-        if row["id"][0] not in ("E", "A") or (parent and row["id"] != parent):
-            continue
-        if bool(row.get("deleted")) != getattr(args, "deleted", False):
-            continue
-        if row["project"] != project:
-            continue
-        for section in row["sections"]:
-            key = section["key"]
-            current = "R" if "/" in key else key[0]
-            aggregate = q and kind == "E" and current == "R"
-            if kind and kind != current and not aggregate:
-                continue
-            if current == "R" and not q and kind != "R":
-                continue
-            match = first_match(row, section, q) if q else None
-            if q and not match:
-                continue
-            item = list_item(row, row["sections"][0] if aggregate else section)
-            if match:
-                if aggregate:
-                    match["id"] = key
-                item["match"] = match
-            rows.append(item)
-            if kind == "E":
-                break
-    if not parent:
-        rows.sort(key=lambda item: item["id"])
-        rows.sort(key=lambda item: (item.get("match", {}).get("id", item["id"]).casefold() == q,
-                                    item["updated_at"] or ""), reverse=True)
-    return dict(projects=box.projects, records=rows[args.offset:args.offset + args.limit], total=len(rows))
 
 
 def at_revision(box, args):
@@ -887,7 +761,12 @@ def at_revision(box, args):
     if args.rev is not None:
         seq = box.revisions.get((key, args.rev))
         ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
+        current = box
         box, _, _ = load(until=seq)
+        # A legacy asset can be assigned by a later reference or owner decision.
+        for asset, row in box.records.items():
+            if asset.startswith("A"):
+                row["project"] = current.records[asset]["project"]
         ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
     if getattr(args, "project", None) is not None:
         ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")

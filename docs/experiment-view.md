@@ -1,5 +1,7 @@
 # 实验记录怎么读、怎么写、怎么找
 
+> 历史设计。当前字段和必填项见[主接口](interface.md)。
+
 > 本文保留旧版设计。v0.0.4 以[统一 Markdown 契约](interface.md#53-普通写入动作)为准。读取 markdown，编辑时提交 changes.markdown，取消独立写作表单。
 
 **v0.0.3 阅读与检索设计。** [写入契约](interface.md#53-普通写入动作)定义最少要交什么。本文说明人如何读、Agent 如何记、下次怎样只靠 MCP 找回原文。示例均为虚构。
@@ -158,6 +160,7 @@
 ```json
 {
   "op": "run",
+  "inputs": [{"role": "环境", "ref": "A003"}],
   "request_id": "listen-013-02",
   "target": "E013",
   "rev": 4,

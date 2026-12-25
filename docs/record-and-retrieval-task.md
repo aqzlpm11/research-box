@@ -1,5 +1,7 @@
 # 给实现 Agent 的任务书 · 自由记录与运行检索
 
+> 历史设计。当前字段和必填项见[主接口](interface.md)。
+
 **状态　已在 v0.0.3 实现，以下保留原任务和验收标准。** 基线为本机工作树 `rb.VERSION = 0.0.2`、`FORMAT = 2`、Git HEAD `ecbd83a`，含当时未提交的改动。以工作树现有功能为起点，保留已有改动。本文可独立执行。交互细节可参照[阅读与检索设计](experiment-view.md)，总契约见[接口设计](interface.md)。
 
 ## 1. 完成的标准
@@ -145,6 +147,7 @@
 
 ```json
 {
+  "inputs": [{"role": "环境", "ref": "A003"}],
   "op":"run","request_id":"listen-01","target":"E001","rev":1,
   "title":"抽听长静音样本",
   "body":"20 条中有 3 条在长静音后吞掉句首。\n\n其中 2 条原音频也听不清，不能归因于模型。\n线索在 lab-a:/listen/cases.csv。"

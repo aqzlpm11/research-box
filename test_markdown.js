@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {runInNewContext} = require('node:vm');
 const marked = require('./templates/vendor/marked.umd.js');
-const page = readFileSync(require.resolve('./templates/reader.html'), 'utf8');
-const renderer = page.slice(page.indexOf('const disclosureHead='), page.indexOf('function rich('));
+const renderer = readFileSync(require.resolve('./templates/markdown.js'), 'utf8');
 const render = runInNewContext(renderer + '\nrenderMarkdown', {
   marked, ids: /@[EAR]\d+/g, links: {},
   esc: text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),

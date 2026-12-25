@@ -4,7 +4,7 @@
 
 ## 使用前
 
-在运行服务的 Python 环境执行 `python -m pip install -r requirements.txt`。以下尖括号路径是占位符，请替换为本机授权的绝对路径。可用 `RESEARCH_BOX_IMPORT_DIR` 限制导入目录。仅支持 UTF-8 的 `.md` 或 `.markdown` 文件，最大 1 MiB。单图最多 16 MiB 和 2400 万像素，每份文档最多 64 个不同图名，单次导入图片合计不超过 64 MiB。直接提交的 JSON 仍受 128 KiB 请求上限约束。备份时请一起保留数据目录中的 `images/` 和账本，重放不读取原稿。
+在运行服务的 Python 环境执行 `python -m pip install -r requirements.txt`。以下尖括号路径是占位符，请替换为本机授权的绝对路径。可用 `RESEARCH_BOX_IMPORT_DIR` 限制导入目录。仅支持 UTF-8 的 `.md` 或 `.markdown` 文件，最大 1 MiB。单图最多 16 MiB 和 2400 万像素，每份文档最多 64 个不同图名，单次导入图片合计不超过 64 MiB。直接创建或修订报告时，markdown 上限同为 UTF-8 1 MiB，其余字段合计限 128 KiB。备份时请一起保留数据目录中的 `images/` 和账本，重放不读取原稿。
 
 ## 1. 一个月后，另一个 Agent 能否接着改
 
@@ -77,6 +77,7 @@
 {
   "op": "run",
   "request_id": "listen-1",
+  "inputs": [{"role": "环境", "ref": "A003"}],
   "target": "E021",
   "rev": 2,
   "markdown": "# 抽听长句\n\n50 条中有 3 条在句首漏字。\n\n![漏字样本分布](figs/errors.png)",

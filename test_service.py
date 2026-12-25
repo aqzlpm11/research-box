@@ -3,14 +3,11 @@
 图片测试使用 requirements.txt 中的依赖。要求 service.make_server(port=0) 且读取可 patch 的 rb.ROOT。
 运行：python -m unittest test_service.py -v
 """
-import base64
-import http.client
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -19,202 +16,32 @@ from unittest.mock import patch
 import rb
 import service
 from check_paths import LOCAL
+from service_fixture import Harness, ServiceFixture, _find_dict
 
 
-def _unwrap(structured):
-    if isinstance(structured, dict):
-        if "ok" in structured:
-            return structured
-        for key in ("result", "data"):
-            inner = structured.get(key)
-            if isinstance(inner, dict) and "ok" in inner:
-                return inner
-    return structured
-
-
-def _find_dict(value, key, wanted):
-    if isinstance(value, dict):
-        if value.get(key) == wanted:
-            return value
-        for item in value.values():
-            found = _find_dict(item, key, wanted)
-            if found is not None:
-                return found
-    elif isinstance(value, list):
-        for item in value:
-            found = _find_dict(item, key, wanted)
-            if found is not None:
-                return found
-    return None
-
-
-def _check(condition, message):
-    if not condition:
-        raise AssertionError(message)
-
-
-class Harness:
-    """一个隔离临时库上的 HTTP 客户端。"""
-
-    def __init__(self, server):
-        self.server = server
-
-    def request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        try:
-            payload = None
-            req_headers = {"Connection": "close"}
-            if headers:
-                req_headers.update(headers)
-            if body is not None:
-                payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                req_headers.setdefault("Content-Type", "application/json; charset=utf-8")
-            conn.request(method, path, body=payload, headers=req_headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-            return resp.status, resp.getheaders(), raw.decode("utf-8", "replace")
-        finally:
-            conn.close()
-
-    def json_request(self, method, path, body=None, headers=None):
-        status, resp_headers, text = self.request(method, path, body, headers)
-        try:
-            data = json.loads(text) if text else None
-        except json.JSONDecodeError as exc:
-            raise AssertionError(f"{method} {path} 返回非 JSON（{status}）：{text[:300]!r}") from exc
-        return status, resp_headers, data
-
-    def browser_login(self):
-        status, headers, text = self.request("GET", "/")
-        _check(200 <= status <= 399, f"GET / 状态码 {status} 不在 200..399")
-        cookies = [value.split(";", 1)[0].strip()
-                   for key, value in headers if key.lower() == "set-cookie"]
-        cookies = [item for item in cookies if item]
-        _check(bool(cookies), "GET / 必须种下浏览器 cookie")
-        self.cookie = "; ".join(cookies)
-        return status, text
-
-    def owner(self, op, **fields):
-        origin = {"Origin": f"http://127.0.0.1:{self.port}",
-                  "Cookie": self.cookie}
-        body = {"op": op, **fields}
-        status, _, preview = self.json_request(
-            "POST", "/api/owner/preview", body, origin)
-        _check(status in (200, 202), f"owner.preview {op} 状态码 {status}：{preview!r}")
-        _check(isinstance(preview, dict), f"owner.preview {op} 非对象：{preview!r}")
-        _check(preview.get("ok") is True,
-               f"owner.preview {op} 失败：{preview!r}")
-        token = preview.get("token")
-        _check(isinstance(token, str) and bool(token),
-               f"owner.preview {op} 缺少 token：{preview!r}")
-        status, _, confirmed = self.json_request(
-            "POST", "/api/owner/confirm", {"token": token}, origin)
-        _check(status in (200, 202), f"owner.confirm {op} 状态码 {status}：{confirmed!r}")
-        _check(isinstance(confirmed, dict), f"owner.confirm {op} 非对象：{confirmed!r}")
-        _check(confirmed.get("ok") is True,
-               f"owner.confirm {op} 失败：{confirmed!r}")
-        return preview, confirmed
-
-    # MCP 标准 JSON-RPC 调用
-    def rpc(self, method, params=None):
-        self.rpc_id += 1
-        body = {"jsonrpc": "2.0", "id": self.rpc_id, "method": method}
-        if params is not None:
-            body["params"] = params
-        status, _, data = self.json_request(
-            "POST", "/mcp", body,
-            {"Accept": "application/json"})
-        _check(status in (200, 202), f"MCP {method} 状态码 {status}：{data!r}")
-        _check(isinstance(data, dict), f"MCP {method} 响应不是对象：{data!r}")
-        _check(data.get("jsonrpc") == "2.0", f"MCP {method} jsonrpc：{data!r}")
-        _check(data.get("id") == self.rpc_id, f"MCP {method} id：{data!r}")
-        return data
-
-    def tool_call(self, name, arguments):
-        response = self.rpc("tools/call", {"name": name, "arguments": arguments})
-        if "error" in response:
-            return response["error"], True, None
-        result = response.get("result")
-        _check(isinstance(result, dict), f"tools/call {name} 缺少 result：{response!r}")
-        _check("structuredContent" in result,
-               f"tools/call {name} 缺少 structuredContent：{result!r}")
-        structured = result["structuredContent"]
-        _check(isinstance(structured, dict),
-               f"tools/call {name} structuredContent 不是对象：{structured!r}")
-        payload = _unwrap(structured)
-        failed = (result.get("isError") is True or
-                  (isinstance(payload, dict) and payload.get("ok") is False))
-        return payload, failed, structured
-
-    def tool_ok(self, name, arguments):
-        payload, failed, structured = self.tool_call(name, arguments)
-        _check(not failed, f"工具 {name} 应成功：{payload!r}")
-        _check(isinstance(payload, dict), f"工具 {name} 结果非对象：{payload!r}")
-        if "ok" in payload:
-            _check(payload.get("ok") is True, f"工具 {name} 回执：{payload!r}")
-        return payload, structured
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-class ServiceAcceptanceT13(unittest.TestCase):
-    project = "虚构项目T13"
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="rb_t13_")
-        # Windows runners can supply an 8.3 TEMP alias. Match the resolved production ROOT.
-        base = Path(self.temp.name).resolve(strict=True)
-        self.root = base / "library"
-        self.workspace = base / "workspace"
-        self.root.mkdir()
-        self.workspace.mkdir()
-        # 服务读取 rb.ROOT/templates 渲染页面，空库需要空账本。
-        source_root = Path(rb.__file__).resolve().parent
-        shutil.copytree(source_root / "templates", self.root / "templates")
-        env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR="")
-        env.start()
-        self.addCleanup(env.stop)
-        (self.root / "data").mkdir()
-        (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
-        self.old_root = rb.ROOT
-        rb.ROOT = self.root
-        self.start_server()
-
-    def start_server(self):
-        try:
-            made = service.make_server(port=0)
-        except Exception:
-            rb.ROOT = self.old_root
-            self.temp.cleanup()
-            raise
-        if isinstance(made, tuple):
-            server, port = made[0], made[1]
-        else:
-            server = made
-            port = getattr(server, "server_port", None)
-            if port is None:
-                port = server.server_address[1]
-        self.harness = Harness(server)
-        self.harness.port = port
-        self.harness.rpc_id = 0
-        self.harness.cookie = ""
-        self.thread = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-        self.thread.start()
-
-    def tearDown(self):
-        try:
-            self.harness.close()
-            self.thread.join(timeout=3)
-        finally:
-            rb.ROOT = self.old_root
-            self.temp.cleanup()
-
-    def open_project(self):
-        self.harness.browser_login()
-        self.harness.owner("project", project=self.project)
+class ServiceAcceptanceT13(ServiceFixture):
+    def test_run_environment(self):
+        self.open_project()
+        self.send("experiment", project=self.project, title="测试")
+        self.send("asset", kind="模型", title="模型", location="model.bin")
+        env = self.environment()
+        self.harness.owner("project", project="外部")
+        other = self.environment("外部")
+        run = dict(op="run", target="E001", rev=1, title="测试")
+        self.reject("INVALID_FIELD", **run)
+        for item in (dict(role="环境", detail="仅文字"), dict(role="环境", ref="A001"),
+                     dict(role="数据", ref=env["ref"]), other):
+            self.reject("INVALID_FIELD", **run, inputs=[item])
+        self.send(**run, inputs=[env])
+        self.reject("INVALID_FIELD", op="update", target="E001/R1", rev=2, inputs=[])
+        self.reject("INVALID_FIELD", op="edit", target="E001/R1", rev=2, changes=dict(inputs=[]))
+        self.reject("INVALID_FIELD", op="edit", target=env["ref"], rev=1,
+                    changes=dict(kind="数据", location="dataset"))
+        self.send("update", target="E001/R1", rev=2, result="已运行")
+        schema = service.TOOLS["submit"][1]
+        branch = next(b for b in schema["oneOf"] if b["properties"]["op"]["const"] == "run")
+        self.assertIn("inputs", branch["required"])
+        self.assertIn("inputs", self.harness.tool_ok("describe", {})[0]["actions"]["submit"]["run"]["required"])
 
     def test_local_experiment_pins(self):
         self.open_project()
@@ -278,7 +105,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
 
         exp = dict(project=self.project, title="对照", purpose="验证", handoff="保持交接")
         submit("experiment", "exp", **exp, occurred_at="2026-06-30")
-        run = dict(target="E001", title="测试", inputs=[], method="比较", result="原始结果")
+        run = dict(target="E001", title="测试", inputs=[self.environment()], method="比较", result="原始结果")
         submit("run", "r1", **run, rev=1, state="失败", actor="甲", occurred_at="2026-06-22")
         submit("run", "r2", **run, rev=2, state="进行中", occurred_at="2026-05-11")
         first = show("E001/R1")
@@ -306,12 +133,12 @@ class ServiceAcceptanceT13(unittest.TestCase):
             err, failed, _ = h.tool_call("submit", dict(edit, op="edit", rev=rev, changes=changes, request_id=f"bad{i}"))
             self.assertTrue(failed)
             self.assertEqual(err["error"]["code"], code)
-        submit("asset", "a", title="产物", kind="数据", purpose="保留", origin="E001/R1", version="1", location="a")
+        product = submit("asset", "a", title="产物", kind="数据", purpose="保留", origin="E001/R1", version="1", location="a")
         submit("attach", "image", target="E001/R1", rev=5, name="曲线", type="image", location="loss.png")
         deleted = submit("delete", "delete", target="E001", rev=6)
         self.assertEqual(deleted["running"], ["E001/R2"])
         self.assertEqual(show("E001/R1")["deleted_at"], show()["deleted_at"])
-        self.assertTrue(show("A001")["relations"]["outgoing"][0]["deleted"])
+        self.assertTrue(show(product["id"])["relations"]["outgoing"][0]["deleted"])
         self.assertEqual(h.tool_ok("list", dict(kind="E"))[0]["total"], 0)
         trash = h.tool_ok("list", dict(kind="E", deleted=True, project=self.project, query="对照"))[0]
         self.assertEqual(trash["records"][0]["id"], "E001")
@@ -330,7 +157,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertFalse(show()["deleted"])
         self.assertTrue(show(rev=7)["deleted"])
         self.assertEqual(show("E001/R1")["attachments"][0]["location"], "loss.png")
-        self.assertNotIn("deleted", show("A001")["relations"]["outgoing"][0])
+        self.assertNotIn("deleted", show(product["id"])["relations"]["outgoing"][0])
         self.assertEqual(h.tool_ok("list", dict(kind="E"))[0]["total"], 2)
         self.assertEqual(show()["rev"], 8)
 
@@ -344,13 +171,13 @@ class ServiceAcceptanceT13(unittest.TestCase):
         endpoint = "/api/submit"
         headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
         run = dict(op="run", request_id="run", target="E001", rev=1, title="补录", state="完成",
-                   method="测试", result="ok", inputs=[dict(ref="A001", role="数据")])
+                   method="测试", result="ok", inputs=[dict(ref="A001", role="数据"), self.environment()])
         self.assertNotEqual(h.request("POST", endpoint, run)[0], 200)
         self.assertEqual(h.request("POST", endpoint, run, headers)[0], 200)
         asset = dict(op="edit", request_id="asset-edit", rev=1, target="A001",
                      changes=dict(source=None, origin="E001/R1", version="2", locations=["new", "first"]))
         self.assertEqual(h.tool_call("submit", asset)[0]["error"]["code"], "INVALID_FIELD")
-        h.tool_ok("submit", dict(op="edit", request_id="unlink", target="E001/R1", rev=2, changes={"inputs": []}))
+        h.tool_ok("submit", dict(op="edit", request_id="unlink", target="E001/R1", rev=2, changes={"inputs": run["inputs"][1:]}))
         self.assertEqual(h.request("POST", endpoint, asset, headers)[0], 200)
         shown = h.tool_ok("show", {"id": "A001"})[0]
         self.assertEqual([loc["location"] for loc in shown["sections"][0]["locations"]], ["new", "first"])
@@ -437,8 +264,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
 
     def test_stdio_and_http_share_tools_ledger_and_request_ids(self):
         self.open_project()
-        for name in ("service.py", "rb.py", "report_files.py", "admission.py", "catalogue.py", "relations.py"):
-            shutil.copy2(self.old_root / name, self.root / name)
+        self.copy_runtime()
         request = dict(op="experiment", request_id="two-transports", project=self.project,
                        title="两种入口", body="行\u2028段\u2029", purpose="核对账本", handoff="待验证。")
 
@@ -571,23 +397,10 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual([a["name"] for a in materials], ["对照1", "对照2", "对照3"])
         self.assertEqual(h.tool_ok("inbox", {})[0]["suggestions"], [])
 
-    def send(self, op, **fields):
-        self.serial = getattr(self, "serial", 0) + 1
-        req = {"op": op, "request_id": f"sparse-{self.serial}", **fields}
-        return self.harness.tool_ok("submit", req)[0]
-
-    def reject(self, code, **request):
-        ledger = rb.data_dir() / rb.LOG
-        before = ledger.read_bytes()
-        error, failed, _ = self.harness.tool_call("submit", {"request_id": "rejected", **request})
-        self.assertTrue(failed)
-        self.assertEqual(error["error"]["code"], code)
-        self.assertEqual(ledger.read_bytes(), before)
-
     def test_sparse_writes(self):
         self.open_project()
         self.send("experiment", project=self.project, title="问题", handoff="保持")
-        self.send("run", target="E001", rev=1, title="观察")
+        self.send("run", target="E001", rev=1, title="观察", inputs=[self.environment()])
         self.send("update", target="E001/R1", rev=2, method="方法", state="未知")
         self.send("update", target="E001/R1", rev=3, state="进行中")
         patch = dict(op="update", target="E001/R1", rev=4)
@@ -602,12 +415,12 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertIn("补记", exp["sections"][1]["body"])
         for title in ("甲", "乙"):
             self.send("asset", kind="模型", title=title, location="lab:/same")
-        self.send("location", target="A001", rev=1, location="lab:/copy", status="未核验")
-        self.send("edit", target="A001", rev=2, changes=dict(version="1", purpose="验证"))
-        self.reject("DUPLICATE", op="edit", target="A002", rev=1, changes=dict(version="1"))
-        self.send("edit", target="A001", rev=3, changes=dict(version=None, purpose=None))
-        self.send("edit", target="A002", rev=1, changes=dict(version="1"))
-        self.reject("INVALID_FIELD", op="edit", target="A002", rev=2, changes=dict(title=None))
+        self.send("location", target="A002", rev=1, location="lab:/copy", status="未核验")
+        self.send("edit", target="A002", rev=2, changes=dict(version="1", purpose="验证"))
+        self.reject("DUPLICATE", op="edit", target="A003", rev=1, changes=dict(version="1"))
+        self.send("edit", target="A002", rev=3, changes=dict(version=None, purpose=None))
+        self.send("edit", target="A003", rev=1, changes=dict(version="1"))
+        self.reject("INVALID_FIELD", op="edit", target="A003", rev=2, changes=dict(title=None))
 
     def test_body_roundtrip_and_relations(self):
         self.open_project()
@@ -617,10 +430,11 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.send("asset", title="对照", kind="模型", location="b")
         raw = ("  # 观察\r\n\t|样本|结果|\n## R99\n- 状态：完成\n@A001 和 @A777，" +
                "汉" * 620 + "\u2028下一行\u2029\n`@A002`\n```py\n@A002\n```\n</script><img src=x>  ")
-        req = dict(op="run", target="E001", title="抽听", rev=1, body=raw, request_id="body")
+        env = self.environment()
+        req = dict(op="run", inputs=[env], target="E001", title="抽听", rev=1, body=raw, request_id="body")
         receipt = h.tool_ok("submit", req)[0]
         self.assertEqual(receipt, h.tool_ok("submit", req)[0])
-        self.assertEqual(len((rb.data_dir() / rb.LOG).read_bytes().splitlines()), 5)
+        self.assertEqual(len((rb.data_dir() / rb.LOG).read_bytes().splitlines()), 6)
         self.assertNotIn("</script><img", h.request("GET", "/")[2])
         self.assertIn("````\n", rb.read(rb.data_dir() / "projects" / self.project / "E001.md"))
         h.close()
@@ -630,8 +444,8 @@ class ServiceAcceptanceT13(unittest.TestCase):
         first = h.tool_ok("show", dict(id=receipt["id"]))[0]
         self.assertEqual(first["body_text"], raw)
         self.assertIn("状态：未知", first["body"])
-        self.assertEqual(first["relations"]["outgoing"], [dict(ref="A001", kind="mention")])
-        self.send("run", target="E001", rev=2, title="登记", inputs=[dict(role="模型", ref="A001")])
+        self.assertEqual(first["relations"]["outgoing"], [dict(ref="A003", kind="input", role="环境"), dict(ref="A001", kind="mention")])
+        self.send("run", target="E001", rev=2, title="登记", inputs=[env, dict(role="模型", ref="A001")])
         self.send("update", target="E001/R1", rev=3, state="进行中")
         self.send("update", target="E001/R1", rev=4, body="新正文")
         self.send("update", target="E001/R1", rev=5, method="方法", handoff="交接")
@@ -667,14 +481,16 @@ class ServiceAcceptanceT13(unittest.TestCase):
             return h.tool_ok("list", args)[0]
         self.send("experiment", project=self.project, title="第一组")
         self.send("asset", kind="数据", title="资料", location="lab:/shared-needle")
+        env = self.environment()
         for n in range(1, 13):
             patch = {}
             if n == 2:
                 patch = dict(method="PairCode", body="文" * 300 + "PairCode 原文 原线索" + "后" * 200)
             if n == 10:
                 patch = dict(inputs=[dict(role="数据", ref="A001", detail="PairCode Cb32f")])
+            patch.setdefault("inputs", []).append(env)
             self.send("run", target="E001", rev=n, title=f"操作{n}", **patch)
-        self.assertEqual(find()["total"], 2)
+        self.assertEqual(find()["total"], 3)
         self.assertEqual(find(kind="E")["records"][0]["run_count"], 12)
         matches = find(query="  pAIRcode  ")
         self.assertEqual(matches["total"], 2)
@@ -694,7 +510,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
             self.assertEqual(h.tool_call("list", args)[0]["error"]["code"], code)
         h.owner("project", project="其他")
         self.send("experiment", project="其他", title="第二组")
-        self.send("run", target="E002", rev=1, title="另一次", body="CB32F")
+        self.send("run", target="E002", rev=1, title="另一次", inputs=[self.environment("其他")], body="CB32F")
         self.assertEqual(find(kind="R", query="cb32f")["total"], 1)
         self.assertTrue(h.tool_call("list", dict(query="cb32f"))[1])
         self.assertEqual(find(query="cb32f", project=self.project)["total"], 1)
@@ -725,7 +541,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         body = ("20 条中有 3 条在长静音后吞掉句首。\n\n"
                 "其中 2 条原音频也听不清，不能归因于模型。\n线索在 lab-a:/listen/cases.csv。")
         run = self.send("run", request_id="listen-01", target=e["id"], rev=e["rev"],
-                        title="抽听长静音样本", body=body)
+                        title="抽听长静音样本", inputs=[self.environment()], body=body)
         reader = Harness(self.harness.server)
         reader.port, reader.rpc_id = self.harness.port, 0
         page = reader.tool_ok("list", dict(query="吞掉句首"))[0]
@@ -766,13 +582,14 @@ class ServiceAcceptanceT13(unittest.TestCase):
 
     def test_markdown_research(self):
         self.open_project()
+        env = self.environment()
         def show(key, **opts):
             return self.harness.tool_ok("show", dict(id=key, **opts))[0]
         def find(word):
             return self.harness.tool_ok("list", dict(query=word))[0]["records"]
         self.send("experiment", project=self.project, markdown="# 数据去重是否有效？")
-        self.send("run", target="E001", rev=1, markdown="# 基线\n\nWER 9.1%", state="完成")
-        self.send("run", target="E001", rev=2, markdown="准备训练")
+        self.send("run", inputs=[env], target="E001", rev=1, markdown="# 基线\n\nWER 9.1%", state="完成")
+        self.send("run", inputs=[env], target="E001", rev=2, markdown="准备训练")
         raw = ("# 去重数据训练\r\n\n|WER|\n|---|\n|8.2%|\n## R99\n- 状态：失败\n"
                "  缩进\u2028" + "长" * 600 + "\n</script><img src=x>\n")
         self.send("update", target="E001/R2", rev=3, markdown=raw)
@@ -784,9 +601,9 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(find("去重数据训练")[0]["state"], "完成")
         self.assertEqual(find("8.2%")[0]["match"]["field"], "markdown")
         self.send("asset", kind="模型", location="lab:/model", origin="E001/R2", markdown="# 模型")
-        self.send("edit", target="A001", rev=1, changes=dict(markdown="# 新模型\n\n可复用"))
-        self.assertEqual(show("A001")["sections"][0]["origin"], "E001/R2")
-        doc = "# 研究小结\n\n见 @E001/R2 和 @A001，未知 @A999\n\n```txt\n@E001/R1\n```\n`@E001/R1`"
+        self.send("edit", target="A002", rev=1, changes=dict(markdown="# 新模型\n\n可复用"))
+        self.assertEqual(show("A002")["sections"][0]["origin"], "E001/R2")
+        doc = "# 研究小结\n\n见 @E001/R2 和 @A002，未知 @A999\n\n```txt\n@E001/R1\n```\n`@E001/R1`"
         self.send("edit", target="E001", rev=5, changes=dict(markdown=doc))
         self.assertEqual(show("E001")["markdown"], doc)
         self.assertEqual(show("E001")["title"], "研究小结")
@@ -796,7 +613,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(find("复用 @")[0]["run_count"], 0)
         self.assertEqual(len(find("8.2%")), 1)
         self.assertEqual({e["ref"] for e in show("E001/R2")["relations"]["incoming"]},
-                         {"E001", "E002", "E003", "A001"})
+                         {"E001", "E002", "E003", "A002"})
         self.send("edit", target="E003", rev=1, changes=dict(markdown="取消比较"))
         self.send("delete", target="E001", rev=6)
         self.assertTrue(show("E002")["relations"]["outgoing"][0]["deleted"])
@@ -811,7 +628,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
     def test_markdown_legacy(self):
         self.open_project()
         self.send("experiment", project=self.project, title="旧", purpose="旧发现", handoff="旧进展", body="旧原话")
-        self.send("run", target="E001", rev=1, title="观察", result="旧结果")
+        self.send("run", target="E001", rev=1, title="观察", inputs=[self.environment()], result="旧结果")
         def show(**opts):
             return self.harness.tool_ok("show", dict(id="E001", **opts))[0]
         old = show()["markdown"]
@@ -842,6 +659,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertIn(f"v{rb.VERSION}.zip", dict(headers)["Content-Disposition"])
         self.open_project()
         self.send("experiment", project=self.project, markdown="# 示例研究")
+        self.environment()
         example = self.harness.tool_ok("describe", {})[0]["examples"]["run"]
         self.assertEqual(self.harness.tool_ok("submit", example)[0]["id"], "E001/R1")
 
@@ -871,169 +689,6 @@ class ServiceAcceptanceT13(unittest.TestCase):
         install_skill.install(self.workspace)
         self.assertEqual((self.workspace / "research-box/SKILL.md").read_text(), "updated")
 
-    def fixture_image(self, path, color, fmt="PNG"):
-        from PIL import Image
-        Image.new("RGB", (36, 18), color).save(path, format=fmt)
-        return path.read_bytes()
-
-    def test_report_handoff(self):
-        self.open_project()
-        source = self.workspace / "original"
-        (source / "figs").mkdir(parents=True)
-        name = "figs/loss.png"
-        red = self.fixture_image(source / name, "red")
-        blue = self.fixture_image(source / "figs/b.webp", "blue", "WEBP")
-        self.fixture_image(source / "unused.png", "green")
-        text = ("# 对照\r\n\r\n第八轮回升。\r\n\r\n![损失](figs/loss.png)\r\n\r\n![错误][b]\r\n"
-                "\r\n[b]: figs/b.webp\r\n\r\n![再次](figs/loss.png)\r\n\r\n"
-                "[表格](results.csv) \x60![不读](bad.png)\x60\r\n\r\n~~~\r\n![不读](missing.png)\r\n~~~\r\n"
-                '<img src="other.png">')
-        draft = source / "report.md"
-        draft.write_bytes(text.encode())
-        run = "E001/R1"
-        self.send("experiment", project=self.project, markdown="# 问题")
-        self.send("run", target="E001", rev=1, markdown="# 运行\n\n![对照](figs/loss.png)",
-                  images={name: str(source / "figs/b.webp")}, state="进行中")
-        self.send("attach", target=run, rev=2, type="image", name="只登记", location="example.png")
-        self.send("report", target=run, rev=3, title="外部", location="lab:/report")
-        req = dict(op="report", request_id="import", target=run, rev=4, title="对照", location=str(draft), save=True)
-        receipt = self.harness.tool_ok("submit", req)[0]
-        self.assertEqual((receipt["item"], receipt["rev"], receipt["saved_images"]), (3, 5, 2))
-        self.assertEqual(draft.read_bytes(), text.encode())
-        self.assertEqual(len(list((rb.data_dir() / "images").iterdir())), 2)
-        self.harness.close()
-        self.thread.join(timeout=3)
-        shutil.rmtree(source)
-        self.start_server()
-        h = self.harness
-        self.assertEqual(h.tool_ok("submit", req)[0], receipt)
-        directory = h.tool_ok("show", dict(id=run))[0]
-        self.assertEqual([(a["item"], a["saved"]) for a in directory["attachments"]], [(1, False), (2, False), (3, True)])
-        self.assertNotIn("第八轮", rb.dump(directory))
-        self.assertNotIn("digest", rb.dump(directory))
-        self.assertFalse(h.tool_ok("show", dict(id=run, item=2))[0]["saved"])
-        query = dict(id=run, item=3, rev=5)
-        doc = h.tool_ok("show", query)[0]
-        self.assertEqual(doc["markdown"], text)
-        self.assertEqual([i["path"] for i in doc["images"]], [name, "figs/b.webp"])
-        self.assertEqual(doc["images"][0]["alt"], "损失")
-        self.assertTrue(all(i["available"] for i in doc["images"]))
-
-        def fetch(**args):
-            result = h.rpc("tools/call", dict(name="show", arguments=dict(id=run, image=name, **args)))["result"]
-            self.assertEqual([b["type"] for b in result["content"]], ["text", "image"])
-            self.assertNotIn("data", result["structuredContent"])
-            return base64.b64decode(result["content"][1]["data"], validate=True)
-
-        self.assertEqual(fetch(rev=5), blue)
-        self.assertEqual(fetch(item=3, rev=5), red)
-        for file in ("service.py", "rb.py", "report_files.py", "catalogue.py", "relations.py", "admission.py"):
-            shutil.copy2(self.old_root / file, self.root / file)
-        call = dict(jsonrpc="2.0", method="tools/call", id=1, params=dict(name="show", arguments=dict(query, image=name)))
-        proc = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
-                              input=rb.dump(call) + "\n", cwd=self.workspace, encoding="utf-8", timeout=10,
-                              capture_output=True, check=True)
-        block = json.loads(proc.stdout)["result"]["content"][1]
-        self.assertEqual(block, dict(type="image", mimeType="image/png", data=base64.b64encode(red).decode()))
-        changed = text.replace("第八轮", "第九轮")
-        self.send("report", target=run, item=3, rev=5, markdown=changed)
-        replacement = self.workspace / "new.jpg"
-        yellow = self.fixture_image(replacement, "yellow", "JPEG")
-        self.send("report", target=run, item=3, rev=6, images={name: str(replacement)})
-        for rev, expected in ((5, red), (6, red), (7, yellow)):
-            self.assertEqual(fetch(item=3, rev=rev), expected)
-            self.assertEqual(h.tool_ok("show", dict(query, rev=rev))[0]["markdown"], text if rev == 5 else changed)
-        self.send("report", target=run, item=3, rev=7, markdown=changed + "\n\n![新](new.jpg)",
-                  images={"new.jpg": str(replacement)})
-        self.send("report", target=run, item=3, rev=8, markdown="只保留 ![新](new.jpg)")
-        self.assertTrue(h.tool_call("show", dict(query, rev=9, image=name))[1])
-        self.assertEqual(fetch(item=3, rev=8), yellow)
-        self.send("report", target=run, rev=9, title="另一篇", markdown="![图](figs/loss.png)",
-                  images={name: str(replacement)})
-        self.assertEqual(fetch(item=4, rev=10), yellow)
-        self.assertEqual(fetch(rev=10), blue)
-        self.send("update", target=run, rev=10, images={name: str(replacement)})
-        self.assertEqual(fetch(rev=11), yellow)
-        self.send("report", target=run, item=2, rev=11, markdown="已补存")
-        self.assertFalse(h.tool_ok("show", dict(id=run, item=2, rev=11))[0]["saved"])
-        self.assertTrue(h.tool_ok("show", dict(id=run, item=2))[0]["saved"])
-        self.assertNotIn(base64.b64encode(red).decode(), rb.read(rb.data_dir() / rb.LOG))
-        self.assertNotIn(base64.b64encode(red).decode(), rb.read(rb.data_dir() / "index.html"))
-        self.assertEqual(len(h.tool_ok("show", dict(id=run))[0]["attachments"]), 4)
-
-    def test_report_reimport_and_limits(self):
-        self.open_project()
-        self.send("experiment", project=self.project, markdown="# 本机导入")
-        folder = self.workspace / "import"
-        folder.mkdir()
-        image = folder / "curve.png"
-        draft = folder / "draft.md"
-        draft.write_text("![图](curve.png)", encoding="utf-8")
-        self.fixture_image(image, "green")
-        req = dict(target="E001", location=str(draft), save=True)
-        with patch.dict(os.environ, RESEARCH_BOX_IMPORT_DIR=str(self.root)):
-            self.reject("FORBIDDEN", op="report", title="样例", rev=1, **req)
-        with patch.dict(os.environ, RESEARCH_BOX_IMPORT_DIR=str(folder)):
-            self.send("report", rev=1, title="样例", **req)
-        self.fixture_image(image, "red")
-        self.send("report", rev=2, item=1, summary="修正摘要", target="E001")
-        self.send("report", rev=3, item=1, **req)
-        h = self.harness
-        def get(rev):
-            return h.rpc("tools/call", dict(name="show", arguments=dict(
-                id="E001", item=1, rev=rev, image="curve.png")))["result"]["content"][1]["data"]
-        self.assertEqual(get(2), get(3))
-        self.assertNotEqual(get(2), get(4))
-        self.assertEqual(h.tool_ok("show", dict(id="E001", item=1))[0]["summary"], "修正摘要")
-        with patch("report_files.IMAGE_LIMIT", 10):
-            self.reject("INVALID_FIELD", op="report", rev=4, item=1, **req)
-        draft.write_text("![越界](../curve.png)", encoding="utf-8")
-        self.reject("INVALID_FIELD", op="report", rev=4, item=1, **req)
-        self.assertTrue(h.tool_call("show", dict(id="E001", item=1, image="curve.png"))[1])
-        self.assertTrue(h.tool_call("show", dict(id="E001", item=1, rev=4, image=str(image)))[1])
-        self.assertEqual(h.tool_ok("show", dict(id="E001"))[0]["rev"], 4)
-
-    def test_disclosure_images(self):
-        self.open_project()
-        source = self.workspace / "chart.png"
-        self.fixture_image(source, "blue")
-        body = ("# 折叠内容\n\n<details><summary>结果</summary>![曲线](chart.png)</details>\n\n"
-                "<details open>\n<summary>代码</summary>\n~~~\n![示例](missing.png)\n~~~\n</details>\n\n"
-                "<pre>\n<details><summary>示例</summary>![示例](other.png)</details>\n</pre>")
-        self.send("experiment", project=self.project, markdown=body, images={"chart.png": str(source)})
-        source.unlink()
-        self.send("edit", target="E001", rev=1, changes=dict(markdown=body.replace("结果", "对照结果")))
-        doc = self.harness.tool_ok("show", dict(id="E001"))[0]
-        self.assertEqual(doc["markdown"], body.replace("结果", "对照结果"))
-        self.assertEqual([item["path"] for item in doc["images"]], ["chart.png"])
-
-    def test_document_images_rejections(self):
-        self.open_project()
-        image = self.workspace / "valid.png"
-        self.fixture_image(image, "red")
-        bad = self.workspace / "bad.png"
-        bad.write_bytes(b"not a PNG")
-        self.send("experiment", project=self.project, markdown="# 初版")
-        entry = dict(op="report", target="E001", rev=1, title="导入")
-        for name in ["../a.png", "a/%2e%2e/b.png", "https://example.invalid/a", image.as_uri(),
-                     "data:image/png;base64,xx", "a.png"]:
-            self.reject("INVALID_FIELD", **entry, markdown="![图](" + name + ")")
-        for path in (bad, "relative.png", self.workspace / "missing.png"):
-            self.reject("INVALID_FIELD", **entry, markdown="![图](a.png)", images={"a.png": str(path)})
-        self.reject("INVALID_FIELD", **entry, markdown="只写文字", images={"unused.png": str(image)})
-        self.reject("INVALID_FIELD", **entry, markdown="正文", location=str(image))
-        with patch("report_files.local_file", side_effect=AssertionError("too early")):
-            self.reject("INVALID_FIELD", **entry, item=42, location="none.md", save=True)
-            self.reject("REV_CONFLICT", **dict(entry, rev=2), location="none.md", save=True)
-        self.assertFalse((rb.data_dir() / "images").exists())
-        self.send("edit", target="E001", rev=1, changes=dict(markdown="# 初版\n![图](a.png)", images={"a.png": str(image)}))
-        self.send("asset", kind="环境", markdown="# 环境\n![图](a.png)", images={"a.png": str(image)})
-        self.send("edit", target="A001", rev=1, changes=dict(markdown="# 环境\n![改图注](a.png)"))
-        self.assertEqual(self.harness.tool_ok("show", dict(id="A001"))[0]["images"][0]["alt"], "改图注")
-        next((rb.data_dir() / "images").iterdir()).unlink()
-        self.assertFalse(self.harness.tool_ok("show", dict(id="E001"))[0]["images"][0]["available"])
-        self.assertTrue(self.harness.tool_call("show", dict(id="E001", rev=2, image="a.png"))[1])
-
     def test_asset_copies(self):
         self.open_project()
         h = self.harness
@@ -1058,7 +713,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertIn("主位置", md)
         self.assertIn("抽取并重采样", md)
         self.send("experiment", project=self.project, markdown="# 复查")
-        self.send("run", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache)])
+        self.send("run", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache), self.environment()])
         extra = "worker:/scratch"
         self.send("location", target="A001", rev=1, location=extra, name="工作区")
         self.assertEqual(read_places()[-1]["history"][0]["status"], "未核验")
@@ -1119,11 +774,12 @@ class ServiceAcceptanceT13(unittest.TestCase):
         for i, project in enumerate((self.project, "项目乙"), 1):
             asset, exp = f"A{i:03d}", f"E{i:03d}"
             self.send("experiment", title="同名实验", project=project)
-            self.send("run", target=exp, rev=1, markdown="# 运行 @" + asset, inputs=[dict(role="数据", ref=asset)])
+            self.send("run", target=exp, rev=1, markdown="# 运行 @" + asset, inputs=[dict(role="数据", ref=asset), self.environment(project)])
             self.assertEqual(h.tool_ok("show", dict(id=asset, project=project))[0]["project"], project)
             for kind, key in (("E", exp), ("A", asset), ("R", exp + "/R1")):
                 hits = h.tool_ok("list", dict(project=project, kind=kind))[0]["records"]
-                self.assertEqual([r["id"] for r in hits], [key])
+                expected = [key, f"A{i+2:03d}"] if kind == "A" else [key]
+                self.assertCountEqual([r["id"] for r in hits], expected)
             self.assertEqual(h.tool_ok("list", dict(project=project, query="同名"))[0]["total"], 2)
             self.assertEqual(h.tool_ok("list", dict(parent=exp))[0]["total"], 1)
         self.assertTrue(h.tool_call("show", dict(id="A002", project=self.project))[1])
@@ -1150,12 +806,16 @@ class ServiceAcceptanceT13(unittest.TestCase):
             dict(op="asset", kind="环境", title="未使用"),
             dict(op="experiment", project="甲", markdown="# 甲\n@A001 @A002"),
             dict(op="experiment", project="乙", markdown="# 乙\n@A002"),
+            dict(op="run", target="E001", rev=1, title="旧运行"),
         ], 1):
             req["request_id"] = "old-" + str(i)
             channel = "owner" if req["op"] == "project" else "submit"
             at = "2026-01-01T00:00:00+00:00"
             receipt = dict(old.apply_current(channel, req, at), ok=True, request_id=req["request_id"])
             event = dict(v=2, seq=i, channel=channel, at=at, request=req, receipt=receipt)
+            if req["op"] == "run":
+                event["source"] = "mcp.submit"
+                legacy = req
             previous = event["checksum"] = rb.checksum(previous, event)
             lines.append(rb.dump(event))
         rb.atomic(ledger, "\n".join(lines) + "\n")
@@ -1164,12 +824,22 @@ class ServiceAcceptanceT13(unittest.TestCase):
         def assets(project):
             return [r["id"] for r in h.tool_ok("list", dict(kind="A", project=project))[0]["records"]]
         self.assertEqual(assets("甲"), ["A001"])
+        def historical(asset, project):
+            query = dict(id=asset, project=project, rev=1)
+            self.assertEqual(h.tool_ok("show", query)[0]["project"], project)
+            other = "甲" if project == "乙" else "乙"
+            self.assertTrue(h.tool_call("show", dict(query, project=other))[1])
+        historical("A001", "甲")
+        self.assertEqual(h.tool_ok("submit", legacy)[0]["id"], "E001/R1")
+        self.assertEqual(len(ledger.read_text(encoding="utf-8").splitlines()), len(lines))
+        self.send("edit", target="E001/R1", rev=2, changes=dict(result="补充旧记录"))
         self.assertEqual(assets("乙"), [])
         self.assertCountEqual(assets(""), ["A002", "A003"])
         self.assertEqual(h.tool_ok("show", dict(id="A002"))[0]["relations"]["incoming"], [])
         headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
         req = dict(op="edit", request_id="assign", target="A002", rev=1, changes=dict(project="乙"))
         self.assertEqual(h.json_request("POST", "/api/submit", req, headers)[0], 200)
+        historical("A002", "乙")
         self.assertEqual(assets("乙"), ["A002"])
         self.assertEqual(assets(""), ["A003"])
         self.assertEqual(h.tool_ok("show", dict(id="A002"))[0]["relations"]["incoming"][0]["ref"], "E002")
@@ -1387,7 +1057,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         dup = dict(req, request_id="dual", type="report", rev=3, location=report["location"])
         self.assertEqual(h.tool_call("submit", dup)[0]["error"]["code"], "DUPLICATE")
         h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=3, title="训练",
-                                 inputs=[], method="对照", state="完成", result="已复核", handoff="结束"))
+                                 inputs=[self.environment()], method="对照", state="完成", result="已复核", handoff="结束"))
         h.tool_ok("submit", dict(req, request_id="run-image", target="E001/R1", rev=4,
                                  description="</script><img src=x>"))
         self.assertEqual(h.tool_ok("show", dict(id="E001/R1"))[0]["attachments"][0]["name"], "曲线")

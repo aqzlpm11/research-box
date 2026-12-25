@@ -1,0 +1,157 @@
+"""Project-scoped record listings, matching and snippets."""
+import re
+
+from catalogue import attachments, ensure, location_names, value
+
+
+def experiment_meta(row):
+    explicit = row["sections"][0].get("occurred_at")
+    known = [s["occurred_at"][:10] for s in row["sections"][1:] if s.get("occurred_at") not in (None, "", "未知")]
+    inferred = explicit in (None, "", "未知")
+    return dict(deleted=row.get("deleted", False), deleted_at=row.get("deleted_at"),
+                occurred_at=explicit, display_date=min(known, default=None) if inferred else explicit,
+                date_inferred=inferred and bool(known))
+
+
+SEARCH_LABELS = {
+    "E": {"目的": "purpose", "交接": "handoff"},
+    "R": {"状态": "state", "做法": "method", "结果": "result", "经手": "actor"},
+    "A": {"类型": "kind", "用途": "purpose", "版本": "version"},
+}
+
+
+def search_fields(row, section):
+    """Current visible values only. Keep field order consistent with the offline reader."""
+    key = section["key"]
+    kind = "R" if "/" in key else key[0]
+    yield "id", key
+    yield "title", section["label"].partition(" ")[2] if kind == "R" else row["title"]
+    if kind in ("E", "A"):
+        yield "project", row["project"]
+    for label, name in SEARCH_LABELS[kind].items():
+        yield name, value(section, label)
+    for name in ("origin", "source", "occurred_at", "markdown", "body_text"):
+        if section.get(name):
+            yield "body" if name == "body_text" else name, section[name]
+    if "inputs" not in section:
+        yield "inputs", value(section, "使用")
+    for item in section.get("inputs", []):
+        for name in ("role", "ref", "detail"):
+            yield "inputs." + name, item.get(name, "")
+    if kind == "A":
+        for path in location_names(row):
+            yield "location", path
+        for place in section.get("locations", []):
+            for key in ("name", "description"):
+                if key in place:
+                    yield "locations." + key, place[key]
+        for guide in section.get("guides", []):
+            if guide["rev"] == section.get("guide_rev") and not guide.get("withdrawn"):
+                for name in ("applies", "verify", "text", "source"):
+                    yield "guide." + name, guide.get(name, "")
+    for entry in section.get("corrections", []):
+        for name in ("statement", "basis"):
+            yield "corrections." + name, entry[name]
+    for report in section.get("reports", []):
+        if "markdown" in report:
+            yield "report.markdown", report["markdown"]
+    for entry in attachments(section):
+        for name in ("name", "description", "location", "path"):
+            yield "attachments." + name, entry.get(name, "")
+
+
+def excerpt(text, start=0, length=0):
+    if len(text) <= 120:
+        return text
+    left = min(max(0, start - max(0, (118 - length) // 2)), len(text) - 118)
+    return ("…" if left else "") + text[left:left + 118] + ("…" if left + 118 < len(text) else "")
+
+
+def first_match(row, section, query):
+    for name, text in search_fields(row, section):
+        if not text:
+            continue
+        folded = text.casefold()
+        start = folded.find(query)
+        if start >= 0:
+            if len(folded) != len(text):
+                # Case folding can expand a character. Recover the original offset.
+                offset = 0
+                for i, char in enumerate(text):
+                    offset += len(char.casefold())
+                    if offset > start:
+                        start = i
+                        break
+            return dict(field=name, snippet=excerpt(text, start, len(query)))
+
+
+def list_item(row, section):
+    key = section["key"]
+    kind = "R" if "/" in key else key[0]
+    source = section if kind == "R" else row
+    preferred = value(section, {"E": "交接", "R": "结果", "A": "用途"}[kind])
+    if "markdown" in section:
+        preferred = "\n".join(line for line in section["markdown"].splitlines()
+                              if not line.strip().startswith("# ")).strip()
+    item = dict(id=key, kind=kind, project=row["project"], rev=row["rev"],
+                title=section["label"].partition(" ")[2] if kind == "R" else row["title"],
+                summary=excerpt(preferred or section.get("body_text", "")),
+                created_at=source.get("created_at"), updated_at=source.get("updated_at"))
+    if kind == "E":
+        item.update(experiment_meta(row), run_count=len(row["sections"]) - 1)
+    elif kind == "R":
+        item.update(experiment=row["id"], state=value(section, "状态"),
+                    occurred_at=section.get("occurred_at"), deleted=row.get("deleted", False),
+                    deleted_at=row.get("deleted_at"))
+    return item
+
+
+def list_records(box, args):
+    ensure(args.offset >= 0 and 0 < args.limit <= 200, "INVALID_FIELD", "offset ≥ 0，limit 需为 1–200")
+    parent, kind = getattr(args, "parent", None), args.kind
+    ensure(kind in (None, "E", "R", "A"), "INVALID_FIELD", "kind 仅支持 E、R、A", field="kind")
+    if parent is not None:
+        ensure(kind in (None, "R") and re.fullmatch(r"E[0-9]{3,}", parent),
+               "INVALID_FIELD", "parent 需要完整实验编号，仅与 R 同用", field="parent")
+        ensure(parent in box.records, "UNKNOWN_REF", "找不到实验 " + parent, ref=parent)
+        kind = "R"
+    project = args.project
+    if project is None:
+        if parent:
+            project = box.records[parent]["project"]
+        else:
+            ensure(len(box.projects) <= 1, "INVALID_FIELD", "多个项目时请先用 describe 确认 project", field="project")
+            project = box.projects[0] if box.projects else ""
+    q = args.query.strip().removeprefix("@").casefold()
+    rows = []
+    for row in box.records.values():
+        if row["id"][0] not in ("E", "A") or (parent and row["id"] != parent):
+            continue
+        if bool(row.get("deleted")) != getattr(args, "deleted", False):
+            continue
+        if row["project"] != project:
+            continue
+        for section in row["sections"]:
+            key = section["key"]
+            current = "R" if "/" in key else key[0]
+            aggregate = q and kind == "E" and current == "R"
+            if kind and kind != current and not aggregate:
+                continue
+            if current == "R" and not q and kind != "R":
+                continue
+            match = first_match(row, section, q) if q else None
+            if q and not match:
+                continue
+            item = list_item(row, row["sections"][0] if aggregate else section)
+            if match:
+                if aggregate:
+                    match["id"] = key
+                item["match"] = match
+            rows.append(item)
+            if kind == "E":
+                break
+    if not parent:
+        rows.sort(key=lambda item: item["id"])
+        rows.sort(key=lambda item: (item.get("match", {}).get("id", item["id"]).casefold() == q,
+                                    item["updated_at"] or ""), reverse=True)
+    return dict(projects=box.projects, records=rows[args.offset:args.offset + args.limit], total=len(rows))

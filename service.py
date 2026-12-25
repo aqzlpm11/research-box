@@ -19,13 +19,17 @@ import sys
 import webbrowser
 
 import rb
-from catalogue import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_GUIDE, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
-                       Rejected, attachments, ensure)
+from report_files import MIB
+from admission import KINDS, NEXT
+from catalogue import attachments
+from validation import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
+                       Rejected, ensure)
 
 PORT = 8765
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
+WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
 TEXT = {"type": "string"}
 POSITIVE = {"type": "integer", "minimum": 1}
 CONNECT_FILES = {
@@ -57,7 +61,7 @@ def action_schema(channel):
     typed = dict(item=POSITIVE, save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
                  images=dict(type="object", minProperties=1, additionalProperties=TEXT,
                              description="仅新增或替换的正文图片，键为相对图名，值为获准导入的本机绝对路径"),
-                 markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。整条请求 128 KiB"),
+                 markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
                  body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
@@ -77,6 +81,10 @@ def action_schema(channel):
         branches.append(schema(props, required))
         if op in CREATIONS:
             branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
+        if op == "run":
+            branches[-1]["required"].append("inputs")
+            props["inputs"] = dict(inputs, description="至少登记一个本项目环境资产，其他输入可选",
+                                   contains={"required": ["role", "ref"], "properties": {"role": {"const": "环境"}}})
         if op == "report":
             branches[-1]["not"] = {"required": ["location", "markdown"]}
             branches[-1]["if"] = {"required": ["save"], "properties": {"save": {"const": True}}}
@@ -111,8 +119,8 @@ TOOLS = {
     "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。按需带 rev 和 image 相对图名读一张原图。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
-               '实际输入填 inputs，引用 @E001/R2 可复用已有结果。示例 '
-               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
+               '新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出 Research Box 工具改进建议。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
@@ -373,22 +381,48 @@ def rpc(app, msg):
                 structuredContent=result, isError=result.get("ok") is False))
 
 
+def parse_message(raw, path):
+    if len(raw) <= BODY_LIMIT:
+        return rb.parse_json(raw.decode("utf-8"))
+    error = Rejected("INVALID_FIELD", "一般请求及报告正文以外的字段限制为 128 KiB")
+    if path not in ("/mcp", "/api/submit") or len(raw) > WIRE_LIMIT:
+        raise error
+    try:
+        message = rb.parse_json(raw.decode("utf-8"))
+        request = message
+        if path == "/mcp":
+            params = message["params"]
+            if message["method"] != "tools/call" or params["name"] != "submit":
+                raise error
+            request = params["arguments"]
+        if request["op"] != "report" or not isinstance(request["markdown"], str):
+            raise error
+        text = request.pop("markdown")
+        envelope_size = len(rb.dump(message).encode("utf-8"))
+        request["markdown"] = text
+        size = len(text.encode("utf-8"))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise error from None
+    ensure(envelope_size <= BODY_LIMIT, "INVALID_FIELD", str(error))
+    ensure(size <= MIB, "INVALID_FIELD", "报告 Markdown 不能超过 1 MiB", field="markdown")
+    return message
+
+
 def serve_stdio():
     """Reserve stdout for newline-delimited MCP messages."""
     app = App()
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
-    while line := stdin.readline(BODY_LIMIT + 3):
-        if len(line.removesuffix(b"\n").removesuffix(b"\r")) > BODY_LIMIT:
+    while line := stdin.readline(WIRE_LIMIT + 3):
+        try:
+            message = parse_message(line.removesuffix(b"\n").removesuffix(b"\r"), "/mcp")
+        except Rejected:
             while line and not line.endswith(b"\n"):
-                line = stdin.readline(BODY_LIMIT + 3)
+                line = stdin.readline(WIRE_LIMIT + 3)
             response = dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Request too large"))
+        except (ValueError, RecursionError):
+            response = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))
         else:
-            try:
-                message = rb.parse_json(line.decode("utf-8"))
-            except (ValueError, RecursionError):
-                response = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))
-            else:
-                response = rpc(app, message)
+            response = rpc(app, message)
         if response is not None:
             try:
                 stdout.write((rb.dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
@@ -464,20 +498,20 @@ class Handler(BaseHTTPRequestHandler):
                    secrets.compare_digest(cookie.value, self.app.owner_cookie),
                    "FORBIDDEN", "请在本机 WebUI 确认")
 
-    def body(self):
+    def body(self, path):
         ensure(self.headers.get_content_type() == "application/json" and
                not self.headers.get("Transfer-Encoding"), "INVALID_FIELD", "需要 JSON 请求")
         size = self.headers.get("Content-Length", "")
         ensure(size.isascii() and size.isdigit() and len(size) < 10 and int(size) > 0,
                "INVALID_FIELD", "请求体超出范围")
         length = int(size)
-        if length > BODY_LIMIT:
+        if length > WIRE_LIMIT:
             # Windows resets sockets closed with unread bytes. Drain small overruns
             # without parsing them or accepting an unbounded Content-Length.
-            if length <= 2 * BODY_LIMIT:
+            if length <= WIRE_LIMIT + BODY_LIMIT:
                 self.rfile.read(length)
-            raise Rejected("INVALID_FIELD", "请求体超过 128 KiB")
-        return rb.parse_json(self.rfile.read(length).decode("utf-8"))
+            raise Rejected("INVALID_FIELD", "请求体过大")
+        return parse_message(self.rfile.read(length), path)
 
     def fail(self, exc, status=None):
         error = error_details(exc)
@@ -505,7 +539,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/ui.js":
-                self.emit(200, rb.read(rb.ROOT / "templates/web.js"), "text/javascript; charset=utf-8")
+                script = rb.read(rb.ROOT / "templates/web.js").replace("/*EDITOR*/", rb.read(rb.ROOT / "templates/editor.js"))
+                self.emit(200, script, "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, rb.reader_data(rb.load()[0], web=True, checks=web_checks()))
             elif path in ("/api/document", "/api/image"):
@@ -550,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = urlsplit(self.path).path
             self.boundary(owner=path != "/mcp")
-            req = self.body()
+            req = self.body(path)
             if path == "/mcp":
                 version = self.headers.get("MCP-Protocol-Version")
                 ensure(version is None or version in PROTOCOLS, "INVALID_FIELD", "MCP 协议版本不支持")

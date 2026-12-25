@@ -13,8 +13,9 @@ import tempfile
 import time
 import unittest
 
+from service_fixture import copy_runtime
+
 ROOT = Path(__file__).resolve().parent
-CODE_FILES = ("rb.py", "report_files.py", "catalogue.py", "admission.py", "relations.py", "owner.py")
 
 OWNER_CODE = r'''
 import json, os, sys
@@ -56,8 +57,7 @@ class Lab:
         test.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve() / "lib"
         self.root.mkdir()
-        for name in CODE_FILES:
-            shutil.copy2(ROOT / name, self.root / name)
+        copy_runtime(ROOT, self.root)
         shutil.copytree(ROOT / "templates", self.root / "templates")
         shutil.copytree(ROOT / "examples", self.root / "examples")
         (self.root / "data").mkdir()
@@ -442,7 +442,7 @@ class CliNormalTests(Base):
                                   "handoff": "回滚。"}, "INVALID_STATE")
         r2 = lab.send_ok("submit", {
             "op": "run", "target": "E001", "rev": 6, "title": "重试训练",
-            "inputs": [{"role": "上次运行", "ref": "E001/R1"}, {"role": "数据", "ref": "A001"}],
+            "inputs": [{"role": "环境", "ref": "A003"}, {"role": "上次运行", "ref": "E001/R1"}, {"role": "数据", "ref": "A001"}],
             "method": "batch=8", "state": "失败", "result": "job-2 OOM",
             "handoff": "降低批量重试。", "occurred_at": "2025-12-02"})
         self.assertEqual((r2["id"], r2["rev"]), ("E001/R2", 7))
@@ -516,8 +516,9 @@ class CliNormalTests(Base):
                                   "purpose": "x", "version": "v1", "location": "lab-b:/copy"},
                        "DUPLICATE")
 
+        lab.send_ok("submit", {"op": "asset", "title": "本地", "kind": "环境"})
         r = lab.send_ok("submit", {"op": "run", "target": "E001", "rev": 1, "title": "单次",
-                                   "inputs": [{"role": "数据", "ref": "A001"}],
+                                   "inputs": [{"role": "数据", "ref": "A001"}, {"role": "环境", "ref": "A002"}],
                                    "method": "默认参数", "state": "待执行", "result": "未执行",
                                    "handoff": "准备开始。"})
         self.assertEqual((r["id"], r["rev"]), ("E001/R1", 2))
