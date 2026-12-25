@@ -16,23 +16,23 @@ SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
-    "E": ("markdown", "body", "title", "purpose", "handoff", "occurred_at"),
-    "R": ("markdown", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
-    "A": ("markdown", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+    "E": ("markdown", "images", "body", "title", "purpose", "handoff", "occurred_at"),
+    "R": ("markdown", "images", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("markdown", "images", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
 CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")
 SCHEMAS = {
     "submit": {
-        "experiment": ("project", "markdown title purpose handoff body occurred_at"),
-        "asset": ("kind", "locations location markdown title purpose version body origin source"),
+        "experiment": ("project", "markdown images title purpose handoff body occurred_at"),
+        "asset": ("kind", "locations location markdown images title purpose version body origin source"),
         "location": ("target rev location", "name description status basis"),
-        "run": ("target rev", "markdown title inputs method state result handoff body occurred_at"),
+        "run": ("target rev", "markdown images title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
         "restore": ("target rev", ""),
-        "update": ("target rev", "markdown state result handoff inputs method body"),
+        "update": ("target rev", "markdown images state result handoff inputs method body"),
         "handoff": ("target rev handoff", ""),
-        "report": ("target rev title location", "summary"),
+        "report": ("target rev", "item title location summary save markdown images"),
         "attach": ("target rev name type location", "description path"),
     },
     "suggest": {"suggest": ("problem example proposal", "")},
@@ -160,6 +160,10 @@ def validate(channel, req):
     for name, value in req.items():
         if name in ("rev", "item"):
             positive(name, value)
+        elif name == "save":
+            ensure(type(value) is bool, "INVALID_FIELD", "save 需要布尔值")
+        elif name == "images":
+            check_images(value)
         elif name in ("body", "markdown"):
             check_body(value, name)
         elif name == "changes":
@@ -182,6 +186,14 @@ def validate(channel, req):
     return op
 
 
+def check_images(images):
+    ensure(isinstance(images, dict) and images, "INVALID_FIELD", "images 需要非空的图名到本机文件映射", field="images")
+    for path, source in images.items():
+        short("image", path)
+        short("location", source)
+        check_location(source)
+
+
 def check_date(occurred):
     if occurred != "未知":
         try:
@@ -201,8 +213,48 @@ def attachments(section):
     items = list(section.get("attachments", []))
     for i, r in enumerate(section.get("reports", [])):
         items.insert(r.get("index", i), dict(type="report", name=r["title"],
-                                             description=r.get("summary", ""), location=r["location"]))
+                                             description=r.get("summary", ""), location=r.get("location", "")))
     return items
+
+
+def report_at(section, item):
+    for i, report in enumerate(section.get("reports", [])):
+        if report.get("index", i) == item - 1:
+            return report
+    raise Rejected("INVALID_FIELD", "请选择该修订中由 report 登记的报告", field="item")
+
+
+def change_report(section, req, who):
+    items = attachments(section)
+    reports = section.setdefault("reports", [])
+    creating = "item" not in req
+    number = req.get("item", len(items) + 1)
+    report = {} if creating else report_at(section, number)
+    ensure(not creating or "title" in req, "INVALID_FIELD", "新增报告需要 title")
+    ensure(not creating or "location" in req or "markdown" in req, "INVALID_FIELD", "请提供 location 或 markdown")
+    ensure(not req.get("save") or ("location" in req and not req.keys() & {"markdown", "images"}),
+           "INVALID_FIELD", "save:true 需要本次 location，不同时传 markdown 或 images")
+    ensure(not ("markdown" in req and "location" in req), "INVALID_FIELD", "markdown 和 location 二选一")
+    ensure(not ("location" in req and "markdown" in report and not req.get("save")),
+           "INVALID_FIELD", "重新导入已存报告请提供 save:true")
+    ensure("images" not in req or "markdown" in req or "markdown" in report,
+           "INVALID_FIELD", "位置型报告需要先提供正文")
+    changes = {k: req[k] for k in ("title", "location", "summary", "markdown") if k in req}
+    ensure(creating or req.get("save") or "images" in req or any(report.get(k) != v for k, v in changes.items()),
+           "DUPLICATE", "报告没有变化")
+    title = req.get("title", report.get("title"))
+    location = req.get("location", report.get("location"))
+    for index, other in enumerate(items, 1):
+        if index != number and other["type"] == "report" and not other.get("path"):
+            ensure(norm(other["name"]) != norm(title) and (not location or other["location"] != location),
+                   "DUPLICATE", "同一处已有同名或同位置材料", id=req["target"], item=index)
+    if creating:
+        report.update(summary="", format=2)
+        if len(items) != len(reports):
+            report["index"] = len(items)
+        reports.append(report)
+    report.update(changes, who=who)
+    return number
 
 
 def check_location(location, skill=False):
@@ -497,25 +549,14 @@ class Box(LegacyBox):
         elif op == "edit":
             old_title, old_section = row["title"], section.copy()
             self.edit(row, section, req["changes"], at, who)
-            ensure(old_title != row["title"] or old_section != section,
+            ensure(old_title != row["title"] or old_section != section or "images" in req["changes"],
                    "DUPLICATE", "记录没有变化", id=target)
         elif op == "location":
             self.save_location(row, req, at, who)
         elif op == "attach" or op in SKILL_ACTIONS:
             receipt["item"] = change_attachment(section, req)
         elif op == "report":
-            reports = section.setdefault("reports", [])
-            items = attachments(section)
-            for index, report in enumerate(items, 1):
-                if report["type"] != "report" or report.get("path"):
-                    continue
-                ensure(norm(report["name"]) != norm(req["title"]) and report["location"] != req["location"],
-                       "DUPLICATE", "同一处已有同名或同位置材料", id=target, item=index)
-            report = dict(title=req["title"], summary=req.get("summary", ""), location=req["location"], who=who, format=2)
-            if len(items) != len(reports):
-                report["index"] = len(items)
-            reports.append(report)
-            receipt["item"] = len(items) + 1
+            receipt["item"] = change_report(section, req, who)
         elif op == "correct":
             section.setdefault("corrections", []).append(dict(statement=req["statement"], basis=req["basis"], at=at))
         elif op in {"guide", "withdraw_guide"}:
@@ -539,6 +580,9 @@ class Box(LegacyBox):
             ensure(not changes.keys() & DOCUMENT_FIELDS, "INVALID_FIELD", "请用 markdown 修改文档")
         changes = document_fields(changes)
         for name, content in changes.items():
+            if name == "images":
+                check_images(content)
+                continue
             if name == "markdown":
                 continue
             if name == "body" and content is not None:
@@ -696,7 +740,7 @@ class Box(LegacyBox):
             section = self.sections[target]
             old = value(section, "状态")
             ensure(NEXT[old], "INVALID_STATE", "终态请用 edit 修订，重试请新增运行")
-            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff", "markdown"},
+            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff", "markdown", "images"},
                    "INVALID_FIELD", "update 至少提供一个业务字段")
             state = req.get("state", old)
             ensure(state == old or state in NEXT[old], "INVALID_STATE", f"禁止 {old} → {state}，重试请新增运行")
@@ -708,7 +752,7 @@ class Box(LegacyBox):
         input_text = value(section, "使用") if inputs is None else format_inputs(inputs)
         result = req.get("result", value(section, "结果"))
         if not creating:
-            ensure(("markdown" in req and req["markdown"] != section.get("markdown"))
+            ensure("images" in req or ("markdown" in req and req["markdown"] != section.get("markdown"))
                    or state != old or result != value(section, "结果") or method != value(section, "做法")
                    or inputs != section.get("inputs")
                    or ("body" in req and req["body"] != section.get("body_text"))

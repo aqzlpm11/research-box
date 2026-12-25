@@ -10,6 +10,7 @@ import subprocess
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
+import base64
 import argparse
 import io
 import zipfile
@@ -53,7 +54,10 @@ def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。整条请求 128 KiB"),
+    typed = dict(item=POSITIVE, save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
+                 images=dict(type="object", minProperties=1, additionalProperties=TEXT,
+                             description="仅新增或替换的正文图片，键为相对图名，值为获准导入的本机绝对路径"),
+                 markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。整条请求 128 KiB"),
                  body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
@@ -73,6 +77,13 @@ def action_schema(channel):
         branches.append(schema(props, required))
         if op in CREATIONS:
             branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
+        if op == "report":
+            branches[-1]["not"] = {"required": ["location", "markdown"]}
+            branches[-1]["if"] = {"required": ["save"], "properties": {"save": {"const": True}}}
+            branches[-1]["then"] = {"required": ["location"], "not": {"required": ["images"]}}
+            branches[-1].update(description="新建需要 title 和 location 或 markdown，修订按 item 指定。默认仅登记位置。",
+                                anyOf=[{"required": ["item"]}, {"required": ["title", "location"]},
+                                       {"required": ["title", "markdown"]}])
         if op == "asset":
             props["locations"] = location_schema()
             props["location"] = dict(type="string", description="单地址简写，不能与 locations 同传")
@@ -96,8 +107,8 @@ TOOLS = {
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读指定修订及关联。markdown 是当前对象的完整文档。示例 {"id":"E001/R1"}',
-             schema(dict(id=TEXT, rev=POSITIVE), ["id"])),
+    "show": ('读原文和图片清单。item 指定报告。按需带 rev 和 image 相对图名读一张原图。示例 {"id":"E001/R1"}',
+             schema(dict(id=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
                '实际输入填 inputs，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
@@ -239,7 +250,10 @@ class App:
             return rb.list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0,
                                                                   limit=50, deleted=False)))
         if name == "show":
-            return rb.parse_json(rb.show(box, read_args(name, args, dict(rev=None, markdown=False)), legacy=False))
+            query = read_args(name, args, dict(rev=None, markdown=False))
+            if "image" in args or "item" in args:
+                return rb.read_document(box, query)
+            return rb.parse_json(rb.show(box, query, legacy=False))
         return {"suggestions": rb.inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
 
     def preview(self, raw):
@@ -350,7 +364,11 @@ def rpc(app, msg):
         result = app.tool(name, params.get("arguments", {}))
     except (Rejected, OSError, ValueError) as exc:
         result = dict(ok=False, error=error_details(exc))
-    return dict(reply, result=dict(content=[dict(type="text", text=rb.dump(result))],
+    blocks = []
+    if isinstance(result, tuple):
+        result, image = result
+        blocks.append(dict(type="image", mimeType=result["mime"], data=base64.b64encode(image).decode("ascii")))
+    return dict(reply, result=dict(content=[dict(type="text", text=rb.dump(result)), *blocks],
                 structuredContent=result, isError=result.get("ok") is False))
 
 
@@ -473,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
             path = target.path
             if path == "/mcp":
                 self.emit(HTTPStatus.METHOD_NOT_ALLOWED)
+            elif path == "/favicon.ico":
+                self.emit(204)
             elif path == "/api/health":
                 self.emit(200, {"service": "research-box"})
             elif path == "/connect/skill.zip":
@@ -487,6 +507,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, rb.read(rb.ROOT / "templates/web.js"), "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, rb.reader_data(rb.load()[0], web=True, checks=web_checks()))
+            elif path in ("/api/document", "/api/image"):
+                args = parse_qs(target.query, keep_blank_values=True)
+                ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
+                fields = {k: v[0] for k, v in args.items()}
+                for key in ("rev", "item"):
+                    if key in fields:
+                        ensure(re.fullmatch(r"[0-9]{1,12}", fields[key]), "INVALID_FIELD", "修订或序号无效")
+                        fields[key] = int(fields[key])
+                ensure("rev" in fields and ("image" in fields) == (path == "/api/image"),
+                       "INVALID_FIELD", "请提供修订及对应的图片名")
+                result = rb.read_document(rb.load()[0], read_args("show", fields, {}))
+                if path == "/api/image":
+                    meta, content = result
+                    self.emit(200, content, meta["mime"])
+                else:
+                    self.emit(200, result)
             elif path == "/api/markdown":
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
@@ -522,8 +558,14 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/pin":
                 self.emit(200, rb.set_pin(req))
             elif path == "/api/submit":
-                ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run"),
-                       "FORBIDDEN", "页面只接受编辑、补录、删除和恢复")
+                ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run", "report"),
+                       "FORBIDDEN", "不支持此操作")
+                ensure(not req.keys() & {"images", "save"} and
+                       not (isinstance(req.get("changes"), dict) and "images" in req["changes"]),
+                       "FORBIDDEN", "网页编辑不接受本机文件路径")
+                if req["op"] == "report":
+                    ensure("item" in req and "markdown" in req and "location" not in req,
+                           "FORBIDDEN", "网页只支持修订报告正文")
                 self.emit(200, rb.commit("submit", req, source="web.submit"))
             elif path == "/api/owner/preview":
                 self.emit(200, self.app.preview(req))

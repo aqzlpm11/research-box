@@ -218,7 +218,11 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 | `delete` | E | 无额外字段 | 仅移入回收站。保留编号、运行、引用、资产及外部文件 |
 | `restore` | E | 无额外字段 | 恢复整份实验，沿用原编号 |
 | `attach` | E、E/R 或 A | `name, type, location, [description], [path]` | 名称至多 80 字。普通类型为 document、report、image、script、other。同一父对象按类型、位置和相对子路径去重 |
-| `report` | E 或 E/R | `title, location, [summary]` | 仅追加。父对象下同名或同位置提示复用。可挂终态运行，不改变其事实 |
+| `report` | E 或 E/R | `[item], [title], [location], [save], [summary], [markdown], [images]` | 新增需要标题和位置或正文。带 item 修订同一条，使用当前父记录 rev。普通 attach 不能当作已存报告修改 |
+
+**报告和图片。** `show(id)` 返回 E/R 的附件目录，`item` 从 1 起并计入普通附件，`saved` 表示报告是否保存了正文。`show(id,item,rev)` 按版本取该报告。`show(id,rev,image)` 读取自身插图，读报告图另加 `item`。两种传输都返回文本和一张 MCP 原生图片，结构化结果不含图片字节。
+
+新建 E、R、A 和报告的 `markdown`、`update` 与 `edit.changes` 均支持 `images` 映射。报告的 `save:true` 需本次 `location`，不与直接提交的正文或图片并传。修改报告省略的字段保留，替换同名图无需重交正文。读图必须带刚查到的修订号。详见[报告与正文插图](report-files.md)。
 
 `inputs` 为数组，每项仅允许 `role, [ref], [detail], [guide_rev]`。`ref` 必须是 A 或已存在的完整 R，不含 `@`。`guide_rev` 只与确有对应已发布说明的代码或环境 A 同用。允许空数组。未记录的关系不能据此推断不存在。
 

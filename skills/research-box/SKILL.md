@@ -23,6 +23,13 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 - 增补用 `op=location` 追加或按完整地址更新。日常无需状态，报告核验结论须附依据。换主位置先 `show`，用 `edit.changes.locations` 把目标移到完整列表首项，其余顺序不变。
 - 说明里记来源、加工、缺失和未回传改动。判断哪些改动值得共享，反馈给用户。仅登记时不操作文件，实际同步前核对授权和双方差异，保留冲突。顺序、时间和核验记录都不能证明一致。R 的 `inputs.detail` 写实际路径、提交、补丁或子集。
 
+## 报告与插图
+
+- 只留线索用 `attach` 或 `report(title,location)`。明确保存本机 Markdown 报告时给 `report` 加 `save:true`，只导入同目录树内直接插入的图片。源文件必须在服务本机可读，且已获准导入。
+- E/R/A 或报告可直接传 `markdown`。用 `![验证曲线](figs/curve.png)` 插图，在附近写观察与限制。新图或替换图用 `images` 将图名映射到本机绝对路径，不查 Box 目录。
+- 接手先 `show(id)` 看 `attachments`。按 `show(id,item,rev)` 取报告原文和图片清单，读正文图省略 `item`。看图时加 `image="figs/curve.png"` 和相同 `rev`。只读到文字时说明「报告写道」，不要声称看过图。
+- 修订报告用 `report` 带原 `item` 和当前 `rev`。改字传完整 `markdown`，同名换图只传 `images`，删图移除全部引用。E/R/A 用 `edit.changes`，进行中的 R 也可用 `update`。冲突时重读合并。
+
 ## 从事实到结论
 
 引用已有结果写 `@E001/R2`，同一运行只归属一个 E。复用模型重新评测时另建 R，将实际用过的模型如 `@A005` 登记到 inputs，写清角色、编号和本次差异。文档提及不能代替输入登记。

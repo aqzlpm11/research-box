@@ -14,7 +14,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent
-CODE_FILES = ("rb.py", "catalogue.py", "admission.py", "relations.py", "owner.py")
+CODE_FILES = ("rb.py", "report_files.py", "catalogue.py", "admission.py", "relations.py", "owner.py")
 
 OWNER_CODE = r'''
 import json, os, sys

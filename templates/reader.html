@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Research Box</title>
 <style>
 *{box-sizing:border-box}
@@ -176,6 +176,14 @@ dialog pre{margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:
 .md p{margin:.65em 0}
 .md blockquote{margin:1em 0;border-left:3px solid var(--green);padding:1px 14px;color:var(--muted)}
 .md pre,.md code{background:#f2f6f4;border-radius:5px}
+.md .illustration{display:block;margin:12px 0;max-width:100%;font-size:13px;color:var(--muted)}
+.illustration img{display:block;max-width:100%;height:auto;margin:0 0 5px;cursor:zoom-in;border-radius:6px}
+.illustration a{margin-left:10px}
+.illustration button{max-width:100%;display:block}
+dialog.image-view{width:96vw;max-width:96vw;padding:14px}
+.image-view img{display:block;margin:auto;max-width:100%;max-height:76dvh;object-fit:contain;cursor:zoom-in}
+.image-view img.full{max-width:none;max-height:none;cursor:zoom-out}
+.image-view .zoom-area{overflow:auto;max-height:76dvh}
 .md pre{padding:12px;white-space:pre;overflow:auto}
 .md code{padding:2px 4px}
 .md .table-scroll{overflow:auto;max-width:100%}
@@ -275,13 +283,49 @@ function locationText(text){
     marker[0]+'</a>'+esc(text.slice(marker[0].length));
 }
 // Marked only tokenizes. All elements and attributes below are chosen by the reader.
-function renderMarkdown(source,from,omitTitle=false){
+function illustration(token,doc){
+  let path=token.href;
+  try{path=decodeURIComponent(path)}catch{}
+  const image=doc?.images?.find(i=>i.path===path);
+  const alt=esc(token.text||image?.alt||path);
+  if(!data.web||!image?.available){
+    const note=!image?'这张图未保存':!data.web?'请在本机工作台查看原图':'已存图片缺失';
+    return '<span class="muted">'+alt+' · '+note+'</span>';
+  }
+  const params=new URLSearchParams({id:doc.id,rev:doc.rev,image:path});
+  if(doc.item)params.set('item',doc.item);
+  const src=esc('/api/image?'+params);
+  return '<span class="illustration"><button type="button" aria-label="放大图片"><img loading="lazy" src="'+src+
+    '" alt="'+alt+'"></button>'+alt+'<a download="'+esc(path.split('/').pop())+'" href="'+src+'">下载原图</a></span>';
+}
+document.addEventListener('error',e=>{
+  if(e.target.matches?.('.illustration img'))e.target.closest('.illustration').textContent=e.target.alt+' · 已存图片缺失';
+},true);
+document.addEventListener('click',e=>{
+  const img=e.target.closest('.illustration button')?.querySelector('img');
+  if(!img)return;
+  const viewer=document.createElement('dialog');
+  viewer.className='image-view';
+  viewer.innerHTML='<div class="dialog-head"><strong></strong><button type="button" aria-label="关闭">×</button></div>'+
+    '<div class="zoom-area"></div>';
+  viewer.querySelector('strong').textContent=img.alt;
+  const large=img.cloneNode();
+  large.loading='eager';
+  large.onclick=()=>large.classList.toggle('full');
+  viewer.querySelector('.zoom-area').append(large);
+  viewer.querySelector('button').onclick=()=>viewer.close();
+  viewer.onclick=event=>{if(event.target===viewer)viewer.close()};
+  viewer.onclose=()=>viewer.remove();
+  document.body.append(viewer);
+  viewer.showModal();
+});
+function renderMarkdown(source,from,omitTitle=false,doc=null){
   function render(tokens,linked=false){
     return tokens.map(t=>{
       const inner=()=>render(t.tokens||[],linked);
       const literal=()=>esc(t.text??t.raw);
       switch(t.type){
-        case 'space': return '';
+        case 'space': case 'def': return '';
         case 'heading': return '<h'+t.depth+'>'+inner()+'</h'+t.depth+'>';
         case 'paragraph': return '<p>'+inner()+'</p>';
         case 'blockquote': return '<blockquote>'+inner()+'</blockquote>';
@@ -299,7 +343,9 @@ function renderMarkdown(source,from,omitTitle=false){
           return '<div class="table-scroll"><table class="compact"><thead>'+row(t.header,'th')+
             '</thead><tbody>'+t.rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
         }
+        case 'image': return illustration(t,doc);
         case 'link': {
+          if(t.tokens.some(child=>child.type==='image'))return render(t.tokens,true);
           const name=render(t.tokens,true);
           if(linked||!/^https?:\/\//i.test(t.href))return name;
           return '<a target="_blank" rel="noopener noreferrer" href="'+esc(t.href)+'">'+name+'</a>';
@@ -351,7 +397,7 @@ function* visibleFields(r,s){
   }
   for(const c of s.corrections||[])for(const text of [c.statement,c.basis])yield [text];
   for(const [i,a] of (s.attachments||[]).entries()){
-    for(const text of [a.name,a.description,a.location,a.path])yield [text,{report:i+1}];
+    for(const text of [a.name,a.description,a.location,a.path,a.markdown])yield [text,{report:i+1}];
   }
 }
 function searchDirectory(q){
@@ -544,7 +590,7 @@ function renderSection(s,focus,guideRev,from){
   }
   if(s.markdown){
     sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1">'+
-      renderMarkdown(s.markdown,s.key,run)+'</article>');
+      renderMarkdown(s.markdown,s.key,run,{id:s.key,rev:record.rev,images:s.images})+'</article>');
   }
   if(s.origin)entries.push(['产自',ref(s.origin)]);
   if(s.source)entries.push(['来源',esc(s.source)]);
@@ -560,10 +606,12 @@ function renderSection(s,focus,guideRev,from){
     s.attachments.forEach((a,i)=>{
       const fields=[];
       if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
-      fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
+      if(a.location)fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
       if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
       text+='<details id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
-        esc(a.name)+' · '+esc(a.type)+'</summary>'+facts(fields)+'</details>';
+        esc(a.name)+' · '+(a.saved?'已存报告':esc(a.type))+'</summary>'+facts(fields)+
+        (a.saved?'<article class="md">'+renderMarkdown(a.markdown,s.key,false,
+          {id:s.key,rev:record.rev,item:a.item,images:a.images})+'</article>':'')+'</details>';
     });
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';

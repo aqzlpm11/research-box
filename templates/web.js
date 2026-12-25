@@ -442,13 +442,13 @@
     };
   }
 
-  function editRecord(record, section, creating = false) {
+  function editRecord(record, section, creating = false, report = null) {
     const target = section.key;
     const run = creating || target.includes('/');
     const asset = target.startsWith('A');
-    const draftKey = (creating ? 'run:' : 'edit:') + target;
+    const draftKey = (creating ? 'run:' : 'edit:') + target + (report ? ':' + report.item : '');
     if (resume(draftKey)) return;
-    const panel = dialog((creating ? '补录运行 · ' : '编辑 · ') + target, draftKey);
+    const panel = dialog(report ? '编辑报告 · ' + report.name : (creating ? '补录运行 · ' : '编辑 · ') + target, draftKey);
     const form = document.createElement('form');
     panel.body.append(form);
     const fields = {};
@@ -459,7 +459,7 @@
       return input;
     };
     panel.el.classList.add('editor');
-    const doc = control(form, 'markdown', {type: 'textarea', value: creating ? '' : section.markdown});
+    const doc = control(form, 'markdown', {type: 'textarea', value: creating ? '' : (report || section).markdown});
     doc.parentNode.firstChild.textContent = 'Markdown';
     doc.placeholder = '# 本次运行';
     fields.markdown = () => doc.value;
@@ -471,15 +471,17 @@
       doc.parentNode.hidden = !rendered.hidden;
       toggle.textContent = rendered.hidden ? '预览' : '继续编辑';
       if (rendered.hidden) doc.focus();
-      else rendered.innerHTML = renderMarkdown(doc.value, target);
+      else rendered.innerHTML = renderMarkdown(doc.value, target, false, creating ? null :
+        {id: target, rev: record.rev, item: report?.item, images: (report || section).images});
     });
     form.prepend(toggle);
     const meta = document.createElement('details');
     meta.innerHTML = '<summary>元数据</summary>';
     form.append(rendered, meta);
     doc.focus();
-    if (!asset) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at);
-    if (run) {
+    if (!asset && !report) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at);
+    if (report) meta.hidden = true;
+    else if (run) {
       const state = choice(meta, '状态', 'state', data.enums.states, current('状态') || '未知');
       fields.state = () => state.value;
       add('actor', current('经手'));
@@ -529,12 +531,13 @@
           }
           if (next.state === '未知') delete next.state;
         }
-        const request = creating ? {op: 'run', ...next} : {op: 'edit', changes};
+        const request = report ? {op: 'report', item: report.item, markdown: next.markdown} :
+          creating ? {op: 'run', ...next} : {op: 'edit', changes};
         const key = JSON.stringify(request);
         if (!ids.has(key)) ids.set(key, crypto.randomUUID());
         const result = await api('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
         panel.el.close();
-        history.replaceState(null, '', '#records/' + result.id);
+        history.replaceState(null, '', url(result.id, {report: report?.item}));
         await refresh();
         if (result.view_status) notice('已入账，副本待刷新。');
       } catch (error) {
@@ -544,7 +547,7 @@
     };
   }
 
-  function revisions(record, id = record.id) {
+  function revisions(record, id = record.id, item = null) {
     const panel = dialog(id + ' · 历史版本');
     const select = choice(panel.body, '修订', 'revision',
       Array.from({length: record.rev}, (_, i) => String(record.rev - i)));
@@ -560,10 +563,13 @@
       const change = record.history?.find(x => x.rev === Number(rev));
       note.textContent = change ? [change.target, change.at, change.source, change.actor].join(' · ') : '';
       try {
-        const response = await fetch('/api/markdown?' + new URLSearchParams({id, rev, document: '1'}));
-        if (!response.ok) throw Error('无法读取历史版本。');
-        const text = await response.text();
-        if (rev === select.value) content.innerHTML = renderMarkdown(text, id);
+        const params = new URLSearchParams({id, rev});
+        if (item) params.set('item', item);
+        const doc = await api('/api/document?' + params);
+        if (rev !== select.value) return;
+        if (item) note.textContent = doc.title + (doc.location ? ' · ' + doc.location : '');
+        if (doc.markdown) content.innerHTML = renderMarkdown(doc.markdown, id, false, doc);
+        else content.textContent = doc.summary || '该修订仅登记了位置。';
       } catch (error) { panel.error.textContent = error.message; }
     };
     select.onchange();
@@ -650,6 +656,16 @@
           [['reason', {required: true, limit: 500}]])));
       }
     } else if (record.id.startsWith('E')) {
+      for (const section of record.sections) {
+        for (const entry of section.attachments || []) {
+          if (!entry.saved) continue;
+          const host = $(section.key + '-report-' + entry.item);
+          const controls = bar();
+          controls.append(button('编辑报告', () => editRecord(record, section, false, entry)),
+            button('报告历史', () => revisions(record, section.key, entry.item)));
+          host.querySelector('summary').after(controls);
+        }
+      }
       actions.append(button('补录运行', () => editRecord(record, record.sections[0], true)),
         button('移入回收站', () => moveRecord(record, 'delete')));
       for (const section of record.sections.slice(1)) {
