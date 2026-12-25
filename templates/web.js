@@ -249,31 +249,8 @@
     form.append(actions);
   }
 
-  function projects() {
-    const host = $('project-actions');
-    host.hidden = mode !== 'records';
-    host.replaceChildren();
-    if (host.hidden) return;
-    const choices = workspaceProjects();
-    if (!choices.length) return;
-    const actions = bar();
-    const select = document.createElement('select');
-    select.className = 'project-filter';
-    select.setAttribute('aria-label', '当前项目');
-    if (choices.length > 1) select.add(new Option('全部项目', ''));
-    for (const project of choices) select.add(new Option(project, project));
-    select.value = projectFilter;
-    select.onchange = () => {
-      projectFilter = select.value;
-      const query = new URLSearchParams({project: projectFilter});
-      history.pushState(null, '', '#records?' + query);
-      route();
-    };
-    const label = document.createElement('label');
-    label.textContent = '项目';
-    label.htmlFor = select.id = 'project-select';
-    actions.append(label, select, button('新建项目', newProject));
-    host.append(actions);
+  function projects(host, actions) {
+    actions.append(button('新建项目', newProject));
     if (data.starter) {
       const note = document.createElement('div');
       note.className = 'starter-note';
@@ -609,6 +586,26 @@
     finally { pendingPins.delete(target); }
   });
 
+  function assignAsset(record) {
+    const panel = dialog('指定项目 · ' + record.id);
+    const note = document.createElement('p');
+    note.textContent = '请核对资产后选择项目。保存后不能再移动，旧记录的原文不会改写。';
+    panel.body.append(note);
+    const project = choice(panel.body, '归属项目', 'project', ['', ...data.projects]);
+    const confirm = button('确认归属', async () => {
+      if (!project.value) { panel.error.textContent = '请选择项目'; return; }
+      confirm.disabled = true;
+      try {
+        await api('/api/submit', {op: 'edit', target: record.id, rev: record.rev,
+          changes: {project: project.value}, request_id: crypto.randomUUID()});
+        panel.el.close();
+        history.replaceState(null, '', '#records/' + record.id);
+        await refresh();
+      } catch (error) { panel.error.textContent = error.message; confirm.disabled = false; }
+    }, true);
+    panel.actions.append(button('取消', () => panel.el.close()), confirm);
+  }
+
   function detail(record) {
     if (data.starter) return;
     const correct = target => ownerForm('correct', target, record.rev, [
@@ -621,6 +618,9 @@
     if (record.deleted) {
       actions.prepend(button('恢复实验', () => moveRecord(record, 'restore'), true));
       return;
+    }
+    if (record.id.startsWith('A') && !record.project && data.projects.length) {
+      actions.prepend(button('指定项目', () => assignAsset(record), true));
     }
     actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
     actions.insertAdjacentHTML('afterbegin', pinButton(record));

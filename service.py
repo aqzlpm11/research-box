@@ -85,6 +85,7 @@ def action_schema(channel):
                                 anyOf=[{"required": ["item"]}, {"required": ["title", "location"]},
                                        {"required": ["title", "markdown"]}])
         if op == "asset":
+            props["project"] = dict(type="string", description="资产所属项目，只有一个开放项目时才可省略")
             props["locations"] = location_schema()
             props["location"] = dict(type="string", description="单地址简写，不能与 locations 同传")
             branches[-1].update({"not": exclusive,
@@ -102,13 +103,13 @@ def action_schema(channel):
 
 TOOLS = {
     "describe": ("查看接口、字段、枚举与开放项目。示例 {}", schema({})),
-    "list": ('按片段定位 E/R/A。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。',
+    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。',
              schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读原文和图片清单。item 指定报告。按需带 rev 和 image 相对图名读一张原图。示例 {"id":"E001/R1"}',
-             schema(dict(id=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT), ["id"])),
+    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。按需带 rev 和 image 相对图名读一张原图。示例 {"id":"E001/R1"}',
+             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
                '实际输入填 inputs，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
@@ -290,7 +291,7 @@ class App:
                 summary["原 Skill"] = " · ".join(old[k] for k in ("name", "location", "path") if k in old)
             route = "owner"
             impact = {
-                "project": "研究 Agent 可以在这个项目登记实验。",
+                "project": "研究 Agent 可以在这个项目登记实验和资产。",
                 "attach_skill": "将 Git Skill 挂到该资产。仅登记位置，不访问仓库或安装。",
                 "update_skill": "替换当前 Skill 信息。留空的子目录表示仓库根目录，历史修订仍可查。",
                 "withdraw_skill": "从当前资产撤下 Skill。保留历史，不删除本地文件或仓库内容。",

@@ -19,17 +19,38 @@ def section_mentions(section, legacy=False):
     return dict.fromkeys(ref for text in texts for ref in mentions(text))
 
 
-def index(rows):
+def references(row):
+    """Current links for project validation, including explicit inputs and saved reports."""
+    for section in row["sections"]:
+        key = section["key"]
+        if section.get("origin"):
+            yield key, section["origin"], "origin"
+        for item in section.get("inputs", []):
+            if "ref" in item:
+                yield key, item["ref"], "input"
+        for ref in section_mentions(section, legacy="inputs" not in section):
+            yield key, ref, "mention"
+        for item in attachments(section):
+            for ref in mentions(item.get("description", "")):
+                yield key, ref, "attachment"
+        for report in section.get("reports", []):
+            for ref in mentions(report.get("markdown", "")):
+                yield key, ref, "report"
+
+
+def index(rows, *, scoped=True):
     links = {}
     deleted = set()
+    projects = {}
     for row in rows:
         for section in row["sections"]:
+            projects[section["key"]] = row.get("project", "")
             links[section["key"]] = {"outgoing": [], "incoming": []}
             if row.get("deleted"):
                 deleted.add(section["key"])
 
     def add(source, target, kind, **extra):
-        if source == target or target not in links:
+        if source == target or target not in links or (scoped and projects[source] != projects[target]):
             return
         for key, direction, ref in ((source, "outgoing", target), (target, "incoming", source)):
             edge = dict(ref=ref, kind=kind, **extra)

@@ -24,7 +24,7 @@ CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at",
 SCHEMAS = {
     "submit": {
         "experiment": ("project", "markdown images title purpose handoff body occurred_at"),
-        "asset": ("kind", "locations location markdown images title purpose version body origin source"),
+        "asset": ("kind", "project locations location markdown images title purpose version body origin source"),
         "location": ("target rev location", "name description status basis"),
         "run": ("target rev", "markdown images title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
@@ -374,6 +374,7 @@ def location_names(row):
 class Box(LegacyBox):
     def __init__(self):
         super().__init__()
+        self.scoped = True
         self.requests = {}
         self.revisions = {}
         self.previous_views = {}
@@ -429,11 +430,11 @@ class Box(LegacyBox):
             if row["id"].startswith(prefix) and row["project"] == project and norm(row["title"]) == norm(title):
                 raise Rejected("DUPLICATE", "同名记录已存在 " + row["id"], id=row["id"])
 
-    def duplicate_location(self, location, version, exclude=None):
+    def duplicate_location(self, location, version, project, exclude=None):
         if not version:
             return
         for row in self.records.values():
-            if (row["id"].startswith("A") and row["id"] != exclude
+            if (row["project"] == project and row["id"].startswith("A") and row["id"] != exclude
                     and value(row["sections"][0], "版本") == version and location in location_names(row)):
                 raise Rejected("DUPLICATE", "相同位置与版本已有 " + row["id"], id=row["id"])
 
@@ -509,9 +510,15 @@ class Box(LegacyBox):
             ref = req["origin"]
             ensure(re.fullmatch(RUN_ID, ref) and ref in self.sections,
                    "UNKNOWN_REF", "来源运行不存在 " + ref, ref=ref)
-        self.duplicate_title("A", req["title"])
-        entries = self.asset_locations(req, req["kind"], req.get("version"), at, who)
-        key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}")
+        project = req.get("project", "")
+        if self.scoped:
+            if not project and len(self.projects) == 1:
+                project = self.projects[0]
+            ensure(project, "INVALID_FIELD", "请先开放项目并在 asset 中指定 project", field="project")
+            ensure(project in self.projects, "PROJECT_CLOSED", "项目未开放 " + project, field="project")
+        self.duplicate_title("A", req["title"], project)
+        entries = self.asset_locations(req, req["kind"], req.get("version"), at, who, project)
+        key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}", project)
         top = self.sections[key]
         set_body(top, req)
         top.update({k: req[k] for k in ("origin", "source") if k in req})
@@ -546,6 +553,15 @@ class Box(LegacyBox):
             if bool(row.get("deleted")) == deleted:
                 return dict(receipt, rev=row["rev"], changed=False)
             row.update(deleted=deleted, deleted_at=at if deleted else None)
+        elif op == "edit" and "project" in req["changes"]:
+            project = req["changes"]["project"]
+            ensure(target.startswith("A") and not row["project"] and set(req["changes"]) == {"project"},
+                   "INVALID_FIELD", "只能为未归属资产单独指定项目")
+            ensure(project in self.projects, "PROJECT_CLOSED", "请选择已开放项目")
+            self.duplicate_title("A", row["title"], project, target)
+            for path in location_names(row):
+                self.duplicate_location(path, value(top, "版本"), project, target)
+            row["project"] = project
         elif op == "edit":
             old_title, old_section = row["title"], section.copy()
             self.edit(row, section, req["changes"], at, who)
@@ -645,13 +661,13 @@ class Box(LegacyBox):
             ensure(final_kind == "环境" or location_names(row), "INVALID_FIELD", LOCATION_HINT, field="locations")
             return
         version = changes.get("version", value(section, "版本"))
-        entries = self.asset_locations(changes, final_kind, version, at, who, row)
+        entries = self.asset_locations(changes, final_kind, version, at, who, row["project"], row)
         if "location" in changes or "locations" in changes:
             section["locations"] = entries
             section["body"] = "\n".join(line for line in section["body"].splitlines()
                                          if not line.startswith("- 位置："))
 
-    def asset_locations(self, fields, kind, version, at, who, row=None):
+    def asset_locations(self, fields, kind, version, at, who, project, row=None):
         ensure(not ("location" in fields and "locations" in fields), "INVALID_FIELD", "位置字段请二选一")
         names = location_names(row) if row else []
         raw = fields.get("locations", names)
@@ -673,7 +689,7 @@ class Box(LegacyBox):
                 if "locations" in fields:
                     check_location(path)
                 ensure(path not in entries, "DUPLICATE", "资产位置重复", field="location")
-                self.duplicate_location(path, version, row["id"] if row else None)
+                self.duplicate_location(path, version, project, row["id"] if row else None)
             except Rejected as exc:
                 if "locations" not in fields:
                     raise
@@ -696,7 +712,7 @@ class Box(LegacyBox):
         entries = locations(row)
         item = next((entry for entry in entries if entry["location"] == path), None)
         if item is None:
-            self.duplicate_location(path, value(row["sections"][0], "版本"), row["id"])
+            self.duplicate_location(path, value(row["sections"][0], "版本"), row["project"], row["id"])
             item = dict(location=path, history=[])
             entries.append(item)
         fact = dict(status=status, basis=req.get("basis", ""))

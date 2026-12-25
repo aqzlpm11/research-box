@@ -17,10 +17,10 @@ from admission import KINDS, NEXT, REF as LEGACY_REF, require
 from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
                        SUBMIT_TYPES, attachments, check_location, location_names, report_at,
                        Rejected, ensure, is_tool_suggestion, short, value)
-from relations import index
+from relations import index, references
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.8"
+VERSION = "0.0.9"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -103,9 +103,40 @@ def checksum(previous, body):
     return hashlib.sha256((previous + dump(body)).encode("utf-8")).hexdigest()
 
 
+def scope_assets(rows, projects):
+    """Resolve the pre-project asset catalogue once, before replaying scoped events."""
+    assets = {r["id"]: set() for r in rows if r["id"].startswith("A") and not r["project"]}
+    if not assets:
+        return
+    owners = {r["id"]: r["project"] for r in rows}
+    for row in rows:
+        for _, ref, _ in references(row):
+            target = ref.split("/")[0]
+            if target in assets and row["project"]:
+                assets[target].add(row["project"])
+            if row["id"] in assets and owners.get(target):
+                assets[row["id"]].add(owners[target])
+    for row in rows:
+        if row["id"] in assets:
+            candidates = assets[row["id"]] or projects
+            if len(candidates) == 1:
+                row["project"] = next(iter(candidates))
+
+
+def check_project_refs(box, result, previous):
+    row = box.records.get(result.get("id", "").split("/")[0])
+    if row:
+        for _, ref, _ in set(references(row)) - previous:
+            other = box.records.get(ref.split("/")[0])
+            if other and other["id"][0] in "EA":
+                ensure(other["project"] == row["project"], "INVALID_FIELD",
+                       f"不能跨项目引用 @{ref}，请在当前项目登记或选择记录", ref=ref)
+
+
 def load(until=None, *, storage=None):
     """Replay admitted actions. Checksums detect accidental edits, not identity."""
     box = Box()
+    box.scoped = False
     previous = ""
     base = storage or data_dir()
     log_path = base / LOG
@@ -139,6 +170,9 @@ def load(until=None, *, storage=None):
             ver, channel, req, at = (event[k] for k in ("v", "channel", "request", "at"))
             require(type(ver) is int and format_seen <= ver <= FORMAT, "未知版本或历史版本倒退")
             format_seen = ver
+            if event.get("scoped") and not box.scoped:
+                scope_assets(box.records.values(), box.projects)
+                box.scoped = True
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
             old_view = projection(old) if old else None
@@ -168,6 +202,9 @@ def load(until=None, *, storage=None):
             box.checkpoint = digest
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Rejected("STORE_CONFLICT", f"{LOG} 第 {i} 条异常：{exc}") from None
+    if not box.scoped:
+        scope_assets(box.records.values(), box.projects)
+        box.scoped = True
     return box, log, previous
 
 
@@ -364,6 +401,7 @@ def examples():
             project = path.parent.name if folder == "projects" else ""
             rows.append(dict(id=ident, title=title, project=project, sections=parts,
                              path=path.relative_to(base).as_posix()))
+    scope_assets(rows, {r["project"] for r in rows if r["project"]})
     return rows
 
 
@@ -573,14 +611,19 @@ def commit(channel, req, confirm=None, *, source=None):
         before = views(box)
         if not source:
             inspect(before)
-        event = dict(v=FORMAT, seq=box.sequence + 1,
+        event = dict(v=FORMAT, seq=box.sequence + 1, scoped=True,
                      at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                      channel=channel, request=req)
         if source:
             event["source"] = source
         if req.get("op") in ("suggest", "decide"):
             event["tool_only"] = True
-        previous_text = box.sections.get(req["target"], {}).get("markdown") if isinstance(req.get("target"), str) else None
+        if req.get("op") == "edit" and isinstance(req.get("changes"), dict) and "project" in req["changes"]:
+            ensure(source == "web.submit", "FORBIDDEN", "旧资产归属请由库主在工作台确认")
+        target = req["target"] if isinstance(req.get("target"), str) else ""
+        previous_text = box.sections.get(target, {}).get("markdown")
+        old_row = box.records.get(target.split("/")[0])
+        previous_refs = set(references(old_row)) if old_row else set()
         result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                       ok=True, request_id=key[1])
         if result.get("changed") is False:
@@ -615,6 +658,7 @@ def commit(channel, req, confirm=None, *, source=None):
             ensure(confirm and confirm(), "FORBIDDEN", "库主未确认")
         op = req["op"]
         fields = req["changes"] if op == "edit" else req
+        blobs = {}
         if op in ("experiment", "asset", "run", "update", "edit", "report") and (
                 fields.get("save") or "images" in fields or "markdown" in fields):
             doc = document_target(box, result, op)
@@ -624,13 +668,14 @@ def commit(channel, req, confirm=None, *, source=None):
                 payload, blobs = report_files.prepare(data_dir(), doc, previous_text, fields)
                 event["document"] = payload
                 apply_document(box, result, event)
-                for digest, content in blobs.items():
-                    path = report_files.blob_path(data_dir(), digest)
-                    if not path.exists():
-                        atomic(path, content)
-                    else:
-                        ensure(path.stat().st_size == len(content) and path.read_bytes() == content,
-                               "STORE_CONFLICT", "已有同名图片损坏，请检查备份")
+        check_project_refs(box, result, previous_refs)
+        for digest, content in blobs.items():
+            path = report_files.blob_path(data_dir(), digest)
+            if not path.exists():
+                atomic(path, content)
+            else:
+                ensure(path.stat().st_size == len(content) and path.read_bytes() == content,
+                       "STORE_CONFLICT", "已有同名图片损坏，请检查备份")
         event["receipt"] = result
         attach_source(box, event, result)
         record_revision(box, result, event["seq"], event)
@@ -668,17 +713,17 @@ def describe(box):
         actions["submit"][op]["one_of"] = ["markdown", "title"]
     for op in ("experiment", "run", "asset", "update", "edit", "report"):
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
-    actions["submit"]["asset"].update(locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
+    actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
     actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
-                listing=dict(parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
+                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
-                examples=dict(asset=dict(op="asset", request_id="code-01", kind="代码", markdown="# 训练代码",
+                examples=dict(asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
                                          locations=[dict(location="team:/train", name="团队仓库"),
                                                     dict(location="node:/train", description="补丁尚未回传")]),
                               run=dict(op="run", request_id="listen-01", target="E001", rev=1,
@@ -705,7 +750,7 @@ def search_fields(row, section):
     kind = "R" if "/" in key else key[0]
     yield "id", key
     yield "title", section["label"].partition(" ")[2] if kind == "R" else row["title"]
-    if kind == "E":
+    if kind in ("E", "A"):
         yield "project", row["project"]
     for label, name in SEARCH_LABELS[kind].items():
         yield name, value(section, label)
@@ -794,6 +839,13 @@ def list_records(box, args):
                "INVALID_FIELD", "parent 需要完整实验编号，仅与 R 同用", field="parent")
         ensure(parent in box.records, "UNKNOWN_REF", "找不到实验 " + parent, ref=parent)
         kind = "R"
+    project = args.project
+    if project is None:
+        if parent:
+            project = box.records[parent]["project"]
+        else:
+            ensure(len(box.projects) <= 1, "INVALID_FIELD", "多个项目时请先用 describe 确认 project", field="project")
+            project = box.projects[0] if box.projects else ""
     q = args.query.strip().removeprefix("@").casefold()
     rows = []
     for row in box.records.values():
@@ -801,7 +853,7 @@ def list_records(box, args):
             continue
         if bool(row.get("deleted")) != getattr(args, "deleted", False):
             continue
-        if args.project and row["project"] != args.project:
+        if row["project"] != project:
             continue
         for section in row["sections"]:
             key = section["key"]
@@ -837,6 +889,8 @@ def at_revision(box, args):
         ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
         box, _, _ = load(until=seq)
         ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
+    if getattr(args, "project", None) is not None:
+        ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")
     return box
 
 
@@ -844,7 +898,7 @@ def read_document(box, args):
     box = at_revision(box, args)
     section = box.sections[args.id]
     row = box.records[args.id.split("/")[0]]
-    details = dict(id=args.id, rev=row["rev"])
+    details = dict(id=args.id, rev=row["rev"], project=row["project"])
     if getattr(args, "item", None):
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
@@ -884,7 +938,7 @@ def show(box, args, *, legacy=True):
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
                  guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
-            for item in record.get("inputs", []) if "guide_rev" in item
+            for item in record.get("inputs", []) if "guide_rev" in item and box.records[item["ref"]]["project"] == row["project"]
         ]
         return dump(dict(record, relations=links[focus]))
     record = dict(public_row(row, legacy), relations=links[key])
@@ -953,6 +1007,7 @@ def main():
     detail = sub.add_parser("show", help="从账本读取 E、R、A 或历史 K")
     detail.add_argument("id")
     detail.add_argument("--rev", type=int)
+    detail.add_argument("--project")
     detail.add_argument("--markdown", action="store_true")
     ideas = sub.add_parser("inbox", help="按编号、关键词或状态检索工具改进建议")
     ideas.add_argument("id", nargs="?")

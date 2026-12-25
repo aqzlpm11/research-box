@@ -476,6 +476,7 @@ class CliNormalTests(Base):
 
     def test_environment_entry(self):
         lab = self.lab
+        lab.project()
         env = lab.send_ok("submit", dict(op="asset", kind="环境", title="训练池"))
         self.assertEqual(env["id"], "A001")
         lab.send_error("submit", dict(op="asset", kind="模型", title="缺位置"), "INVALID_FIELD")

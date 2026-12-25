@@ -30,6 +30,7 @@ aside{position:sticky;top:18px;min-width:0}
 .search:focus-within{border-color:var(--green)}
 input{border:0;outline:none;background:none;width:100%;min-width:0;font-size:14px;color:var(--ink)}
 nav{gap:3px;margin:8px 0 7px;border-bottom:1px solid var(--line)}
+nav[hidden]{display:none}
 nav button{flex:1;border-bottom:2px solid transparent;color:var(--muted);font-size:14px;padding:6px 0}
 nav button[aria-pressed=true]{color:var(--green);font-weight:650;border-color:var(--green)}
 nav small{font-size:12px;margin-left:5px}#list{max-height:calc(100vh - 220px);overflow:auto}
@@ -213,7 +214,7 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
   <aside>
     <div id="project-actions" hidden></div>
     <label class="search flex"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6.5"/><path d="m13 13 5 5"/></svg>
-    <input type="search" id="query" aria-label="搜索所有记录" placeholder="查编号、项目、路径或文档"></label>
+    <input type="search" id="query" aria-label="搜索当前项目" placeholder="查当前项目的编号、路径或文档"></label>
     <nav aria-label="分类" id="tabs"></nav>
     <div id="ordering"><label for="order">实验排序 </label>
       <select class="project-filter" id="order"><option value="recent">最近更新</option><option value="date">发生时间</option></select>
@@ -263,7 +264,7 @@ function url(key,{from,guide,report,body}={}){
   const query=new URLSearchParams();
   if(deleted(key))query.set('trash','1');
   if(data.starter)query.set('sample','1');
-  else if(data.projects.length>1)query.set('project',projectFilter||'');
+  else if(projectFilter!==null)query.set('project',projectFilter);
   if(from)query.set('from',from);
   if(body)query.set("body","1");
   if(report)query.set('report',report);
@@ -272,6 +273,7 @@ function url(key,{from,guide,report,body}={}){
 const field=(r,key)=>r.sections[0].body.split('\n').find(l=>l.startsWith('- '+key+'：'))?.split('：').slice(1).join('：')||'';
 const assetType=r=>field(r,'类型')||'其他';
 function ref(key, options){
+  if(!links[key])return esc(key);
   const mark=deleted(key)?' · 来源实验已删除':'';
   if(mark&&!data.web)return esc(key+mark);
   return '<a class="ref" href="'+esc(url(key,options))+'">'+esc(key+mark)+'</a>';
@@ -383,7 +385,7 @@ function* visibleFields(r,s){
   const run=s.key.includes('/');
   yield [s.key];
   yield [run?s.label.slice(s.label.indexOf(' ')+1):r.title];
-  if(!run&&r.id.startsWith('E'))yield [r.project];
+  if(!run)yield [r.project];
   const labels=run?['状态','做法','结果','经手']:r.id.startsWith('A')?['类型','用途','版本']:['目的','交接'];
   for(const name of labels)yield [sectionField(s,name)];
   for(const text of [s.origin,s.source,s.occurred_at])yield [text];
@@ -402,7 +404,7 @@ function* visibleFields(r,s){
 }
 function searchDirectory(q){
   const hits=[];
-  for(const r of (trash?projectRows():rows)){
+  for(const r of projectRows()){
     if(!names[r.id[0]])continue;
     for(const s of r.sections){
       for(const [text,options] of visibleFields(r,s)){
@@ -426,7 +428,7 @@ function searchDirectory(q){
   }).join('');
 }
 function projectRows(){
-  return rows.filter(r=>names[r.id[0]]&&(!projectFilter||r.id[0]!=='E'||r.project===projectFilter));
+  return rows.filter(r=>names[r.id[0]]&&r.project===projectFilter);
 }
 function columnHeaders(labels){
   return '<thead><tr>'+labels.map(label=>'<th scope="col">'+esc(label)+'</th>').join('')+'</tr></thead>';
@@ -471,12 +473,13 @@ function showList(){
   const experiments=matches.filter(r=>r.id.startsWith('E'));
   const assets=matches.filter(r=>r.id.startsWith('A'));
   $('tabs').innerHTML=Object.keys(names).map(k=>'<button data-tab="'+k+'" aria-pressed="'+(k===tab)+'">'+
-    names[k]+'<small>'+(k==='A'?data.records.filter(r=>r.id.startsWith('A')).length:
-      data.records.filter(r=>r.id.startsWith('E')&&(!projectFilter||r.project===projectFilter)).length)+'</small></button>').join('');
+    names[k]+'<small>'+data.records.filter(r=>r.id.startsWith(k)&&r.project===projectFilter).length+
+    '</small></button>').join('');
+  $('tabs').hidden=!projectFilter&&tab==='A';
   $('ordering').hidden=tab==='A';
   $('trash-link').hidden=!data.web||data.starter||tab!=='E';
   $('trash-link').textContent=trash?'返回实验':'回收站';
-  $('trash-link').href=trash?'#records':'#records?trash=1';
+  $('trash-link').href=directoryUrl(projectFilter,'E',!trash);
   $('order').labels[0].textContent=trash?'回收站排序':'实验排序';
   $('asset-types').hidden=true;
   const directory=q?searchDirectory(q):trash?experimentDirectory(experiments):
@@ -495,8 +498,8 @@ function blockTable(title,headers,body){
 function renderInputs(s){
   if(!s.inputs.length)return '无';
   return s.inputs.map(i=>{
-    const guide=i.guide_rev && byId[i.ref].sections[0];
-    const published=guide?.guides.find(g=>g.rev===i.guide_rev);
+    const guide=i.guide_rev && byId[i.ref]?.sections[0];
+    const published=guide?.guides?.find(g=>g.rev===i.guide_rev);
     const status=published?.withdrawn?' · 已撤下':guide&&guide.guide_rev!==i.guide_rev?' · 历史版本':'';
     const version=guide?' <a href="'+url(i.ref,{from:s.key,guide:i.guide_rev})+'">说明 rev '+i.guide_rev+status+'</a>':'';
     return esc(i.role)+(i.ref?' '+ref(i.ref,{from:s.key})+' '+esc(byId[i.ref]?.title||''):'')+(i.detail?' '+esc(i.detail):'')+version;
@@ -638,7 +641,7 @@ function detail(r,focus,guideRev,from){
       const title=projectFilter?'「'+esc(projectFilter)+'」还没有实验':'还没有实验';
       $('detail').innerHTML='<div class="empty"><h1>'+title+'</h1><p>选定项目后，让研究 Agent 通过 MCP 登记第一个实验。</p></div>';
     }else{
-      $('detail').innerHTML='<div class="empty"><h1>先新建一个项目</h1><p>项目用于归类实验。建好后，把项目名称交给研究 Agent 即可开始登记。</p><div id="start-project"></div></div>';
+      $('detail').innerHTML='<div class="empty"><h1>先新建一个项目</h1><p>项目用于归类实验和资产。建好后，把项目名称交给研究 Agent 即可开始登记。</p><div id="start-project"></div></div>';
       window.rbWeb?.startProject();
     }
     return;
@@ -709,6 +712,37 @@ function inbox(){
     (done.length?'<details><summary>已审查 · '+done.length+' 条</summary>'+done.map(card).join('')+'</details>':'');
   window.rbWeb?.inbox();
 }
+function directoryUrl(project,kind,deletedOnly=false){
+  const query=new URLSearchParams({project});
+  if(kind==='A')query.set('kind','A');
+  if(deletedOnly)query.set('trash','1');
+  return '#records?'+query;
+}
+function projectMenu(choices){
+  const host=$('project-actions');
+  host.replaceChildren();
+  host.hidden=!choices.length;
+  if(host.hidden)return;
+  const actions=document.createElement('div');
+  actions.className='action-bar';
+  const select=document.createElement('select');
+  select.className='project-filter';
+  select.setAttribute('aria-label','当前项目');
+  for(const project of choices)select.add(new Option(project||'待归属资产',project));
+  select.value=projectFilter;
+  select.onchange=()=>{
+    assetKind='';
+    const kind=select.value?tab:'A';
+    history.pushState(null,'',directoryUrl(select.value,kind,trash&&kind==='E'));
+    route();
+  };
+  const label=document.createElement('label');
+  label.textContent='项目';
+  label.htmlFor=select.id='project-select';
+  actions.append(label,select);
+  host.append(actions);
+  window.rbWeb?.projects(host,actions);
+}
 function route(){
   if(drawer.open)drawer.close();
   const [path,query]=location.hash.split('?');
@@ -721,22 +755,22 @@ function route(){
   if(mode==='inbox'){inbox();window.scrollTo(0,0);return}
   trash=data.web&&(focus?deleted(focus):params.has('trash'));
   rows=trash?data.trash:data.records;
-  links=data.links;
-  byId=Object.fromEntries([...data.records,...data.trash].map(r=>[r.id,r]));
-  const choices=workspaceProjects();
-  const requestedProject=params.get('project');
-  if(choices.includes(requestedProject)||(requestedProject===''&&choices.length>1))projectFilter=requestedProject;
-  if(projectFilter===null||(projectFilter&&!choices.includes(projectFilter)))projectFilter=choices[0]||'';
+  const all=[...data.records,...data.trash];
+  const choices=[...workspaceProjects()];
+  if(all.some(r=>r.id.startsWith('A')&&!r.project))choices.push('');
   const ident=focus?.split('/')[0];
-  const hinted=byId[ident]?.project;
-  if(hinted&&projectFilter)projectFilter=hinted;
+  const requested=params.get('project')??all.find(r=>r.id===ident)?.project;
+  if(choices.includes(requested))projectFilter=requested;
+  if(!choices.includes(projectFilter))projectFilter=choices[0]||'';
+  byId=Object.fromEntries(all.filter(r=>r.project===projectFilter).map(r=>[r.id,r]));
+  links=Object.fromEntries(Object.entries(data.links).filter(([key])=>byId[key.split('/')[0]]));
   if(ident?.startsWith('A')&&byId[ident]&&assetKind)assetKind=assetType(byId[ident]);
   const fromKey=params.get('from');
   const from=focus&&fromKey?.includes('/')&&links[fromKey]?fromKey:undefined;
-  tab=names[ident?.[0]]?ident[0]:params.get('kind')==='A'?'A':'E';
+  tab=names[ident?.[0]]?ident[0]:params.get('kind')==='A'||(!projectFilter&&choices.includes(''))?'A':'E';
   const candidates=projectRows().filter(r=>r.id[0]===tab);
   selected=ident||(tab==='E'?orderedExperiments(candidates):candidates)[0]?.id;
-  window.rbWeb?.projects();
+  projectMenu(choices);
   $('query').value=history.state?.query||'';
   showList();
   detail(byId[selected],focus,Number(revision),from);
@@ -755,7 +789,7 @@ $('stamp').textContent='本地快照';
 $('tabs').onclick=e=>{
   const btn=e.target.closest('button');
   if(!btn)return;
-  const target=btn.dataset.tab==='A'?'#records?kind=A':'#records';
+  const target=directoryUrl(projectFilter,btn.dataset.tab);
   history.pushState(null,'',target);
   route();
 };

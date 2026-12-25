@@ -663,6 +663,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.open_project()
         h = self.harness
         def find(**args):
+            args.setdefault("project", self.project)
             return h.tool_ok("list", args)[0]
         self.send("experiment", project=self.project, title="第一组")
         self.send("asset", kind="数据", title="资料", location="lab:/shared-needle")
@@ -694,7 +695,8 @@ class ServiceAcceptanceT13(unittest.TestCase):
         h.owner("project", project="其他")
         self.send("experiment", project="其他", title="第二组")
         self.send("run", target="E002", rev=1, title="另一次", body="CB32F")
-        self.assertEqual(find(kind="R", query="cb32f")["total"], 2)
+        self.assertEqual(find(kind="R", query="cb32f")["total"], 1)
+        self.assertTrue(h.tool_call("list", dict(query="cb32f"))[1])
         self.assertEqual(find(query="cb32f", project=self.project)["total"], 1)
         self.assertEqual(find(parent="E001", project="其他")["total"], 0)
         self.send("update", target="E001/R2", rev=13, result="历史观察")
@@ -1089,6 +1091,76 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(self.send(**asset, location=mixed)["id"], "A001")
         self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["sections"][0]["locations"][0]["location"], mixed)
 
+    def test_project_boundaries(self):
+        self.open_project()
+        h = self.harness
+        first = dict(op="asset", request_id="one", title="同名", kind="数据", location="lab:/set", version="1")
+        original = h.tool_ok("submit", first)[0]
+        h.owner("project", project="项目乙")
+        self.assertEqual(h.tool_ok("submit", first)[0], original)
+        self.reject("INVALID_FIELD", op="asset", title="未选项目", kind="环境")
+        self.reject("PROJECT_CLOSED", op="asset", project="不存在", title="测试", kind="环境")
+        self.send("asset", project="项目乙", title="同名", kind="数据", location="lab:/set", version="1")
+        self.reject("DUPLICATE", op="asset", project="项目乙", title="重名", kind="数据", location="lab:/set", version="1")
+        for i, project in enumerate((self.project, "项目乙"), 1):
+            asset, exp = f"A{i:03d}", f"E{i:03d}"
+            self.send("experiment", title="同名实验", project=project)
+            self.send("run", target=exp, rev=1, markdown="# 运行 @" + asset, inputs=[dict(role="数据", ref=asset)])
+            self.assertEqual(h.tool_ok("show", dict(id=asset, project=project))[0]["project"], project)
+            for kind, key in (("E", exp), ("A", asset), ("R", exp + "/R1")):
+                hits = h.tool_ok("list", dict(project=project, kind=kind))[0]["records"]
+                self.assertEqual([r["id"] for r in hits], [key])
+            self.assertEqual(h.tool_ok("list", dict(project=project, query="同名"))[0]["total"], 2)
+            self.assertEqual(h.tool_ok("list", dict(parent=exp))[0]["total"], 1)
+        self.assertTrue(h.tool_call("show", dict(id="A002", project=self.project))[1])
+        self.reject("INVALID_FIELD", op="edit", target="E001", rev=2, changes=dict(markdown="# @A002"))
+        self.reject("INVALID_FIELD", op="run", target="E001", rev=2, title="测试",
+                    inputs=[dict(role="上次运行", ref="E002/R1")])
+        self.reject("INVALID_FIELD", op="asset", project="项目乙", title="外来", kind="模型",
+                    location="x", origin="E001/R1")
+        self.reject("INVALID_FIELD", op="report", title="材料", target="E001", rev=2, markdown="见 @E002")
+        self.reject("FORBIDDEN", op="edit", target="A002", rev=1, changes=dict(project=self.project))
+        self.send("delete", target="E001", rev=2)
+        self.assertFalse(h.tool_ok("list", dict(project="项目乙", deleted=True))[0]["total"])
+        self.assertEqual(h.tool_ok("list", dict(project=self.project, deleted=True))[0]["total"], 1)
+
+    def test_pre_scope_assets(self):
+        # Replay unscoped ledger events, including one asset used by both projects.
+        ledger = rb.data_dir() / rb.LOG
+        old = rb.Box()
+        old.scoped = False
+        lines, previous = [], ""
+        for i, req in enumerate([
+            dict(op="project", project="甲"), dict(op="project", project="乙"),
+            dict(op="asset", kind="环境", title="独用"), dict(op="asset", kind="环境", title="共用"),
+            dict(op="asset", kind="环境", title="未使用"),
+            dict(op="experiment", project="甲", markdown="# 甲\n@A001 @A002"),
+            dict(op="experiment", project="乙", markdown="# 乙\n@A002"),
+        ], 1):
+            req["request_id"] = "old-" + str(i)
+            channel = "owner" if req["op"] == "project" else "submit"
+            at = "2026-01-01T00:00:00+00:00"
+            receipt = dict(old.apply_current(channel, req, at), ok=True, request_id=req["request_id"])
+            event = dict(v=2, seq=i, channel=channel, at=at, request=req, receipt=receipt)
+            previous = event["checksum"] = rb.checksum(previous, event)
+            lines.append(rb.dump(event))
+        rb.atomic(ledger, "\n".join(lines) + "\n")
+        h = self.harness
+        h.browser_login()
+        def assets(project):
+            return [r["id"] for r in h.tool_ok("list", dict(kind="A", project=project))[0]["records"]]
+        self.assertEqual(assets("甲"), ["A001"])
+        self.assertEqual(assets("乙"), [])
+        self.assertCountEqual(assets(""), ["A002", "A003"])
+        self.assertEqual(h.tool_ok("show", dict(id="A002"))[0]["relations"]["incoming"], [])
+        headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+        req = dict(op="edit", request_id="assign", target="A002", rev=1, changes=dict(project="乙"))
+        self.assertEqual(h.json_request("POST", "/api/submit", req, headers)[0], 200)
+        self.assertEqual(assets("乙"), ["A002"])
+        self.assertEqual(assets(""), ["A003"])
+        self.assertEqual(h.tool_ok("show", dict(id="A002"))[0]["relations"]["incoming"][0]["ref"], "E002")
+        self.assertEqual(h.json_request("POST", "/api/submit", dict(req, request_id="move", rev=2), headers)[0], 400)
+
     def test_environment_assets(self):
         self.open_project()
         h = self.harness
@@ -1110,9 +1182,13 @@ class ServiceAcceptanceT13(unittest.TestCase):
         h.owner("project", project="其他")
         for i, project in enumerate((self.project, "其他"), 1):
             self.send("experiment", project=project, markdown="# 问题" + (" @A001" if i == 1 else ""))
-            self.send("run", target=f"E{i:03d}", rev=1, markdown="# 运行", inputs=[dict(role="环境", ref="A001")])
+            if i == 2:
+                self.reject("INVALID_FIELD", op="run", target="E002", rev=1, markdown="# 运行",
+                            inputs=[dict(role="环境", ref="A001")])
+                self.send("asset", project=project, title="新名称", kind="环境")
+            self.send("run", target=f"E{i:03d}", rev=1, markdown="# 运行", inputs=[dict(role="环境", ref=f"A{i:03d}")])
         edges = h.tool_ok("show", dict(id="A001"))[0]["relations"]["incoming"]
-        self.assertCountEqual([e["kind"] for e in edges], ["mention", "input", "input"])
+        self.assertCountEqual([e["kind"] for e in edges], ["mention", "input"])
 
     def test_environment_confirmation(self):
         self.open_project()
