@@ -13,13 +13,13 @@ import tempfile
 import time
 
 from admission import KINDS, NEXT, REF as LEGACY_REF, require
-from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_STATES, ROLES, SCHEMAS,
+from catalogue import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, Box, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
                        SUBMIT_TYPES, attachments, check_location, location_names,
                        Rejected, ensure, is_tool_suggestion, short, value)
 from relations import index
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "0.0.6"
+VERSION = "0.0.7"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -224,9 +224,17 @@ def markdown(row, focus=None):
             lines.append("- 产自：@" + s["origin"])
         if s.get("source"):
             lines.append("- 来源：" + literal(s["source"]))
-        for item in s.get("locations", []):
+        places = s.get("locations", [])
+        annotated = any("name" in item or "description" in item for item in places)
+        for i, item in enumerate(places):
             status = item["history"][-1]["status"]
-            lines.append(f"- 位置：{literal(item['location'])} · {status}")
+            if annotated:
+                role = "访问入口" if value(s, "类型") == "环境" else ("副本" if i else "主位置")
+                parts = [literal(item[k]) for k in ("name", "location", "description") if k in item]
+                lines.append(f"- {role}：" + " · ".join(parts))
+            else:
+                # Preserve the byte representation of existing generated files.
+                lines.append(f"- 位置：{literal(item['location'])} · {status}")
             for check in item["history"]:
                 if check.get("at"):
                     evidence = check.get("basis") or "初次登记"
@@ -552,10 +560,8 @@ def commit(channel, req, confirm=None, *, source=None):
             return result
         if req["op"] in ("report", "asset", "location") and "location" in req:
             check_location(req["location"])
-        if req["op"] == "edit":
-            changes = req["changes"]
-            for place in changes.get("locations", []) + ([changes["location"]] if "location" in changes else []):
-                check_location(place)
+        if req["op"] == "edit" and "location" in req["changes"]:
+            check_location(req["changes"]["location"])
         if req["op"] in SKILL_ACTIONS:
             ensure(source == "web.owner", "FORBIDDEN", "请在 WebUI 资产页确认 Skill 变更")
         if source and "id" in result:
@@ -613,12 +619,17 @@ def describe(box):
         }
     for op in CREATIONS:
         actions["submit"][op]["one_of"] = ["markdown", "title"]
-    actions["submit"]["asset"]["location"] = "仅环境可省略访问入口，其他类型必填位置"
+    actions["submit"]["asset"].update(locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
+    actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
+    actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 listing=dict(parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
-                examples=dict(run=dict(op="run", request_id="listen-01", target="E001", rev=1,
+                examples=dict(asset=dict(op="asset", request_id="code-01", kind="代码", markdown="# 训练代码",
+                                         locations=[dict(location="team:/train", name="团队仓库"),
+                                                    dict(location="node:/train", description="补丁尚未回传")]),
+                              run=dict(op="run", request_id="listen-01", target="E001", rev=1,
                                        markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
                               show=dict(id="E001/R1")),
                 markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
@@ -657,6 +668,10 @@ def search_fields(row, section):
     if kind == "A":
         for path in location_names(row):
             yield "location", path
+        for place in section.get("locations", []):
+            for key in ("name", "description"):
+                if key in place:
+                    yield "locations." + key, place[key]
         for guide in section.get("guides", []):
             if guide["rev"] == section.get("guide_rev") and not guide.get("withdrawn"):
                 for name in ("applies", "verify", "text", "source"):

@@ -70,7 +70,25 @@ nav small{font-size:12px;margin-left:5px}#list{max-height:calc(100vh - 220px);ov
 .detail-data{border:1px solid var(--line);border-radius:7px;overflow:hidden}
 .detail-data.table-scroll{overflow:auto}
 .detail-data+details,.table-block+details{margin-top:10px}
-.status-cell{white-space:nowrap}
+.place-role{white-space:nowrap;color:var(--muted)}
+.place-role.primary{color:var(--green);font-weight:600}
+.place-address{white-space:pre-wrap;user-select:all;overflow-wrap:anywhere}
+.copy-place{margin-left:8px;color:var(--green);font-size:12px}
+.place-warning{color:#9f3929;font-size:13px}
+.table-scroll:has(.place){container-type:inline-size}
+@container(max-width:460px){
+  .compact:has(.place) thead{display:none}
+  .compact tr.place{display:flex;flex-wrap:wrap;gap:3px 10px;padding:9px;border-bottom:1px solid var(--line)}
+  .compact tr.place:last-child{border-bottom:0}
+  .compact tr.place td{padding:0;border:0;min-width:0}
+  .place td:has(.place-address),.place .place-description{flex-basis:100%}
+  .place td:empty{display:none}
+}
+.place-preview{overflow-wrap:anywhere}
+.place-editor .owner-field{grid-template-columns:minmax(0,1fr)}
+.place-editor .action-bar strong{margin-right:auto;color:var(--green)}
+.place-editor .place-info{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:10px}
+@media(max-width:550px){.place-editor .place-info{display:block}}
 .compact details{margin:3px 0 0;padding:0;border:0}
 .compact summary{font-size:12px}
 .compact details p{font-size:12px;margin:3px 0}
@@ -326,7 +344,7 @@ function* visibleFields(r,s){
   yield [s.markdown,{body:true}];
   if(!s.inputs)yield [sectionField(s,'使用')];
   for(const i of s.inputs||[])for(const text of [i.role,i.ref,i.detail])yield [text];
-  for(const item of s.locations||[])yield [item.location];
+  for(const item of s.locations||[])for(const text of [item.location,item.name,item.description])yield [text];
   if(!s.locations)for(const line of s.body.split('\n'))if(line.startsWith('- 位置：'))yield [line.slice(5)];
   for(const g of s.guides||[])if(g.rev===s.guide_rev&&!g.withdrawn){
     for(const text of [g.applies,g.verify,g.text,g.source])yield [text,{guide:g.rev}];
@@ -457,14 +475,36 @@ function renderLocations(s,plain){
   const locations=[...(s.locations||[]),...plain.map(location=>({location,history:[]}))];
   if(!locations.length)return '';
   const environment=sectionField(s,'类型')==='环境';
-  return blockTable(environment?'访问入口':'存放位置',environment?['入口','上次核验','核验记录']:['位置','状态','核验记录'],locations.map(item=>{
+  const named=locations.some(item=>item.name), described=locations.some(item=>item.description);
+  const headers=[!environment&&'角色',named&&'简称',environment?'入口':'具体位置',described&&'说明'].filter(Boolean);
+  return blockTable(environment?'访问入口':'存放位置',headers,locations.map((item,i)=>{
     const latest=item.history.at(-1);
+    const warning={'暂不可达':'上次暂不可达','已失效':'已标记失效'}[latest?.status];
     const history=item.history.filter(check=>check.at||check.basis).map(check=>'<p>'+
       esc([check.at,check.status,check.basis].filter(Boolean).join(' · '))+'</p>').join('');
-    return '<tr><td>'+locationText(item.location)+'</td><td class="status-cell">'+esc(latest?.status||'—')+'</td><td>'+
-      (history?'<details><summary>查看</summary>'+history+'</details>':'—')+'</td></tr>';
+    return '<tr class="place">'+
+      (environment?'':'<td class="place-role'+(i?'':' primary')+'">'+(i?'副本':'主位置')+'</td>')+
+      (named?'<td>'+esc(item.name||'')+'</td>':'')+
+      '<td><span class="place-address">'+locationText(item.location)+'</span>'+
+      '<button type="button" class="copy-place" aria-label="复制地址">复制</button>'+
+      (warning?'<div class="place-warning">'+warning+'</div>':'')+
+      (history?'<details><summary>登记历史</summary>'+history+'</details>':'')+'</td>'+
+      (described?'<td class="place-description">'+esc(item.description||'')+'</td>':'')+'</tr>';
   }).join(''));
 }
+document.addEventListener('click',async event=>{
+  const copy=event.target.closest('.copy-place');
+  if(!copy)return;
+  const address=copy.previousElementSibling;
+  try{
+    await navigator.clipboard.writeText(address.textContent);
+    copy.textContent='已复制';
+  }catch{
+    window.getSelection().selectAllChildren(address);
+    copy.textContent='已选中，请手动复制';
+  }
+  setTimeout(()=>copy.textContent='复制',2000);
+});
 function renderRelations(s){
   const incoming=links[s.key].incoming.filter(edge=>edge.kind!=='origin'&&!edge.deleted);
   if(!incoming.length)return '';

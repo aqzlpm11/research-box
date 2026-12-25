@@ -36,7 +36,20 @@
 | E/R | `body`、`title`、`occurred_at`、`actor`、`state`、`inputs`、`method`、`result` |
 | A | `body`、`title`、`kind`、`purpose`、`version`、`source`、`origin`、`location` 或 `locations` |
 
-`location` 修正首个位置，其他位置保留。`locations` 传完整的非空位置字符串数组，保留相同位置的核验历史，新位置从未核验开始。两种写法不可并用。单独追加副本或更新核验状态仍用 `location` 动作。由外部来源改为运行产物时同时传 `"source": null` 和 `"origin": "E013/R2"`。
+先 `show` 核对最新 `rev` 和位置。`edit.changes.locations` 提交完整列表，首项为主位置，其他为副本。环境只有访问入口，可传空数组。设为主位置时将目标移至首行，保留其余项相对顺序。例如把训练机改为主位置，原主位置保留为副本。
+
+```json
+{"op":"edit","request_id":"switch-01","target":"A001","rev":1,"changes":{"locations":[
+  {"location":"train-02:/work/train","name":"训练机","description":null},
+  "https://git.example.invalid/team/train.git"
+]}}
+```
+
+按地址保留核验历史。字符串或省略字段保留原简称、说明，显式 `null` 清空对应字段。移除项仍可查旧修订，新地址不继承旧结论。旧 `changes.location` 只修正首个地址，不用于换主位置，不能与 `locations` 并传。
+
+增补或更新一处用 `op=location`，按完整地址匹配，省略状态时保留历史。仅更新名称或说明无需填核验状态。主位置失效也不自动调序。网页编辑在「元数据」下按行填写，支持粘贴多行，保存前查看主位置和顺序。
+
+由外部来源改为运行产物时同时传 `"source": null` 和 `"origin": "E013/R2"`。
 
 录错了就改原记录。真的又跑了一次就新增 R。改错模型版本号可以编辑 A，换了一份权重应另建 A。这是记账习惯，由 Agent 结合事实判断，系统不逐次要求举证。
 

@@ -18,7 +18,7 @@ import sys
 import webbrowser
 
 import rb
-from catalogue import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
+from catalogue import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, KINDS, LOCATION_GUIDE, LOCATION_STATES, NEXT, ROLES, SCHEMAS,
                        Rejected, attachments, ensure)
 
 PORT = 8765
@@ -40,6 +40,15 @@ def schema(properties, required=()):
     return dict(type="object", properties=properties, required=list(required), additionalProperties=False)
 
 
+def location_schema(editing=False):
+    address = dict(type="string", minLength=1, maxLength=1000, pattern=r"^[^\r\n]+$")
+    metadata = ["string", "null"] if editing else "string"
+    item = schema(dict(location=address, name=dict(type=metadata, maxLength=80),
+                       description=dict(type=metadata, maxLength=500)), ["location"])
+    hint = "完整列表，按地址保留历史，省略备注保留原值，null 清空。" if editing else ""
+    return dict(type="array", items={"oneOf": [item, address]}, description=hint + LOCATION_GUIDE)
+
+
 def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
@@ -49,10 +58,11 @@ def action_schema(channel):
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
-    changes["locations"] = dict(type="array", items=TEXT, description="仅最终类型为环境时允许空数组")
+    changes["locations"] = location_schema(editing=True)
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
-    typed["changes"] = dict(schema(changes), minProperties=1)
+    exclusive = {"required": ["location", "locations"]}
+    typed["changes"] = {**schema(changes), "minProperties": 1, "not": exclusive}
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
         props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
@@ -64,9 +74,14 @@ def action_schema(channel):
         if op in CREATIONS:
             branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
         if op == "asset":
-            props["location"] = dict(type="string", description="环境访问入口可选，其他资产必填位置")
-            branches[-1].update({"if": {"properties": {"kind": {"const": "环境"}}},
-                                 "else": {"required": ["location"]}})
+            props["locations"] = location_schema()
+            props["location"] = dict(type="string", description="单地址简写，不能与 locations 同传")
+            branches[-1].update({"not": exclusive,
+                                 "if": {"properties": {"kind": {"const": "环境"}}},
+                                 "else": {"anyOf": [{"required": ["location"]}, {"required": ["locations"]}],
+                                          "properties": {"locations": {"minItems": 1}}}})
+        if op == "location":
+            branches[-1]["description"] = "按完整地址追加或更新，省略状态保留历史。非默认状态须附 basis，不能单传 basis。"
         combined.update(props)
     if len(branches) > 1:
         combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}

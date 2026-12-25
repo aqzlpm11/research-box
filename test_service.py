@@ -478,11 +478,19 @@ class ServiceAcceptanceT13(unittest.TestCase):
         for i, kind in enumerate(["环境", "模型"], 4):
             calls.append(rpc_message(i, "tools/call", name="submit",
                                      arguments=dict(op="asset", request_id=f"stdio-{i}", kind=kind, markdown="# " + kind)))
+        calls.extend([
+            rpc_message(6, "tools/call", name="submit", arguments=dict(
+                op="asset", request_id="stdio-6", kind="代码", markdown="# 仓库",
+                locations=[dict(location="team:/repo", name="团队"), dict(location="lab:/repo", description="未回传")])),
+            rpc_message(7, "tools/call", name="show", arguments=dict(id="A002")),
+        ])
         result = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
                                 input="\n".join(calls) + "\n", capture_output=True, encoding="utf-8",
                                 timeout=10, cwd=self.workspace, check=True)
-        edited, deleted, trash, env, missing = [json.loads(line)["result"]["structuredContent"]
+        edited, deleted, trash, env, missing, asset, shown = [json.loads(line)["result"]["structuredContent"]
                                   for line in result.stdout.splitlines()]
+        self.assertEqual(asset["id"], "A002")
+        self.assertEqual(shown, self.harness.tool_ok("show", dict(id="A002"))[0])
         self.assertEqual(env["id"], "A001")
         self.assertEqual(missing["error"]["code"], "INVALID_FIELD")
         self.assertEqual(edited["rev"], 2)
@@ -490,7 +498,7 @@ class ServiceAcceptanceT13(unittest.TestCase):
         self.assertEqual(self.harness.tool_ok("submit", delete)[0], deleted)
         self.assertTrue(self.harness.tool_ok("show", {"id": "E001"})[0]["deleted"])
         self.harness.tool_ok("submit", dict(op="restore", target="E001", rev=3, request_id="http-restore"))
-        self.assertEqual(self.harness.tool_ok("list", {})[0]["total"], 2)
+        self.assertEqual(self.harness.tool_ok("list", {})[0]["total"], 3)
 
     def add_starter_fixture(self):
         shutil.copytree(self.old_root / "examples", self.root / "examples")
@@ -859,6 +867,77 @@ class ServiceAcceptanceT13(unittest.TestCase):
         (source / "SKILL.md").write_text("updated", encoding="utf-8")
         install_skill.install(self.workspace)
         self.assertEqual((self.workspace / "research-box/SKILL.md").read_text(), "updated")
+
+    def test_asset_copies(self):
+        self.open_project()
+        h = self.harness
+        main = "https://example.invalid/team/train.git"
+        cache = "train-02:/data/part A, B; v:3"
+        other = cache.replace("02", "01")
+        places = [dict(location=main, name="团队 Git"), dict(location=cache, name="训练缓存",
+                  description="抽取并重采样，尚未回传"), other]
+        req = dict(op="asset", request_id="copies", kind="代码", markdown="# 训练代码", version="v1", locations=places)
+        receipt = h.tool_ok("submit", req)[0]
+        self.assertEqual(receipt["id"], "A001")
+        self.assertEqual(h.tool_ok("submit", req)[0], receipt)
+
+        def read_places(**args):
+            return h.tool_ok("show", dict(id="A001", **args))[0]["sections"][0]["locations"]
+
+        original = read_places()
+        self.assertEqual([p["location"] for p in original], [main, cache, other])
+        for query in ("train-02", "part A", "训练缓存", "尚未回传"):
+            self.assertEqual(h.tool_ok("list", dict(query=query))[0]["total"], 1)
+        md = rb.projection(rb.load()[0].records["A001"])
+        self.assertIn("主位置", md)
+        self.assertIn("抽取并重采样", md)
+        self.send("experiment", project=self.project, markdown="# 复查")
+        self.send("run", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache)])
+        extra = "worker:/scratch"
+        self.send("location", target="A001", rev=1, location=extra, name="工作区")
+        self.assertEqual(read_places()[-1]["history"][0]["status"], "未核验")
+        self.send("location", target="A001", rev=2, location=extra, status="暂不可达", basis="示例超时")
+        self.send("location", target="A001", rev=3, location=extra, name="训练机")
+        self.reject("DUPLICATE", op="location", target="A001", rev=4, location=extra)
+        self.reject("INVALID_FIELD", op="location", target="A001", rev=4, location=extra, basis="缺状态")
+        self.reject("INVALID_FIELD", op="location", target="A001", rev=4, location=extra, status="已核验")
+        self.reject("REV_CONFLICT", op="edit", target="A001", rev=3, changes=dict(locations=[main]))
+        self.send("edit", target="A001", rev=4, changes=dict(locations=[extra, main, cache, other]))
+        current = read_places()
+        self.assertEqual(current[1:], original)
+        self.assertEqual(current[0]["name"], "训练机")
+        self.assertEqual([v["status"] for v in current[0]["history"]], ["未核验", "暂不可达"])
+        self.assertEqual(read_places(rev=1), original)
+        self.assertEqual(h.tool_ok("show", dict(id="E001/R1"))[0]["inputs"][0]["detail"], cache)
+        self.send("edit", target="A001", rev=5, changes=dict(locations=[
+            dict(location=extra, name=None), main, dict(location=cache, description=None)]))
+        self.assertNotIn("name", read_places()[0])
+        self.assertNotIn("description", read_places()[2])
+        self.assertFalse(h.tool_ok("list", dict(query="尚未回传"))[0]["total"])
+        self.send("edit", target="A001", rev=6, changes=dict(location="new:/copy"))
+        self.assertEqual(read_places()[0]["history"][-1]["status"], "未核验")
+        self.assertEqual(read_places()[1], original[0])
+        self.reject("DUPLICATE", op="asset", kind="代码", title="重复", version="v1", locations=["else", main])
+
+    def test_location_validation_is_atomic(self):
+        self.open_project()
+        h = self.harness
+        asset = dict(op="asset", title="样例", kind="数据")
+        self.reject("INVALID_FIELD", **asset, location="a", locations=["a"])
+        self.reject("INVALID_FIELD", **asset, locations=[])
+        self.reject("INVALID_FIELD", **asset, locations="a")
+        self.reject("DUPLICATE", **asset, locations=["a", dict(location="a")])
+        for bad, key in [("a\nb", "location"), (None, "location"), ({}, "location"),
+                         (dict(location="b", history=[]), "history"), (dict(location="b", primary=True), "primary"),
+                         (dict(location="b", name=None), "name"), (dict(location="b", description="x"*501), "description"),
+                         ("https://example.invalid/?sig=example", "location"),
+                         (dict(location="b", description="https://example.invalid/?sig=example"), "description")]:
+            error, failed, _ = h.tool_call("submit", dict(asset, request_id="invalid", locations=["a", bad]))
+            self.assertTrue(failed)
+            self.assertEqual(error["error"]["field"], "locations[1]." + key)
+        mixed = "lab-a:/data, lab-b:/data"
+        self.assertEqual(self.send(**asset, location=mixed)["id"], "A001")
+        self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["sections"][0]["locations"][0]["location"], mixed)
 
     def test_environment_assets(self):
         self.open_project()

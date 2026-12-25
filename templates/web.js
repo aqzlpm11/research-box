@@ -2,7 +2,7 @@
 (() => {
   const labels = {
     title: '标题', purpose: '目的 / 用途', handoff: '交接', actor: '经手人', method: '做法', result: '结果',
-    locations: '存放位置（每行一个）', origin: '来源运行编号', version: '版本', day: '发生日期（可清空）',
+    origin: '来源运行编号', version: '版本', day: '发生日期（可清空）',
     time: '具体时刻（可选）', zone: '时区（可选，如 +08:00 或 Z）', ref: '编号', detail: '细节', guide_rev: '说明版本',
     op: '操作', target: '记录', project: '项目', rev: '当前修订', applies: '适用条件',
     verify: '验收办法', text: '说明正文', source: '固定版本来源', reason: '理由',
@@ -365,6 +365,83 @@
     } catch (error) { notice(error.message); }
   }
 
+  function locationControls(parent, kind, places) {
+    const title = document.createElement('strong');
+    const list = document.createElement('div');
+    const hint = document.createElement('p');
+    hint.className = 'muted place-preview';
+    hint.setAttribute('aria-live', 'polite');
+    const add = button('添加位置', () => insert({}).focus());
+    parent.append(title, list, add, hint);
+
+    function preview() {
+      const environment = kind.value === '环境';
+      title.textContent = environment ? '访问入口（可选）' : '存放位置';
+      add.textContent = environment ? '添加入口' : '添加位置';
+      [...list.children].forEach((row, index) => {
+        row.querySelector('strong').textContent = environment ? '入口' : index ? '副本' : '主位置';
+        row.querySelector('.promote').hidden = environment || !index;
+      });
+      const first = list.querySelector('input')?.value.trim();
+      hint.textContent = environment ? '可粘贴多行入口，每行一处。' :
+        first ? '保存后主位置为 ' + first : '请填写主位置。可粘贴多行地址，每行一处。';
+    }
+
+    function insert(item, before = null) {
+      const row = document.createElement('div');
+      row.className = 'input-entry place-editor';
+      list.insertBefore(row, before);
+      const actions = bar();
+      const promote = button('设为主位置', () => {
+        list.prepend(row);
+        preview();
+        address.focus();
+      });
+      promote.classList.add('promote');
+      actions.append(document.createElement('strong'), promote, button('移除', () => {
+        row.remove();
+        preview();
+      }));
+      row.append(actions);
+      const address = control(row, '地址', {value: item.location, required: true, limit: 1000});
+      address.placeholder = '机器名或存储名及路径，可粘贴多行';
+      const info = document.createElement('div');
+      info.className = 'place-info';
+      row.append(info);
+      control(info, '简称（可选）', {value: item.name, limit: 80});
+      const description = control(info, '说明（可选）', {value: item.description, limit: 500});
+      description.placeholder = '来源、加工或未回传的改动';
+      address.oninput = preview;
+      address.onpaste = event => {
+        const text = event.clipboardData.getData('text/plain');
+        if (!/[\r\n]/.test(text)) return;
+        event.preventDefault();
+        const lines = text.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
+        if (!lines.length) return;
+        const next = row.nextSibling;
+        if (!address.value || address.selectionEnd - address.selectionStart === address.value.length) {
+          address.value = lines.shift();
+        }
+        lines.forEach(location => insert({location}, next));
+        preview();
+      };
+      preview();
+      return address;
+    }
+
+    places.forEach(item => insert(item));
+    kind.addEventListener('change', preview);
+    preview();
+    return () => {
+      if (!list.children.length && kind.value !== '环境') throw Error('非环境资产请保留主位置。');
+      return [...list.children].map(row => {
+        const [location, name, description] = [...row.querySelectorAll('input')].map(input => input.value.trim());
+        if (!location) throw Error('请填写地址或移除空行。');
+        return {location, name: name || null, description: description || null};
+      });
+    };
+  }
+
   function editRecord(record, section, creating = false) {
     const target = section.key;
     const run = creating || target.includes('/');
@@ -418,18 +495,9 @@
       add('version', current('版本'));
       add('origin', section.origin, false);
       add('source', section.source, false).parentNode.firstChild.textContent = '外部来源';
-      const locations = section.locations?.map(x => x.location) ||
-        section.body.split('\n').filter(l => l.startsWith('- 位置：')).map(l => l.slice(5));
-      const paths = add('locations', locations.join('\n'), true, 'textarea');
-      const updatePlaces = () => {
-        const environment = kind.value === '环境';
-        paths.required = !environment;
-        paths.parentNode.firstChild.textContent = environment ? '访问入口（可选，每行一个）' : labels.locations;
-        paths.placeholder = environment ? '机器别名、工作区或控制台地址' : '每行填写一个位置';
-      };
-      kind.onchange = updatePlaces;
-      updatePlaces();
-      fields.locations = () => paths.value.split('\n').map(s => s.trim()).filter(Boolean);
+      const places = section.locations || section.body.split('\n')
+        .filter(line => line.startsWith('- 位置：')).map(line => ({location: line.slice(5)}));
+      fields.locations = locationControls(meta, kind, places);
     }
     const values = () => Object.fromEntries(Object.entries(fields).map(([k, read]) => [k, read()]));
     const initial = values();

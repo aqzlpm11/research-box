@@ -98,7 +98,18 @@ E 的阅读顺序是研究问题、验证方法和当前发现。可用目的写
 
 同一内容复制到另一处，给原 A 增加位置。无法确认内容相同时先保留不确定性，不按同名自动合并。某个路径被覆盖时，原位置留历史并标为失效，新内容另建 A。无法访问和确认丢失分别记录。省略版本表示版本未记录，不能当作最新版或与别的版本相同。可补充最后已知线索，禁止用今天的仓库 HEAD 代填。
 
-**位置状态**有未核验、已核验、暂不可达、已失效四种。新登记默认未核验。核验或失效要有时间和依据。当前状态由最后一次有依据的记录决定，旧状态可追溯。仅有远端位置时，页面显示「仅登记远端位置」或实际位置说明，不承诺可恢复。
+**主位置与副本**使用同一个 A，按顺序登记在 `locations`。首项是日常维护的主位置，其他是副本。环境可省略访问入口，不分主副。每个地址独占一项，远程和共享目录写清服务器、平台或工作区。示例使用虚构位置。
+
+```json
+{"op":"asset","request_id":"train-01","kind":"代码","markdown":"# 训练代码","locations":[
+  {"name":"团队 Git","location":"https://git.example.invalid/team/train.git"},
+  {"name":"训练机","location":"train-02:/work/train","description":"本机补丁尚未回传"}
+]}
+```
+
+单地址可简写为 `location`。创建和编辑均可用字符串数组或对象数组，不能同时传 `locations` 和 `location`。地址为单行非空文本，最长 1000 字，简称 `name` 最长 80 字，说明 `description` 最长 500 字。说明里记来源、加工或差异。地址按完整文本匹配，顺序不证明复制方向或一致性。`list` 搜索当前地址、简称和说明，`show` 返回有序的 `sections[0].locations`，其中 `history` 只读。参见[位置设计](asset-locations.md)和[编辑说明](edit-and-delete.md)。
+
+**位置状态**可省略。首次登记的「未核验」只表示暂无核查结论。已核验、暂不可达、已失效须附 `basis`，服务记录登记时间。依据只说明当时实际检查的范围。页面默认仅提示上次暂不可达或已标记失效，展开登记历史可查看依据。
 
 ### 2.4 关系只登记一次
 
@@ -198,8 +209,8 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 | 动作 | 目标 | 业务字段 | 准入条件及结果 |
 |---|---|---|---|
 | `experiment` | 新建 E | `project, markdown, [occurred_at]` | 项目已开放。发生时间可只填日期。同项目规范化后同名提示复用 |
-| `asset` | 新建 A | `kind, markdown, [location], [version], [origin], [source]` | 只有环境可省略访问入口。其他类型位置必填。kind 取第 2 节允许值。origin 是已存在的生产运行号，source 是外部来源简述，二者至多一项 |
-| `location` | A | `location, status, [basis]` | 新位置追加，已有位置保留状态历史。除未核验外必填依据。不可借此改变版本 |
+| `asset` | 新建 A | `kind, markdown, [locations 或 location], [version], [origin], [source]` | 只有环境可省略访问入口。其他类型位置必填。kind 取第 2 节允许值。origin 是已存在的生产运行号，source 是外部来源简述，二者至多一项 |
+| `location` | A | `location, [name], [description], [status], [basis]` | 新位置默认追加，已有地址省略字段保留原值。单传依据须补状态。不可借此改变版本 |
 | `run` | E | `markdown, [state], [inputs], [occurred_at]` | 按登记顺序发 R 号。未填状态为未知。不改所属 E 的文档。不猜日期 |
 | `update` | E/R | `[state], [inputs], [markdown]` | 未结束运行，仅提交变化的字段，至少有一项变化。未给的字段保持不变。状态变化遵循状态表 |
 | `handoff` | E | `handoff` | 仅兼容尚未切换为 Markdown 的旧实验。拒绝无变化的提交 |

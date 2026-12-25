@@ -24,8 +24,8 @@ CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at",
 SCHEMAS = {
     "submit": {
         "experiment": ("project", "markdown title purpose handoff body occurred_at"),
-        "asset": ("kind", "location markdown title purpose version body origin source"),
-        "location": ("target rev location status", "basis"),
+        "asset": ("kind", "locations location markdown title purpose version body origin source"),
+        "location": ("target rev location", "name description status basis"),
         "run": ("target rev", "markdown title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
@@ -151,8 +151,6 @@ def validate(channel, req):
     ensure(op in schema, "INVALID_FIELD", "该入口可用动作：" + "、".join(schema), field="op")
     required, optional = schema[op]
     required = set(required.split()) | {"op", "request_id"}
-    if op == "asset" and req.get("kind") != "环境":
-        required.add("location")
     if op in CREATIONS and "markdown" not in req:
         required.add("title")
     unknown = req.keys() - required - set(optional.split()) - {"actor"}
@@ -166,8 +164,11 @@ def validate(channel, req):
             check_body(value, name)
         elif name == "changes":
             ensure(isinstance(value, dict) and value, "INVALID_FIELD", "changes 需要非空对象", field=name)
-        elif name == "inputs":
-            ensure(isinstance(value, list), "INVALID_FIELD", "inputs 必须是数组", field=name)
+        elif name in ("inputs", "locations"):
+            ensure(isinstance(value, list), "INVALID_FIELD",
+                   LOCATION_HINT if name == "locations" else "inputs 必须是数组", field=name)
+        elif name == "location" and op in ("asset", "location"):
+            address(value)
         else:
             short(name, value)
     if "project" in req:
@@ -271,6 +272,34 @@ def value(section, label):
     prefix = "- " + label + "："
     return next((line.removeprefix(prefix) for line in section.get("body", "").splitlines()
                  if line.startswith(prefix)), "")
+
+
+LOCATION_HINT = '每个位置单独一项，例如 "locations":[{"location":"lab-a:/data"},{"location":"lab-b:/data"}]'
+LOCATION_GUIDE = ("每处一项，首项为日常维护的主位置，其余为副本。远程写清机器或平台，共享目录写清存储或工作区。"
+                  "name 为简称，description 记录来源、加工、缺失或未回传改动，不确定时注明。同步前先核对差异和授权。"
+                  "环境仅登记访问入口，可为空，不分主副。")
+
+
+def address(text):
+    try:
+        return short("location", text)
+    except Rejected as exc:
+        raise Rejected("INVALID_FIELD", f"{exc}。{LOCATION_HINT}", field="location") from None
+
+
+def location_metadata(item, editing=False):
+    result = {}
+    for key in ("name", "description"):
+        if key in item:
+            text = item[key]
+            if text is not None or not editing:
+                short(key, text)
+                try:
+                    check_location(text)
+                except Rejected as exc:
+                    raise Rejected("INVALID_FIELD", str(exc), field=key) from None
+            result[key] = text
+    return result
 
 
 def locations(row):
@@ -429,14 +458,13 @@ class Box(LegacyBox):
             ensure(re.fullmatch(RUN_ID, ref) and ref in self.sections,
                    "UNKNOWN_REF", "来源运行不存在 " + ref, ref=ref)
         self.duplicate_title("A", req["title"])
-        if "location" in req:
-            self.duplicate_location(req["location"], req.get("version"))
+        entries = self.asset_locations(req, req["kind"], req.get("version"), at, who)
         key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}")
         top = self.sections[key]
         set_body(top, req)
         top.update({k: req[k] for k in ("origin", "source") if k in req})
-        if "location" in req:
-            self.save_location(self.records[key], dict(location=req["location"], status="未核验"), at, who)
+        if entries:
+            top["locations"] = entries
         return dict(id=key, rev=1)
 
     def change(self, req, at, who):
@@ -516,7 +544,10 @@ class Box(LegacyBox):
             if name == "body" and content is not None:
                 check_body(content)
             elif name in ("inputs", "locations"):
-                ensure(isinstance(content, list), "INVALID_FIELD", name + " 需要数组", field=name)
+                ensure(isinstance(content, list), "INVALID_FIELD",
+                       LOCATION_HINT if name == "locations" else "inputs 需要数组", field=name)
+            elif name == "location":
+                address(content)
             elif content is not None or name not in CLEARABLE:
                 short(name, content)
                 if name in MENTION_FIELDS:
@@ -565,40 +596,72 @@ class Box(LegacyBox):
             origin = changes["origin"]
             ensure(re.fullmatch(RUN_ID, origin) and origin in self.sections, "UNKNOWN_REF", "来源运行不存在", ref=origin)
             ensure(not self.depends_on(origin, row["id"]), "INVALID_FIELD", "来源会造成循环血缘", field="origin")
-        ensure(not ("location" in changes and "locations" in changes), "INVALID_FIELD", "位置字段请二选一")
-        names = changes.get("locations", location_names(row))
-        if "location" in changes:
-            names = [changes["location"], *names[1:]]
         final_kind = changes.get("kind", value(section, "类型"))
-        ensure(names or final_kind == "环境", "INVALID_FIELD", "非环境资产至少保留一个位置", field="locations")
         if not changes.keys() & {"version", "location", "locations"}:
+            ensure(final_kind == "环境" or location_names(row), "INVALID_FIELD", LOCATION_HINT, field="locations")
             return
         version = changes.get("version", value(section, "版本"))
-        for name in names:
-            short("location", name)
-            self.duplicate_location(name, version, row["id"])
-        ensure(len(set(names)) == len(names), "DUPLICATE", "资产位置重复")
+        entries = self.asset_locations(changes, final_kind, version, at, who, row)
         if "location" in changes or "locations" in changes:
-            old = {entry["location"]: entry for entry in locations(row)}
-            section["locations"] = [old.get(name) or dict(location=name, history=[
-                dict(status="未核验", at=at, who=who, basis="")]) for name in names]
+            section["locations"] = entries
             section["body"] = "\n".join(line for line in section["body"].splitlines()
                                          if not line.startswith("- 位置："))
 
+    def asset_locations(self, fields, kind, version, at, who, row=None):
+        ensure(not ("location" in fields and "locations" in fields), "INVALID_FIELD", "位置字段请二选一")
+        names = location_names(row) if row else []
+        raw = fields.get("locations", names)
+        if "location" in fields:
+            raw = [fields["location"], *names[1:]]
+        ensure(raw or kind == "环境", "INVALID_FIELD", "非环境资产至少一个位置。" + LOCATION_HINT, field="locations")
+        old = {}
+        if row and fields.keys() & {"locations", "location"}:
+            old = {entry["location"]: entry for entry in locations(row)}
+        entries = {}
+        for i, part in enumerate(raw):
+            item = part if isinstance(part, dict) else {"location": part}
+            try:
+                extra = item.keys() - {"location", "name", "description"}
+                ensure(not extra, "INVALID_FIELD", "位置仅接受 location、name、description",
+                       field=min(extra, default="location"))
+                path = address(item.get("location"))
+                meta = location_metadata(item, editing=row is not None)
+                if "locations" in fields:
+                    check_location(path)
+                ensure(path not in entries, "DUPLICATE", "资产位置重复", field="location")
+                self.duplicate_location(path, version, row["id"] if row else None)
+            except Rejected as exc:
+                if "locations" not in fields:
+                    raise
+                details = dict(exc.error)
+                field = f"locations[{i}]." + details.get("field", "location")
+                details.update(field=field, message=f"{field}：{exc}")
+                raise Rejected(**details) from None
+            entry = dict(old.get(path) or dict(location=path, history=[
+                dict(status="未核验", at=at, who=who, basis="")]))
+            entry.update(meta)
+            entries[path] = {k: v for k, v in entry.items() if v is not None}
+        return list(entries.values())
+
     def save_location(self, row, req, at, who):
-        status, name = req["status"], req["location"]
+        status, path = req.get("status", "未核验"), req["location"]
         ensure(status in LOCATION_STATES, "INVALID_FIELD", "位置状态未开放", field="status")
+        ensure("basis" not in req or "status" in req, "INVALID_FIELD", "提交依据时请补充状态", field="status")
         ensure(status == "未核验" or "basis" in req, "INVALID_FIELD", "位置状态需要依据", field="basis")
+        meta = location_metadata(req)
         entries = locations(row)
-        item = next((entry for entry in entries if entry["location"] == name), None)
+        item = next((entry for entry in entries if entry["location"] == path), None)
         if item is None:
-            self.duplicate_location(name, value(row["sections"][0], "版本"), row["id"])
-            item = dict(location=name, history=[])
+            self.duplicate_location(path, value(row["sections"][0], "版本"), row["id"])
+            item = dict(location=path, history=[])
             entries.append(item)
         fact = dict(status=status, basis=req.get("basis", ""))
-        ensure(not item["history"] or any(item["history"][-1].get(k, "") != v for k, v in fact.items()),
-               "DUPLICATE", "位置状态与依据无变化", id=row["id"])
-        item["history"].append(dict(fact, at=at, who=who))
+        history = item["history"]
+        if not history or ("status" in req and any(history[-1].get(k, "") != v for k, v in fact.items())):
+            history.append(dict(fact, at=at, who=who))
+        else:
+            ensure(any(item.get(k) != v for k, v in meta.items()), "DUPLICATE", "位置无变化", id=row["id"])
+        item.update(meta)
         top = row["sections"][0]
         top["body"] = "\n".join(line for line in top["body"].splitlines() if not line.startswith("- 位置："))
 
