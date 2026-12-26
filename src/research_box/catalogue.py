@@ -149,13 +149,14 @@ class Box(LegacyBox):
         self.scoped = True
         self.requests = {}
         self.revisions = {}
+        self.moved = {}  # Previous full run IDs point directly to the current ID.
         self.previous_views = {}
         self.sequence = 0
         self.checkpoint = ""
 
     def check_refs(self, text):
         for ref in mentions(text):
-            ensure(ref in self.sections, "UNKNOWN_REF", "引用不存在 @" + ref, ref=ref)
+            ensure(ref in self.sections or ref in self.moved, "UNKNOWN_REF", "引用不存在 @" + ref, ref=ref)
 
     def checked_inputs(self, entries, target):
         for item in entries:
@@ -171,7 +172,7 @@ class Box(LegacyBox):
             ensure(item["role"] in ROLES, "INVALID_FIELD", "输入角色未开放", field="role")
             ref = item.get("ref")
             asset = ref and ref.startswith("A") and ref in self.records
-            ensure(ref is None or (ref in self.sections and (asset or re.fullmatch(RUN_ID, ref))),
+            ensure(ref is None or ((ref in self.sections or ref in self.moved) and (asset or re.fullmatch(RUN_ID, ref))),
                    "UNKNOWN_REF", f"输入引用不存在或类型不适用 {ref}", ref=ref)
             if "guide_rev" in item:
                 ensure(asset and any(g["rev"] == item["guide_rev"] for g in self.sections[ref].get("guides", [])),
@@ -184,6 +185,7 @@ class Box(LegacyBox):
         visited, pending = set(), [start]
         while pending:
             key = pending.pop()
+            key = self.moved.get(key, key)
             if key == target:
                 return True
             if key in visited:
@@ -215,6 +217,8 @@ class Box(LegacyBox):
         if suggestion:
             row = self.suggestions.get(key)
         else:
+            if key in self.moved:
+                raise Rejected("REV_CONFLICT", f"{key} 已移至 {self.moved[key]}，请重读后再提交", current_id=self.moved[key])
             row = self.records.get(key.split("/")[0]) if key in self.sections else None
         ensure(row is not None, "UNKNOWN_REF", "目标不存在 " + key, ref=key)
         ensure(re.fullmatch(pattern, key), "INVALID_FIELD", "目标类型不适用 " + key, field="target")
@@ -280,7 +284,7 @@ class Box(LegacyBox):
         ensure(not ("origin" in req and "source" in req), "INVALID_FIELD", "origin 和 source 至多提供一项")
         if "origin" in req:
             ref = req["origin"]
-            ensure(re.fullmatch(RUN_ID, ref) and ref in self.sections,
+            ensure(re.fullmatch(RUN_ID, ref) and (ref in self.sections or ref in self.moved),
                    "UNKNOWN_REF", "来源运行不存在 " + ref, ref=ref)
         project = req.get("project", "")
         if self.scoped:
@@ -334,6 +338,19 @@ class Box(LegacyBox):
             for path in location_names(row):
                 self.duplicate_location(path, value(top, "版本"), project, target)
             row["project"] = project
+        elif op == "edit" and req["changes"].keys() & {"parent", "parent_rev"}:
+            changes = dict(req["changes"])
+            parent = changes.pop("parent", None)
+            parent_rev = changes.pop("parent_rev", None)
+            ensure("/" in target and isinstance(parent, str) and re.fullmatch(experiment, parent)
+                   and parent != row["id"], "INVALID_FIELD", "只能将运行移到另一个实验", field="parent")
+            positive("parent_rev", parent_rev)
+            dest = self.target(dict(op="edit", target=parent, rev=parent_rev), experiment)
+            ensure(dest["project"] == row["project"], "INVALID_FIELD", "不能跨项目移动运行", field="parent")
+            if changes:
+                self.edit(row, section, changes, at, who)
+            new_id = self.move_run(row, dest, section, req, at)
+            receipt.update(id=new_id, rev=dest["rev"], previous_id=target, previous_parent_rev=rev)
         elif op == "edit":
             old_title, old_section = row["title"], section.copy()
             self.edit(row, section, req["changes"], at, who)
@@ -426,7 +443,7 @@ class Box(LegacyBox):
         ensure(not ("origin" in section and "source" in section), "INVALID_FIELD", "origin 和 source 至多提供一项")
         if changes.get("origin"):
             origin = changes["origin"]
-            ensure(re.fullmatch(RUN_ID, origin) and origin in self.sections, "UNKNOWN_REF", "来源运行不存在", ref=origin)
+            ensure(re.fullmatch(RUN_ID, origin) and (origin in self.sections or origin in self.moved), "UNKNOWN_REF", "来源运行不存在", ref=origin)
             ensure(not self.depends_on(origin, row["id"]), "INVALID_FIELD", "来源会造成循环血缘", field="origin")
         final_kind = changes.get("kind", value(section, "类型"))
         if not changes.keys() & {"version", "location", "locations"}:
@@ -515,14 +532,44 @@ class Box(LegacyBox):
         guides.append(dict({k: req[k] for k in ("applies", "verify", "text", "source") if k in req}, rev=rev, at=at))
         section["guide_rev"] = rev
 
+    def next_run_id(self, row):
+        number = len(row["sections"])
+        while True:
+            key = f"{row['id']}/R{number}"
+            if key not in self.sections and key not in self.moved:
+                return key
+            number += 1
+
+    def move_run(self, source, dest, section, req, at):
+        old = section["key"]
+        # A run owns its former IDs permanently. Returning to an E restores its original ID.
+        previous = [key for key, current in self.moved.items() if current == old]
+        new = next((key for key in previous if key.startswith(dest["id"] + "/")), None)
+        new = new or self.next_run_id(dest)
+        for key in [*previous, old]:
+            self.moved[key] = new
+        self.moved.pop(new, None)
+        source["sections"].remove(section)
+        del self.sections[old]
+        section.update(key=new, label=new.split("/")[1] + " " + section["label"].partition(" ")[2])
+        self.sections[new] = section
+        dest["sections"].append(section)
+        if new in previous:
+            # Undo also restores the run's original position in its experiment.
+            dest["sections"][1:] = sorted(dest["sections"][1:], key=lambda s: int(s["key"].split("/R")[1]))
+        dest["rev"] += 1
+        section.setdefault("moves", []).append(dict(
+            previous_id=old, id=new, at=at, actor=req.get("actor", "未署名"),
+            previous_parent_rev=source["rev"] + 1, rev=dest["rev"]))
+        return new
+
     def change_run(self, row, req, at, who):
         creating = req["op"] == "run"
         if creating:
             state = req.get("state", "未知")
             ensure(state in NEXT, "INVALID_STATE", "运行状态未开放")
-            number = len(row["sections"])
-            target = f"{row['id']}/R{number}"
-            section = dict(key=target, label=f"R{number} {req['title']}", occurred_at=req.get("occurred_at", ""))
+            target = self.next_run_id(row)
+            section = dict(key=target, label=target.split("/")[1] + " " + req["title"], occurred_at=req.get("occurred_at", ""))
         else:
             target = req["target"]
             section = self.sections[target]

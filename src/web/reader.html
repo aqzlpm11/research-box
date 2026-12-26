@@ -81,6 +81,7 @@ function url(key,{from,guide,report,body}={}){
 const field=(r,key)=>r.sections[0].body.split('\n').find(l=>l.startsWith('- '+key+'：'))?.split('：').slice(1).join('：')||'';
 const assetType=r=>field(r,'类型')||'其他';
 function ref(key, options){
+  key=data.moved?.[key]||key;
   if(!links[key])return esc(key);
   const mark=deleted(key)?' · 来源实验已删除':'';
   if(mark&&!data.web)return esc(key+mark);
@@ -167,6 +168,7 @@ function summary(r,s=r.sections[0]){
 function* visibleFields(r,s){
   const run=s.key.includes('/');
   yield [s.key];
+  for(const move of s.moves||[])yield [move.previous_id];
   yield [run?s.label.slice(s.label.indexOf(' ')+1):r.title];
   if(!run)yield [r.project];
   const labels=run?['状态','做法','结果','经手']:r.id.startsWith('A')?['类型','用途','版本']:['目的','交接'];
@@ -537,7 +539,7 @@ function route(){
   const [path,query]=location.hash.split('?');
   const [,lib,id,revision]=path.match(/^#(records|examples|inbox)(?:\/([EAK]\d+(?:\/R\d+)?)(?:\/guide\/(\d+))?)?$/)||[];
   const params=new URLSearchParams(query);
-  const focus=!data.starter&&(lib==='examples'||params.has('sample'))?undefined:id;
+  const focus=!data.starter&&(lib==='examples'||params.has('sample'))?undefined:(data.moved?.[id]||id);
   mode=lib==='inbox'?'inbox':'records';
   for(const key of ['records','inbox']) $(key).setAttribute('aria-pressed',key===mode);
   document.querySelector('main').classList.toggle('inbox',mode==='inbox');
@@ -553,6 +555,7 @@ function route(){
   if(!choices.includes(projectFilter))projectFilter=choices[0]||'';
   byId=Object.fromEntries(all.filter(r=>r.project===projectFilter).map(r=>[r.id,r]));
   links=Object.fromEntries(Object.entries(data.links).filter(([key])=>byId[key.split('/')[0]]));
+  for(const [old,current] of Object.entries(data.moved||{}))if(links[current])links[old]=links[current];
   if(ident?.startsWith('A')&&byId[ident]&&assetKind)assetKind=assetType(byId[ident]);
   const fromKey=params.get('from');
   const from=focus&&fromKey?.includes('/')&&links[fromKey]?fromKey:undefined;

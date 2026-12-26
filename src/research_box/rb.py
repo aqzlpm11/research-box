@@ -24,7 +24,7 @@ from .retrieval import experiment_meta, list_records
 from .relations import index, references
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.15"
+VERSION = "0.0.16"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -195,6 +195,9 @@ def load(until=None, *, storage=None):
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
             old_view = projection(old) if old else None
+            if req["op"] == "edit" and "parent" in req["changes"]:
+                box.previous_views[target] = old_view
+                old_view = projection(box.records[req["changes"]["parent"]])
             if ver == 1:
                 result = box.apply(channel, req, at)
                 if req["op"] in {"suggest", "decide"}:
@@ -246,6 +249,16 @@ def record_revision(box, result, seq, event, old_view=None):
             row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
                 op=req["op"], at=at, source=event.get("source", event["channel"]),
                 actor=req.get("actor", "未署名"), fields=list(req.get("changes", {}))))
+        if "previous_id" in result:
+            old = result["previous_id"]
+            source = box.records[old.split("/")[0]]
+            source_rev = result["previous_parent_rev"]
+            box.revisions[source["id"], source_rev] = seq
+            source["updated_at"] = at
+            section["moves"][-1]["source"] = event.get("source", event["channel"])
+            row["history"][-1]["previous_id"] = old
+            source.setdefault("history", []).append(dict(row["history"][-1], target=old,
+                rev=source_rev, moved_to=result["id"]))
         if old_view is not None:
             box.previous_views[key] = old_view
 
@@ -271,6 +284,8 @@ def markdown(row, focus=None):
             continue
         if s["label"]:
             lines.extend(("", "## " + s["label"]))
+        for move in s.get("moves", []):
+            lines.append(f"> 归属变更 · {move['previous_id']} → {move['id']} · {move['at']}")
         lines.extend(("", s["body"]))
         if "markdown" in s:
             lines.extend(("", s["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
@@ -535,7 +550,7 @@ def reader_data(box, web=False, checks=()):
                 trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
                 deleted_ids=[r["id"] for r in rows if r.get("deleted")],
                 enums=dict(kinds=KINDS, roles=ROLES, states=list(NEXT)),
-                starter=bool(starter), links=index(rows),
+                starter=bool(starter), moved={} if starter else box.moved, links=index(rows, moved=box.moved),
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
@@ -693,7 +708,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                   ok=True, request_id=key[1])
     if req["op"] == "run" or (keep_env and req["op"] in ("edit", "update")):
-        ensure(has_environment(box, box.sections[result["id"] if req["op"] == "run" else target]),
+        ensure(has_environment(box, box.sections[result["id"]]),
                "INVALID_FIELD", "运行须在 inputs 中登记环境，role 填环境，ref 填本项目环境资产编号", field="inputs")
     if was_env and req["op"] == "edit" and value(section, "类型") != "环境":
         for run, details in box.sections.items():
@@ -711,8 +726,9 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
         check_location(req["changes"]["location"])
     if req["op"] in SKILL_ACTIONS:
         ensure(source == "web.owner", "FORBIDDEN", "请在 WebUI 资产页确认 Skill 变更")
-    if source and "id" in result:
-        row = box.records.get(result["id"].split("/")[0])
+    touched = {result[k].split("/")[0] for k in ("id", "previous_id") if k in result}
+    for record_id in touched if source else ():
+        row = box.records.get(record_id)
         if row:
             path = data_dir() / row["path"]
             try:
@@ -796,6 +812,8 @@ def describe(box):
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
     actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
+    actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
+                                           "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 plugins={name: module.INFO for name, module in report_files.installed(ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
@@ -818,8 +836,10 @@ def describe(box):
 
 
 def at_revision(box, args):
+    if args.rev is None:
+        args.id = box.moved.get(args.id, args.id)
     key = args.id.split("/")[0]
-    ensure(args.id in box.sections, "UNKNOWN_REF", "找不到正式编号 " + args.id, ref=args.id)
+    ensure(args.id in box.sections or args.id in box.moved, "UNKNOWN_REF", "找不到正式编号 " + args.id, ref=args.id)
     if args.rev is not None:
         seq = box.revisions.get((key, args.rev))
         ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
@@ -886,12 +906,16 @@ def show(box, args, *, legacy=True):
     focus = args.id if args.id != key else None
     if args.markdown:
         return markdown(row, focus)
-    links = index(box.records.values())
+    links = index(box.records.values(), moved=box.moved)
     if focus:
+        ids = {focus, *(m["previous_id"] for m in box.sections[focus].get("moves", []))}
+        histories = [entry for ident in ids for entry in box.records[ident.split("/")[0]].get("history", [])
+                     if entry["target"] == ident and "moved_to" not in entry]
+        histories.sort(key=lambda h: box.revisions[h["target"].split("/")[0], h["rev"]])
         record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
                       project=row["project"], rev=row["rev"], deleted=row.get("deleted", False),
                       deleted_at=row.get("deleted_at"), title=box.sections[focus]["label"].partition(" ")[2],
-                      history=[h for h in row.get("history", []) if h["target"] == focus])
+                      history=histories)
         record["markdown"] = document(row, box.sections[focus])
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),

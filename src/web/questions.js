@@ -175,7 +175,7 @@
 
     function description(q) {
       const a=q.anchor;
-      return [q.target || q.page, q.item && '附件 '+q.item, q.rev && 'rev '+q.rev,
+      return [q.target || q.page, q.current_target && '现为 '+q.current_target, q.item && '附件 '+q.item, q.rev && 'rev '+q.rev,
         a.title || a.label, a.quote, a.series && (a.series+' · '+a.axis+' '+a.x+' · '+(a.metric||'值')+' '+a.value)]
         .filter(Boolean).join(' · ');
     }
@@ -224,6 +224,7 @@
       range.setStart(first.node,begin-first.start);range.setEnd(last.node,end-last.start);
       return {el:first.node.parentElement,range};
     }
+    const currentTarget = q => q.current_target || q.target;
     function locate(q) {
       const a=q.anchor;
       if (q.replaced) return;
@@ -233,11 +234,11 @@
         return {el:matches.length===1 ? matches[0] : list};
       }
       const area = a.region==='directory' ? $('list') : drawer.open ? $('drawer-content') : $('detail');
-      const record=[area,...area.querySelectorAll('[data-record]')].find(el=>el.dataset.record===q.target);
+      const record=[area,...area.querySelectorAll('[data-record]')].find(el=>el.dataset.record===currentTarget(q));
       if (!record) return;
       const root=q.item && itemOf(record)!==q.item ? record.querySelector('[data-item="'+q.item+'"]') : record;
       if (!root) return;
-      const inside=el=>owner(el)===q.target && itemOf(el)===q.item;
+      const inside=el=>owner(el)===currentTarget(q) && itemOf(el)===q.item;
       if (a.kind==='text') {
         const doc=a.region==='markdown' ? [...root.querySelectorAll('article.md')].find(inside) : root;
         return doc && matchText(doc,a);
@@ -270,7 +271,7 @@
       for (const q of active) {
         const spot=locate(q);
         if (!spot) {
-          if (q.target?.split('/')[0]===selected && q.anchor.region!=='directory') changed.push(q);
+          if (currentTarget(q)?.split('/')[0]===selected && q.anchor.region!=='directory') changed.push(q);
           continue;
         }
         const {el,range,position}=spot;
@@ -303,7 +304,7 @@
     function reveal(q) {
       if (drawer.open) drawer.close();
       if (q.target) {
-        history.pushState(null,'',url(q.target,{report:q.item}));
+        history.pushState(null,'',url(currentTarget(q),{report:q.item}));
         route();
       }
       const spot=locate(q);

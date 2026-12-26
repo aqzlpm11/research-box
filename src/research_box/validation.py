@@ -18,7 +18,7 @@ ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
     "E": ("markdown", "images", "files", "body", "title", "purpose", "handoff", "occurred_at"),
-    "R": ("markdown", "images", "files", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "R": ("parent", "parent_rev", "markdown", "images", "files", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
     "A": ("markdown", "images", "files", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
 CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")

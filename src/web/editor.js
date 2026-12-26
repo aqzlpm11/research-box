@@ -203,6 +203,18 @@
     if (!asset && !report) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at);
     if (report) meta.hidden = true;
     else if (run) {
+      if (!creating) {
+        const experiments = data.records.filter(r=>r.id.startsWith('E') && r.project===record.project);
+        const parent = choice(meta,'所属实验','parent',experiments.map(r=>r.id),record.id);
+        for (const [i,r] of experiments.entries()) parent.options[i].textContent = r.id+' · '+r.title;
+        const hint = document.createElement('small');
+        hint.textContent = '保存后运行及报告一起移动，旧编号保留，可在历史版本中撤销。';
+        hint.hidden = true;
+        parent.onchange = () => {hint.hidden = parent.value===record.id;};
+        meta.append(hint);
+        fields.parent = () => parent.value;
+        fields.parent_rev = () => experiments.find(r=>r.id===parent.value).rev;
+      }
       const state = choice(meta, '状态', 'state', data.enums.states, current('状态') || '未知');
       fields.state = () => state.value;
       add('actor', current('经手'));
@@ -249,6 +261,7 @@
         const next = values();
         const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) =>
           JSON.stringify(v) !== JSON.stringify(initial[k])));
+        if (changes.parent) changes.parent_rev = next.parent_rev;
         if (!creating && !Object.keys(changes).length) throw Error('还没有改动。');
         if (creating) {
           if (!next.inputs.some(item => item.role === '环境' && item.ref))
@@ -266,7 +279,10 @@
         panel.el.close();
         history.replaceState(null, '', url(result.id, {report: report?.item}));
         await refresh();
-        if (result.view_status) notice('已入账，副本待刷新。');
+        if (result.previous_id) {
+          notice(result.previous_id+' 已移至 '+result.id+(result.view_status?' · 副本待刷新':''),
+            () => undoMove(result.id,result.rev,result.previous_id,result.previous_parent_rev));
+        } else if (result.view_status) notice('已入账，副本待刷新。');
       } catch (error) {
         panel.error.textContent = error.message;
         save.disabled = false;
@@ -274,30 +290,72 @@
     };
   }
 
+  async function undoMove(target,rev,previous,parentRev,panel) {
+    try {
+      const changes = {parent:previous.split('/')[0],parent_rev:parentRev};
+      const result = await reviewedWrite('/api/submit',
+        {op:'edit',target,rev,changes,request_id:crypto.randomUUID()});
+      panel?.el.close();
+      history.replaceState(null,'',url(result.id));
+      await refresh();
+      notice('已移回 '+result.id+(result.view_status?' · 副本待刷新':''));
+    } catch (error) {
+      if (panel) panel.error.textContent=error.message;
+      else notice(error.message);
+    }
+  }
+
   function revisions(record, id = record.id, item = null) {
     const panel = dialog(id + ' · 历史版本');
-    const select = choice(panel.body, '修订', 'revision',
-      Array.from({length: record.rev}, (_, i) => String(record.rev - i)));
+    const moves = record.sections.find(s=>s.key===id)?.moves || [];
+    const versions = [];
+    let lastRev = record.rev;
+    for (const move of [...moves].reverse()) {
+      for (let r=lastRev;r>=move.rev;r--) versions.push({id:move.id,rev:r});
+      lastRev = move.previous_parent_rev-1;
+    }
+    for (let r=lastRev;r>=1;r--) versions.push({id:moves[0]?.previous_id||id,rev:r});
+    const select = choice(panel.body,'修订','revision',versions.map(v=>moves.length?v.id+' · rev '+v.rev:String(v.rev)));
+    if (moves.length && !item) {
+      const recent = moves.at(-1);
+      const parent = byId[recent.previous_id.split('/')[0]];
+      const historyBox = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = '归属历史 · '+moves.length;
+      historyBox.append(title);
+      for (const move of [...moves].reverse()) {
+        const row = document.createElement('p');
+        const actor = move.actor==='未署名' ? (move.source==='web.submit'?'工作台':move.source==='mcp.submit'?'MCP':'命令行') : move.actor;
+        row.textContent = [move.previous_id+' → '+move.id,move.at.slice(0,19).replace('T',' '),actor].join(' · ');
+        historyBox.append(row);
+      }
+      if (parent && !parent.deleted) {
+        historyBox.append(button('撤销上次移动，移回 '+recent.previous_id,
+          ()=>undoMove(id,record.rev,recent.previous_id,parent.rev,panel)));
+      } else historyBox.append('原实验已删除，请先恢复。');
+      panel.body.append(historyBox);
+    }
     const note = document.createElement('p');
     const content = document.createElement('div');
     content.className = 'md';
     panel.body.append(note, content);
     panel.actions.append(button('关闭', () => panel.el.close()));
     select.onchange = async () => {
-      const rev = select.value;
+      const selected = select.selectedIndex;
+      const {id:versionId,rev} = versions[selected];
       content.replaceChildren();
       panel.error.textContent = '';
-      const change = record.history?.find(x => x.rev === Number(rev));
+      const change = byId[versionId.split('/')[0]]?.history?.find(x => x.rev === rev);
       note.textContent = change ? [change.target, change.at, change.source, change.actor].join(' · ') : '';
       try {
-        const params = new URLSearchParams({id, rev});
+        const params = new URLSearchParams({id:versionId, rev});
         if (item) params.set('item', item);
         const doc = await api('/api/document?' + params);
-        if (rev !== select.value) return;
+        if (selected !== select.selectedIndex) return;
         if (item) note.textContent = doc.title + (doc.location ? ' · ' + doc.location : '');
-        if (doc.markdown) content.innerHTML = renderMarkdown(doc.markdown, id, false, doc);
+        if (doc.markdown) content.innerHTML = renderMarkdown(doc.markdown, versionId, false, doc);
         else content.textContent = doc.summary || '该修订仅登记了位置。';
-      } catch (error) { panel.error.textContent = error.message; }
+      } catch (error) { if (selected === select.selectedIndex) panel.error.textContent = error.message; }
     };
     select.onchange();
   }

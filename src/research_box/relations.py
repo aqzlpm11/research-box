@@ -43,7 +43,7 @@ def references(row):
         yield source, target, (kind, extra.get("item"))
 
 
-def index(rows, *, scoped=True):
+def index(rows, *, scoped=True, moved=None):
     links = {}
     deleted = set()
     projects = {}
@@ -55,6 +55,8 @@ def index(rows, *, scoped=True):
                 deleted.add(section["key"])
 
     def add(source, target, kind, **extra):
+        if moved:
+            target = moved.get(target, target)
         if source == target or target not in links or (scoped and projects[source] != projects[target]):
             return
         for key, direction, ref in ((source, "outgoing", target), (target, "incoming", source)):

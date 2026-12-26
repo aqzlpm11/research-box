@@ -59,7 +59,7 @@ def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
+    typed = dict(parent_rev=POSITIVE, parent=dict(type="string", pattern="^E[0-9]{3,}$"), item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
                  files=dict(type="object", minProperties=1, additionalProperties=TEXT,
                             description="正文相对 图名.插件名.json到本机绝对路径的映射"),
                  images=dict(type="object", minProperties=1, additionalProperties=TEXT,
@@ -73,7 +73,7 @@ def action_schema(channel):
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
     exclusive = {"required": ["location", "locations"]}
-    typed["changes"] = {**schema(changes), "minProperties": 1, "not": exclusive}
+    typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": exclusive}
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
         props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
@@ -123,7 +123,7 @@ TOOLS = {
     "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，折线图分页取原始点。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
-    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，如 ![趋势](a.line.json)，用 files 交原始数据。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
+    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，如 ![趋势](a.line.json)，用 files 交原始数据。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'

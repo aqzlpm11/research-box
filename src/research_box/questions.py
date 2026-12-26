@@ -138,6 +138,7 @@ def inbox(box, args):
         ensure(target is None and project is None, "INVALID_FIELD", "公共页面问题不能同时指定项目或记录")
         project = ""
     elif target is not None:
+        target = box.moved.get(target, target)
         row = box.records.get(target.split("/")[0])
         ensure(row and target in box.sections and row["project"] and project in (None, row["project"]),
                "UNKNOWN_REF", "当前项目没有该记录")
@@ -151,12 +152,15 @@ def inbox(box, args):
             continue
         if status != "全部" and status != entry["status"]:
             continue
-        ref = entry.get("target", "")
+        original = entry.get("target", "")
+        ref = box.moved.get(original, original)
         if target and ref != target and ("item" in args or not ref.startswith(target + "/")):
             continue
         if "item" in args and args["item"] != entry.get("item"):
             continue
         item = dict(entry)
+        if original != ref:
+            item["current_target"] = ref
         digest = item.pop("digest", None)
         if ref:
             row = box.records.get(ref.split("/")[0])

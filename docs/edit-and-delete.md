@@ -16,7 +16,7 @@
 
 **默认可改。** 普通业务字段沿用已有对象定义，无需逐项开权限。Agent 可以编辑其他 Agent 留下的记录、一次改多个字段、修改已结束的运行。无需解释原因、申请库主更正或走建议箱。服务自动记下改动时间、经手来源和新旧版本。
 
-**保留的边界。** 不改正式编号、运行所属实验、系统入账时间、修订号和历史版本。编辑不得覆盖别人刚刚提交的改动，也不得引入无效引用或循环依赖。发布共享 Git Skill、改变公共规则仍按原约定办理。
+**保留的边界。** 不手改正式编号、系统入账时间、修订号和历史版本。运行归属可按[接口说明](interface.md)在同项目内移动，系统保留原编号与每次移动历史。编辑不得覆盖别人刚刚提交的改动，也不得引入无效引用或循环依赖。发布共享 Git Skill、改变公共规则仍按原约定办理。
 
 ## 2. 编辑与补录
 
@@ -33,7 +33,7 @@
 | 目标 | `changes` 可用字段 |
 |---|---|
 | E | `body`、`title`、`purpose`、`handoff`、`occurred_at` |
-| E/R | `body`、`title`、`occurred_at`、`actor`、`state`、`inputs`、`method`、`result` |
+| E/R | `parent` 与 `parent_rev` 成对使用、`body`、`title`、`occurred_at`、`actor`、`state`、`inputs`、`method`、`result` |
 | A | `body`、`title`、`kind`、`purpose`、`version`、`source`、`origin`、`location` 或 `locations` |
 
 先 `show` 核对最新 `rev` 和位置。`edit.changes.locations` 提交完整列表，首项为主位置，其他为副本。环境只有访问入口，可传空数组。设为主位置时将目标移至首行，保留其余项相对顺序。例如把训练机改为主位置，原主位置保留为副本。

@@ -25,6 +25,8 @@ def search_fields(row, section):
     key = section["key"]
     kind = "R" if "/" in key else key[0]
     yield "id", key
+    for move in section.get("moves", []):
+        yield "previous_id", move["previous_id"]
     yield "title", section["label"].partition(" ")[2] if kind == "R" else row["title"]
     if kind in ("E", "A"):
         yield "project", row["project"]

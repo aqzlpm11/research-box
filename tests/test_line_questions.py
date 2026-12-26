@@ -70,6 +70,67 @@ class LineQuestions(ServiceFixture):
                               check=True, timeout=20, capture_output=True)
         return json.loads(proc.stdout)["result"]["structuredContent"]
 
+    def test_move_run_history_and_undo(self):
+        self.post()
+        self.send("experiment", project=self.project, markdown="# 对照实验")
+        inputs = self.tool(id=self.run_id)["inputs"]
+        self.send("run", target="E002", rev=1, inputs=inputs, markdown="# 另一轮")
+        self.send("asset", project=self.project, kind="模型", title="产物", origin=self.run_id, location="lab:/model")
+        req = dict(op="edit", request_id="move", target=self.run_id, rev=3,
+                   changes=dict(parent="E002", parent_rev=2))
+        result = self.tool("submit", **req)
+        new = "E002/R2"
+        self.assertEqual((result["id"], result["rev"], result["previous_parent_rev"]), (new, 3, 4))
+        self.assertEqual(self.stdio("submit", **req), result)
+        self.assertEqual(self.tool("list", parent="E001")["total"], 0)
+        self.assertEqual(self.tool(id="E001", rev=4)["rev"], 4)
+        self.assertEqual(self.tool(id=self.run_id)["id"], new)
+        self.assertEqual(self.tool(id=self.run_id, rev=3)["id"], self.run_id)
+        self.assertEqual(self.tool(id=new, item=1)["markdown"], DOC)
+        self.assertEqual(self.tool(id=new, item=1, file=PATH)["series"], self.tool(**self.where, file=PATH)["series"])
+        self.assertEqual(self.inbox(target=new)[0]["current_target"], new)
+        self.assertFalse(self.inbox(target="E001"))
+        self.assertEqual(self.tool(id="A002")["relations"]["outgoing"][0]["ref"], new)
+        self.reject("REV_CONFLICT", op="edit", target=self.run_id, rev=4, changes=dict(markdown="# 旧编号"))
+        self.reject("INVALID_FIELD", op="edit", target=new, rev=3,
+                    changes=dict(inputs=inputs+[dict(ref="A002", role="模型")]))
+        self.assertEqual(self.send("run", target="E001", rev=4, inputs=inputs, markdown="# 下一轮")["id"], "E001/R2")
+        self.send("edit", target=new, rev=3, changes=dict(markdown="# 运行新内容"))
+        undo = dict(op="edit", target=new, rev=4, changes=dict(parent="E001", parent_rev=5), request_id="undo")
+        self.assertEqual(self.stdio("submit", **undo)["id"], self.run_id)
+        current = self.tool(id=self.run_id)
+        self.assertEqual(current["markdown"], "# 运行新内容")
+        self.assertEqual([m["id"] for m in current["moves"]], [new, self.run_id])
+        self.assertEqual(self.tool(id=new, rev=4)["markdown"], current["markdown"])
+        self.assertEqual([m["target"] for m in current["history"]], [new, new, self.run_id])
+        self.assertEqual([r["id"] for r in self.tool("list", parent="E001")["records"]], [self.run_id, "E001/R2"])
+        self.assertEqual(self.tool(id="E002")["rev"], 5)
+        self.assertEqual(self.tool(id=self.run_id, rev=3, item=1)["markdown"], DOC)
+        self.assertEqual(len(self.inbox(target=self.run_id)), 1)
+        self.assertEqual(self.tool("submit", **req), result)
+        box = rb.load()[0]
+        rb.inspect(rb.views(box))
+        rb.inspect_page(box)
+
+    def test_move_requires_both_revs_and_safe_dest(self):
+        self.send("experiment", project=self.project, markdown="# 对照实验")
+        self.harness.owner("project", project="其他")
+        self.send("experiment", project="其他", markdown="# 跨项目实验")
+        req = dict(op="edit", target=self.run_id, rev=3)
+        for parent, rev, code in (("E001", 3, "INVALID_FIELD"), ("E002", 2, "REV_CONFLICT"),
+                                  ("E003", 1, "INVALID_FIELD"), ("E002", None, "INVALID_FIELD")):
+            self.reject(code, **req, changes=dict(parent=parent, parent_rev=rev))
+        self.reject("REV_CONFLICT", op="edit", target=self.run_id, rev=1, changes=dict(parent="E002", parent_rev=1))
+        self.send("delete", target="E002", rev=1)
+        self.reject("RECORD_DELETED", **req, changes=dict(parent="E002", parent_rev=2))
+        self.send("restore", target="E002", rev=2)
+        for key in ("E001", "E002"):
+            path = rb.data_dir() / rb.load()[0].records[key]["path"]
+            before = path.read_bytes()
+            rb.atomic(path, "本地修改")
+            self.reject("STORE_CONFLICT", **req, changes=dict(parent="E002", parent_rev=3))
+            rb.atomic(path, before)
+
     def test_line_plugin(self):
         info = self.tool("describe")["plugins"]["line"]
         self.assertEqual(info["extension"], ".line.json")
