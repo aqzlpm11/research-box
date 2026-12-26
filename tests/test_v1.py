@@ -310,9 +310,11 @@ class ValidationTests(Base):
         # describe advertises no loss field, no skill, no owner actions, and enums.
         d = lab.query("describe")
         self.assertEqual(d["history_format"], 2)
-        self.assertNotIn("loss", json.dumps(d, ensure_ascii=False))
+        self.assertEqual(d["plugins"]["line"]["extension"], ".line.json")
+        for action in d["actions"]["submit"].values():
+            self.assertNotIn("loss", action.get("required", []))
+            self.assertNotIn("loss", action.get("optional", []))
         self.assertNotIn("skill", d["actions"]["submit"])
-        self.assertNotIn("loss", d["actions"]["submit"]["experiment"]["optional"])
         self.assertEqual(d["enums"]["decision"], ["采纳", "暂缓", "不采纳"])
         self.assertEqual(d["enums"]["state"][:3], ["待执行", "进行中", "未知"])
         self.assertIn("音频", d["projects"])

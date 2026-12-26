@@ -23,7 +23,7 @@ from .retrieval import experiment_meta, list_records
 from .relations import index, references
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.12"
+VERSION = "0.0.13"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -417,6 +417,7 @@ def public_section(section, legacy=False, reading=False):
     result.pop("figures", None)
     if section.get("figures"):
         result["images"] = report_files.manifest(data_dir(), section)
+        result["files"] = report_files.manifest(data_dir(), section, files=True)
     if not legacy:
         result.pop("reports", None)
     elif "reports" in result:
@@ -427,7 +428,8 @@ def public_section(section, legacy=False, reading=False):
             entry = result["attachments"][number - 1]
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
-                entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report))
+                entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
+                             files=report_files.manifest(data_dir(), report, files=True))
     return result
 
 
@@ -568,7 +570,10 @@ def document_target(box, receipt, op):
 def apply_document(box, receipt, event):
     payload = event["document"]
     document_target(box, receipt, event["request"]["op"]).update(payload)
-    receipt["saved_images"] = len(payload["figures"])
+    files = sum(bool(entry.get("type")) for entry in payload["figures"])
+    receipt["saved_images"] = len(payload["figures"]) - files
+    if files:
+        receipt["saved_files"] = files
 
 
 def has_environment(box, section):
@@ -602,11 +607,11 @@ def _prepare_files(box, result, event, previous_text):
     fields = req["changes"] if op == "edit" else req
     blobs = {}
     if op in ("experiment", "asset", "run", "update", "edit", "report") and (
-            fields.get("save") or "images" in fields or "markdown" in fields):
+            fields.get("save") or fields.keys() & {"images", "files", "markdown"}):
         doc = document_target(box, result, op)
         if op in ("run", "report"):
             previous_text = None
-        if op == "report" or "images" in fields or doc.get("figures") or "![" in fields.get("markdown", ""):
+        if op == "report" or fields.keys() & {"images", "files"} or doc.get("figures") or "![" in fields.get("markdown", ""):
             payload, blobs = report_files.prepare(data_dir(), doc, previous_text, fields)
             event["document"] = payload
             apply_document(box, result, event)
@@ -756,6 +761,7 @@ def describe(box):
     for op in CREATIONS:
         actions["submit"][op]["one_of"] = ["markdown", "title"]
     for op in ("experiment", "run", "asset", "update", "edit", "report"):
+        actions["submit"][op]["files"] = "可视化随文文件，见 describe.plugins，格式为 图名.插件名.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
     run = actions["submit"]["run"]
     run["required"].append("inputs")
@@ -767,6 +773,7 @@ def describe(box):
     actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
+                plugins={name: module.INFO for name, module in report_files.installed(ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
                 listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
@@ -803,12 +810,16 @@ def at_revision(box, args):
     return box
 
 
-def read_document(box, args):
+def read_document(box, args, *, raw=False, include_attachment=False):
     box = at_revision(box, args)
     section = box.sections[args.id]
     row = box.records[args.id.split("/")[0]]
     details = dict(id=args.id, rev=row["rev"], project=row["project"])
     if getattr(args, "item", None):
+        if include_attachment and not any(i == args.item for i, _ in numbered_reports(section)):
+            items = attachments(section)
+            ensure(1 <= args.item <= len(items), "UNKNOWN_REF", "此修订没有该附件")
+            return dict(details, item=args.item, attachment=items[args.item - 1])
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
                        summary=entry.get("summary", ""))
@@ -816,15 +827,28 @@ def read_document(box, args):
             details["location"] = entry["location"]
     else:
         entry = section
+    if getattr(args, "file", None) is not None:
+        ensure(not hasattr(args, "image"), "INVALID_FIELD", "image 与 file 互斥")
+        file = next((e for e in entry.get("figures", []) if e.get("type") and e["path"] == args.file), None)
+        ensure(file, "UNKNOWN_REF", "本修订未保存该数据文件", field="file")
+        content = report_files.stored(data_dir(), file)
+        if raw:
+            return content
+        plugin = report_files.plugin_for(args.file)
+        points = plugin.parse(content, args.file)
+        details.pop("location", None)
+        return dict(details, path=args.file, type=file["type"], plugin=report_files.plugin_name(args.file),
+                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 200)))
     if getattr(args, "image", None) is not None:
         ensure(args.rev is not None, "INVALID_FIELD", "请先 show 取得正文修订号，再带 rev 读图")
-        image = next((i for i in entry.get("figures", []) if i["path"] == args.image), None)
+        image = next((i for i in entry.get("figures", []) if "mime" in i and i["path"] == args.image), None)
         ensure(image is not None, "UNKNOWN_REF", "该修订没有保存图片 " + args.image, field="image")
         content = report_files.stored(data_dir(), image)
         details.update({k: image[k] for k in ("path", "alt", "caption", "mime")})
         return details, content
     if entry is section or "markdown" in entry:
-        details.update(markdown=document(row, entry), images=report_files.manifest(data_dir(), entry))
+        details.update(markdown=document(row, entry), images=report_files.manifest(data_dir(), entry),
+                       files=report_files.manifest(data_dir(), entry, files=True))
     return details
 
 
@@ -854,6 +878,7 @@ def show(box, args, *, legacy=True):
     if key[0] in "EA":
         record["markdown"] = record["sections"][0]["markdown"]
         record["images"] = record["sections"][0].get("images", [])
+        record["files"] = record["sections"][0].get("files", [])
     record["attachments"] = record["sections"][0].pop("attachments")
     if key.startswith("E"):
         record["run_relations"] = {s["key"]: links[s["key"]] for s in row["sections"][1:]}

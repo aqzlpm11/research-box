@@ -21,4 +21,6 @@ jobs:
       - run: node --check src/web/web.js
       - run: node --check src/web/editor.js
       - run: node --check src/web/autocheck.js
-      - run: node --test tests/test_markdown.js
+      - run: node --check src/web/line.js
+      - run: node --check src/web/questions.js
+      - run: node --test tests/test_markdown.js tests/test_line.js

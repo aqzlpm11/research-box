@@ -96,6 +96,21 @@ function locationText(text){
 function illustration(token,doc){
   let path=token.href;
   try{path=decodeURIComponent(path)}catch{}
+  const file=doc?.files?.find(f=>f.path===path);
+  const name = file?.plugin || /\.([A-Za-z][A-Za-z0-9_-]*)\.json$/.exec(path)?.[1];
+  if(name && !doc?.images?.some(img=>img.path===path)){
+    const title = esc(token.text||file?.alt||path);
+    const missing = file?.supported===false || (data.web && !window.rbWeb?.hasPlugin(name));
+    const note = missing ? '缺少可视化插件 '+esc(name) : !file ? '未保存 '+esc(name)+' 数据' :
+      !file.available ? '已存图表数据缺失' : !data.web ? '请在本机工作台查看图表' : '';
+    const fallback = '<span class="muted">'+title+' · '+note+'</span>';
+    if(!data.web || !file?.available) return fallback;
+    const params=new URLSearchParams({id:doc.id,rev:doc.rev,file:path});
+    if(doc.item)params.set('item',doc.item);
+    if(missing) return fallback+' <a download href="'+esc('/api/file?'+params)+'">下载原始数据</a>';
+    return '<span class="chart" data-plugin="'+esc(name)+'" data-title="'+title+'" data-path="'+esc(path)+'" data-src="'+
+      esc('/api/file?'+params)+'">'+title+' · 读取图表…</span>';
+  }
   const image=doc?.images?.find(i=>i.path===path);
   const alt=esc(token.text||image?.alt||path);
   if(!data.web||!image?.available){
@@ -105,7 +120,7 @@ function illustration(token,doc){
   const params=new URLSearchParams({id:doc.id,rev:doc.rev,image:path});
   if(doc.item)params.set('item',doc.item);
   const src=esc('/api/image?'+params);
-  return '<span class="illustration"><button type="button" aria-label="放大图片"><img loading="lazy" src="'+src+
+  return '<span class="illustration" data-path="'+esc(path)+'"><button type="button" aria-label="放大图片"><img loading="lazy" src="'+src+
     '" alt="'+alt+'"></button>'+alt+'<a download="'+esc(path.split('/').pop())+'" href="'+src+'">下载原图</a></span>';
 }
 document.addEventListener('error',e=>{
@@ -190,7 +205,7 @@ function searchDirectory(q){
     (a.s.key.includes('/')?a.s:a.r).updated_at||'')||a.s.key.localeCompare(b.s.key));
   return hits.map(({r,s,options,snippet})=>{
     const run=s.key.includes('/');
-    return '<a class="hit" href="'+esc(url(s.key,options))+'"><small>'+s.key+
+    return '<a class="hit" data-record="'+s.key+'"'+(options?.report?' data-item="'+options.report+'"':'')+' href="'+esc(url(s.key,options))+'"><small>'+s.key+
       (run?' · '+esc(r.title):'')+'</small><strong>'+esc(run?s.label.split(' ').slice(1).join(' '):r.title)+
       '</strong><span>摘录 · '+esc(snippet)+'</span></a>';
   }).join('');
@@ -217,7 +232,7 @@ function assetDirectory(assets){
       esc(group.kind)+' · '+group.records.length+'</th></tr>'+
       group.records.map(r=>{
         const version=field(r,'版本');
-        return '<tr><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
+        return  '<tr data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
           (selected===r.id)+'">'+esc(r.title)+'</a></td><td class="version" title="'+esc(version)+'">'+
           esc(version||'—')+'</td></tr>';
       }).join('')+'</tbody>').join('')+'</table>';
@@ -229,7 +244,7 @@ function orderedExperiments(experiments){
 function experimentDirectory(experiments){
   if(!experiments.length)return '';
   return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
-    orderedExperiments(experiments).map(r=>'<tr><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
+    orderedExperiments(experiments).map(r=> '<tr data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
       (selected===r.id)+'">'+esc(r.title)+'</a>'+
       (window.rbWeb?.pinButton(r)||'')+
       ($('order').value==='date'?'<small class="summary">'+esc(dateLabel(r))+'</small>':'')+
@@ -361,7 +376,7 @@ function renderSection(s,focus,guideRev,from){
   }
   if(s.markdown){
     sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1">'+
-      renderMarkdown(s.markdown,s.key,run,{id:s.key,rev:record.rev,images:s.images})+'</article>');
+      renderMarkdown(s.markdown,s.key,run,{id:s.key,rev:record.rev,images:s.images,files:s.files})+'</article>');
   }
   if(s.origin)entries.push(['产自',ref(s.origin)]);
   if(s.source)entries.push(['来源',esc(s.source)]);
@@ -379,10 +394,10 @@ function renderSection(s,focus,guideRev,from){
       if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
       if(a.location)fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
       if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
-      text+='<details id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
+      text+='<details data-item="'+(i+1)+'" id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
         esc(a.name)+' · '+(a.saved?'已存报告':esc(a.type))+'</summary>'+facts(fields)+
         (a.saved?'<article class="md">'+renderMarkdown(a.markdown,s.key,false,
-          {id:s.key,rev:record.rev,item:a.item,images:a.images})+'</article>':'')+'</details>';
+          {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>':'')+'</details>';
     });
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';
@@ -390,13 +405,14 @@ function renderSection(s,focus,guideRev,from){
   text+=renderRelations(s);
   const color=['失败','中断'].includes(state)?'bad':'';
   const preview=summary(record,s);
-  return '<details id="'+s.key+'" tabindex="-1" class="run"'+(focus===s.key?' open':'')+'><summary><strong>'+
+  return '<details data-record="'+s.key+'" id="'+s.key+'" tabindex="-1" class="run"'+(focus===s.key?' open':'')+'><summary><strong>'+
     esc(s.label)+'</strong> '+'<span class="state '+color+'">'+esc(state)+'</span>'+
     (s.corrections?.length?' · 有更正':'')+(timeline&&s.occurred_at?' · '+esc(s.occurred_at):'')+
     (preview?'<span class="summary preview">'+esc(preview)+'</span>':'')+'</summary>'+
     '<div class="flex"><a href="'+esc(url(s.key))+'">'+s.key+'</a>' +'</div>'+text+'</details>';
 }
 function detail(r,focus,guideRev,from){
+  $('detail').dataset.record=r?.id||'';
   if(!r){
     document.title='Research Box';
     if(focus){
@@ -429,6 +445,7 @@ function detail(r,focus,guideRev,from){
   if($('timeline'))$('timeline').onclick=()=>{timeline=!timeline;detail(r,focus,guideRev,from)};
   document.title=r.id+' · '+r.title+' | Research Box';
   window.rbWeb?.detail(r);
+  window.rbQuestions?.schedule();
 }
 function onBackdrop(el,hide){
   function outside(e){
@@ -450,12 +467,14 @@ function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview'))
   const from=new URLSearchParams(query).get('from')||undefined;
   const [top,...more]=record.sections;
   drawer.classList.toggle('asset-card',compact);
+  $('drawer-content').dataset.record=record.id;
   $('drawer-link').href=url(record.id,{from,guide:guideRev});
   $('drawer-content').innerHTML='<div class="line"><b class="id">'+record.id+'</b>'+esc(assetType(record))+
     '</div><div id="drawer-title">'+(top.markdown?'':'<h1>'+esc(record.title)+'</h1>')+'</div>'+
     renderSection(top,record.id,guideRev,from)+more.map(s=>renderSection(s,record.id)).join('')+
     renderRelations(top);
   if(!drawer.open)drawer.showModal();
+  window.rbQuestions?.schedule();
   drawer.scrollTop=0;
   if(guideRev)$('drawer-content').querySelector('details[open]')?.scrollIntoView({block:'nearest'});
   return true;
@@ -476,6 +495,7 @@ function inbox(){
     '<p>建议　'+esc(s.proposal)+'</p>'+
     (s.reviewed?'<small>'+esc(s.reviewed.slice(0,10))+' · rev '+s.rev+'</small>':'')+
     (s.reason?'<p>决定依据　'+esc(s.reason)+'</p>':'')+'</section>';
+  $('detail').dataset.record='';
   $('detail').innerHTML='<h1>工具改进建议</h1><p class="muted">记录 Research Box 的使用问题和改法。</p>'+
     (pending.length?pending.map(card).join(''):'<p class="divider">暂无待审或暂缓的工具改进建议。</p>')+
     (done.length?'<details><summary>已审查 · '+done.length+' 条</summary>'+done.map(card).join('')+'</details>':'');
@@ -521,7 +541,7 @@ function route(){
   mode=lib==='inbox'?'inbox':'records';
   for(const key of ['records','inbox']) $(key).setAttribute('aria-pressed',key===mode);
   document.querySelector('main').classList.toggle('inbox',mode==='inbox');
-  if(mode==='inbox'){inbox();window.scrollTo(0,0);return}
+  if(mode==='inbox'){inbox();window.rbQuestions?.reload();window.scrollTo(0,0);return}
   trash=data.web&&(focus?deleted(focus):params.has('trash'));
   rows=trash?data.trash:data.records;
   const all=[...data.records,...data.trash];
@@ -543,6 +563,7 @@ function route(){
   $('query').value=history.state?.query||'';
   showList();
   detail(byId[selected],focus,Number(revision),from);
+  window.rbQuestions?.reload();
   const material=focus&&params.has('report')?$(focus+'-report-'+params.get('report')):null;
   if(material)material.closest('details').open=true;
   const prose=focus&&params.has('body')?$(focus+'-body'):null;

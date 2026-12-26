@@ -191,3 +191,36 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 .dialog-head h2{margin:0}
 .dialog-close{background:transparent;border:0;color:var(--muted);border-radius:8px;cursor:pointer;font:22px/1 system-ui;min-width:34px;height:34px}
 .dialog-close:hover{background:#eef4ef;color:var(--green)}
+
+.chart{display:block;margin:1em 0;padding:12px;border:1px solid #d6e3dc;border-radius:10px;background:white;white-space:normal;min-width:0}
+.chart-head,.chart-legend{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:13px}
+.chart-head strong{flex:1;overflow-wrap:anywhere}
+.chart-head .chart-action{display:inline-grid;place-items:center;border:0;border-radius:5px;color:var(--green);background:transparent;text-decoration:none;width:26px;height:26px;padding:0;font:18px/1 system-ui}
+.chart-head .chart-action:disabled{opacity:.4}
+.chart-head .chart-action:not(:disabled):hover,.chart-legend button:hover{background:#edf5f1}
+.chart-legend{margin:3px 0 5px}
+.chart-legend button{display:inline-flex;align-items:center;gap:5px;padding:2px 6px;border:0;font:12px/1.5 system-ui;overflow-wrap:anywhere;max-width:100%}
+.chart-legend button[aria-pressed=false]{opacity:.55;text-decoration:line-through}
+.chart-legend button span{width:16px;flex-shrink:0}
+.chart-controls{display:flex;align-items:center;gap:5px;color:var(--green);font-size:12px}
+.chart-controls input[type=range]{width:clamp(56px,9vw,108px);accent-color:var(--green);padding:0;margin:0;cursor:pointer}
+.chart-controls input[type=number]{width:56px;padding:2px 3px;border:1px solid #cddbd4;border-radius:5px;font:12px/1.5 system-ui;font-variant-numeric:tabular-nums}
+.chart-controls input:focus-visible{outline:2px solid var(--green)}
+.chart-plot{position:relative;display:block}
+.chart canvas{display:block;width:100%;height:262px;touch-action:pan-y;cursor:crosshair}
+.chart-tip:not([hidden]){position:absolute;z-index:3;display:grid;align-items:baseline;gap:4px 14px;padding:8px 11px;max-width:100%;pointer-events:none;user-select:none;border:1px solid #d6e3dc;border-radius:8px;background:#fffffff5;box-shadow:0 3px 14px #1938291a;font:12px/1.5 system-ui;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-align:right;color:var(--ink)}
+.chart-tip span{min-width:0}
+.chart-tip span:first-child,.chart-tip span[style]{text-align:left;font-weight:600}
+.chart-tip span:first-child{color:var(--green)}
+@media(max-width:600px){.chart-head strong{flex-basis:100%}.chart-controls{margin-right:auto}}
+
+::highlight(questions){background-color:#fdf2d6;text-decoration:underline #bc7918}
+.question-float,.question-mark{z-index:30;color:#fff;background:#845412;border-radius:8px;padding:5px 10px;box-shadow:0 2px 6px #33240024}
+.question-float{position:fixed}
+.question-mark{position:absolute;user-select:none;font:600 11px/20px system-ui;width:20px;height:20px;padding:0;border-radius:50%;border:1px solid #fff}
+.asking :is(main,header,.asset-drawer) *{cursor:crosshair!important}
+.asking :is(td,p,img,h1,h2,summary,canvas,button,a):is(:hover,:focus-visible){outline:2px dashed #bf8124}
+.q-changed{margin-top:12px;color:#845412}
+.review{overflow-wrap:anywhere}
+.review button[aria-label^="撤下此"]{margin-left:auto;font-size:18px}
+@media(max-width:900px){header .bar{flex-wrap:wrap;gap:6px}.chart{padding:6px}.chart-head{gap:5px}}

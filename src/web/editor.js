@@ -193,7 +193,7 @@
       toggle.textContent = rendered.hidden ? '预览' : '继续编辑';
       if (rendered.hidden) doc.focus();
       else rendered.innerHTML = renderMarkdown(doc.value, target, false, creating ? null :
-        {id: target, rev: record.rev, item: report?.item, images: (report || section).images});
+        {id: target, rev: record.rev, item: report?.item, images: (report || section).images, files: (report || section).files});
     });
     form.prepend(toggle);
     const meta = document.createElement('details');

@@ -281,6 +281,36 @@
     $('start-project')?.append(button('新建项目', newProject, true));
   }
 
+  const chartRenderers = new Map();
+  /*CHARTS*/
+  // Closed reports do not fetch plugin data.
+  const loadChart = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const host = entry.target;
+      if (!host.isConnected) {loadChart.unobserve(host);continue;}
+      if (!host.getClientRects().length || !entry.contentRect.width) continue;
+      loadChart.unobserve(host);
+      host.dataset.loaded = '1';
+      const draw = chartRenderers.get(host.dataset.plugin);
+      if (!draw) {
+        host.textContent = host.dataset.title + ' · 缺少可视化插件 ' + host.dataset.plugin;
+        return;
+      }
+      fetch(host.dataset.src).then(response=>{
+        if (!response.ok) throw Error();
+        return response.json();
+      }).then(data=>{if (host.isConnected) draw(host,data);})
+        .catch(()=>{host.textContent = host.dataset.title + ' · 图表数据不可用';});
+    }
+  });
+  new MutationObserver(records=>{
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches('.chart') && !node.dataset.loaded) loadChart.observe(node);
+      node.querySelectorAll('.chart').forEach(el=>{if (!el.dataset.loaded) loadChart.observe(el);});
+    }
+  }).observe(document.body,{childList:true,subtree:true});
+
   /*AUTOCHECK*/
   /*EDITOR*/
 
@@ -441,7 +471,7 @@
     }
   }
 
-  window.rbWeb = {projects, detail, inbox, startProject, pinButton};
+  window.rbWeb = {hasPlugin:name=>chartRenderers.has(name), projects, detail, inbox, startProject, pinButton};
   $('stamp').textContent = '本机服务';
   const connect = document.createElement('a');
   connect.className = 'action-button';
@@ -455,5 +485,6 @@
       $('stamp').textContent = error.message;
     }
   }));
+  /*QUESTIONS*/
   route();
 })();

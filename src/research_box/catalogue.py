@@ -5,7 +5,7 @@ import re
 from .admission import Box as LegacyBox, KINDS, NEXT, norm
 from .validation import (ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, DOCUMENT_FIELDS,
                         EDIT_FIELDS, LOCATION_HINT, LOCATION_STATES, MENTION_FIELDS, ROLES, RUN_ID,
-                        SKILL_ACTIONS, Rejected, address, check_body, check_date, check_images,
+                        SKILL_ACTIONS, Rejected, address, check_body, check_date, check_files,
                         check_location, document_fields, ensure, mentions, positive, set_body, short, validate)
 
 
@@ -38,15 +38,15 @@ def change_report(section, req, who):
     report = {} if creating else report_at(section, number)
     ensure(not creating or "title" in req, "INVALID_FIELD", "新增报告需要 title")
     ensure(not creating or "location" in req or "markdown" in req, "INVALID_FIELD", "请提供 location 或 markdown")
-    ensure(not req.get("save") or ("location" in req and not req.keys() & {"markdown", "images"}),
-           "INVALID_FIELD", "save:true 需要本次 location，不同时传 markdown 或 images")
+    ensure(not req.get("save") or ("location" in req and not req.keys() & {"markdown", "images", "files"}),
+           "INVALID_FIELD", "save:true 需要本次 location，不同时传 markdown、images 或 files")
     ensure(not ("markdown" in req and "location" in req), "INVALID_FIELD", "markdown 和 location 二选一")
     ensure(not ("location" in req and "markdown" in report and not req.get("save")),
            "INVALID_FIELD", "重新导入已存报告请提供 save:true")
-    ensure("images" not in req or "markdown" in req or "markdown" in report,
+    ensure(not req.keys() & {"images", "files"} or "markdown" in req or "markdown" in report,
            "INVALID_FIELD", "位置型报告需要先提供正文")
     changes = {k: req[k] for k in ("title", "location", "summary", "markdown") if k in req}
-    ensure(creating or req.get("save") or "images" in req or any(report.get(k) != v for k, v in changes.items()),
+    ensure(creating or req.get("save") or req.keys() & {"images", "files"} or any(report.get(k) != v for k, v in changes.items()),
            "DUPLICATE", "报告没有变化")
     title = req.get("title", report.get("title"))
     location = req.get("location", report.get("location"))
@@ -337,7 +337,7 @@ class Box(LegacyBox):
         elif op == "edit":
             old_title, old_section = row["title"], section.copy()
             self.edit(row, section, req["changes"], at, who)
-            ensure(old_title != row["title"] or old_section != section or "images" in req["changes"],
+            ensure(old_title != row["title"] or old_section != section or req["changes"].keys() & {"images", "files"},
                    "DUPLICATE", "记录没有变化", id=target)
         elif op == "location":
             self.save_location(row, req, at, who)
@@ -368,8 +368,8 @@ class Box(LegacyBox):
             ensure(not changes.keys() & DOCUMENT_FIELDS, "INVALID_FIELD", "请用 markdown 修改文档")
         changes = document_fields(changes)
         for name, content in changes.items():
-            if name == "images":
-                check_images(content)
+            if name in ("files", "images"):
+                check_files(name, content)
                 continue
             if name == "markdown":
                 continue
@@ -528,7 +528,7 @@ class Box(LegacyBox):
             section = self.sections[target]
             old = value(section, "状态")
             ensure(NEXT[old], "INVALID_STATE", "终态请用 edit 修订，重试请新增运行")
-            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff", "markdown", "images"},
+            ensure(req.keys() & {"state", "result", "inputs", "method", "body", "handoff", "markdown", "images", "files"},
                    "INVALID_FIELD", "update 至少提供一个业务字段")
             state = req.get("state", old)
             ensure(state == old or state in NEXT[old], "INVALID_STATE", f"禁止 {old} → {state}，重试请新增运行")
@@ -540,7 +540,7 @@ class Box(LegacyBox):
         input_text = value(section, "使用") if inputs is None else format_inputs(inputs)
         result = req.get("result", value(section, "结果"))
         if not creating:
-            ensure("images" in req or ("markdown" in req and req["markdown"] != section.get("markdown"))
+            ensure(req.keys() & {"images", "files"} or ("markdown" in req and req["markdown"] != section.get("markdown"))
                    or state != old or result != value(section, "结果") or method != value(section, "做法")
                    or inputs != section.get("inputs")
                    or ("body" in req and req["body"] != section.get("body_text"))

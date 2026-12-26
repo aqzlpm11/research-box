@@ -1,4 +1,4 @@
-"""Local, explicit image import. Replay and display never open an import source."""
+"""Local image and visualization import. Replay and display never open an import source."""
 import hashlib
 import io
 import os
@@ -7,7 +7,29 @@ import re
 import stat
 from urllib.parse import unquote
 
+from . import line
 from .validation import Rejected, check_body, ensure
+
+# Only bundled code can render files. A document supplies data, never executable code.
+PLUGINS = {"line": line}
+
+
+def installed(web):
+    return {name: module for name, module in PLUGINS.items() if (web / (name + ".js")).is_file()}
+
+
+def plugin_name(path):
+    match = re.search(r"\.([A-Za-z][A-Za-z0-9_-]*)\.json$", path)
+    return match[1] if match else None
+
+
+def plugin_for(path):
+    name = plugin_name(path)
+    ensure(name in PLUGINS, "INVALID_FIELD",
+           f"{path} 缺少可视化插件 {name}" if name else f"{path} 请使用 图名.插件名.json",
+           field="files." + path)
+    return PLUGINS[name]
+
 
 MIB = 1024 * 1024
 IMAGE_LIMIT = 16 * MIB
@@ -35,6 +57,9 @@ def local_file(path, limit, field, storage):
         with path.open("rb") as stream:
             ensure(os.path.samestat(info, os.fstat(stream.fileno())), "INVALID_FIELD", error, field=field)
             content = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+            ensure(os.path.samestat(after, path.lstat()) and info.st_size == after.st_size
+                   and info.st_mtime_ns == after.st_mtime_ns, "INVALID_FIELD", "读取期间源文件发生变化", field=field)
     except OSError:
         raise Rejected("INVALID_FIELD", error, field=field) from None
     ensure(len(content) <= limit, "INVALID_FIELD", f"文件超过 {limit // MIB} MiB", field=field)
@@ -108,22 +133,37 @@ def stored(storage, item):
                 return data
     except OSError:
         pass
+    if item.get("type"):
+        raise Rejected("UNKNOWN_REF", "已存数据缺失或损坏：" + item["path"], field="file")
     raise Rejected("UNKNOWN_REF", "已存图片缺失或损坏：" + item["path"], field="image")
 
 
-def manifest(storage, doc):
+def manifest(storage, doc, *, files=False):
     result = []
     for entry in doc.get("figures", []):
+        if bool(entry.get("type")) != files:
+            continue
         try:
             available = blob_path(storage, entry["digest"]).is_file()
         except (OSError, Rejected):
             available = False
-        result.append(dict(path=entry["path"], alt=entry["alt"], mime=entry["mime"], available=available))
+        public = {k: v for k, v in entry.items() if k not in ("digest", "caption")}
+        if files:
+            name = plugin_name(entry["path"])
+            public.update(plugin=name, supported=name in PLUGINS)
+        result.append(dict(public, available=available))
     return result
 
 
 def prepare(storage, doc, previous, fields):
-    sources = fields.get("images", {})
+    # Enforce the new convention at import only, never during historical replay.
+    for name in ("images", "files"):
+        for path in fields.get(name, {}):
+            if name == "files":
+                plugin_for(path)
+            else:
+                ensure(not plugin_name(path), "INVALID_FIELD", "可视化数据用 files，普通图片用 images", field=name)
+    sources = fields.get("images", {}) | fields.get("files", {})
     source = None
     if fields.get("save"):
         source = Path(fields["location"])
@@ -138,27 +178,34 @@ def prepare(storage, doc, previous, fields):
     old = {entry["path"]: entry for entry in doc.get("figures", [])}
     missing = set(nodes(previous)) - old.keys() if previous and not source else set()
     for key in sources:
-        ensure(key in current, "INVALID_FIELD", "正文未引用图片 " + key, field="images." + key)
-    ensure(len(current) <= 64, "INVALID_FIELD", "每份文档最多 64 张不同图片")
+        field = "files." if key in fields.get("files", {}) else "images."
+        ensure(key in current, "INVALID_FIELD", "正文未引用随文文件 " + key, field=field + key)
+    ensure(len(current) <= 64, "INVALID_FIELD", "每份文档最多 64 个不同随文文件")
     figures, blobs = [], {}
     total = 0
     for key, meta in current.items():
         if key in missing and key not in sources:
             continue
-        field = "images." + key
+        plugin = plugin_name(key)
+        field = ("files." if plugin else "images.") + key
         ensure(0 < len(key) <= 500 and key.isprintable() and not re.search(r"[:\\?#]", key)
                and not any(p in ("", "..") for p in key.split("/")) and not key.endswith("/."),
-               "INVALID_FIELD", "图片请使用文档内相对名字，例如 figs/loss.png", field=field)
+               "INVALID_FIELD", "随文文件请使用文档内相对名字，例如 figs/loss.png", field=field)
         if source or key in sources:
+            handler = plugin_for(key) if plugin else None
             path = source.parent / key if source else Path(sources[key])
             content = local_file(path, IMAGE_LIMIT, field, storage)
             total += len(content)
-            ensure(total <= 64 * MIB, "INVALID_FIELD", "本次图片合计超过 64 MiB", field=field)
+            ensure(total <= 64 * MIB, "INVALID_FIELD", "本次随文文件合计超过 64 MiB", field=field)
             digest = hashlib.sha256(content).hexdigest()
-            meta.update(digest=digest, mime=mime_type(content, field))
+            meta["digest"] = digest
+            if handler:
+                meta.update(type=plugin, **handler.summary(handler.parse(content, key)))
+            else:
+                meta["mime"] = mime_type(content, field)
             blobs[digest] = content
         else:
-            ensure(key in old, "INVALID_FIELD", "请用 images 提供新图 " + key, field=field)
-            meta.update(digest=old[key]["digest"], mime=old[key]["mime"])
+            ensure(key in old, "INVALID_FIELD", "请提供随文文件 " + key, field=field)
+            meta = dict(old[key], **meta)
         figures.append(meta)
     return dict(figures=figures, **({"markdown": doc["markdown"]} if source else {})), blobs

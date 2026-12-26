@@ -1,0 +1,272 @@
+"""Temporary library acceptance for line charts and owner-only page questions."""
+import json
+import shutil
+import subprocess
+import sys
+from unittest.mock import patch
+
+import rb
+from src.research_box import autocheck, report_files
+from .service_fixture import ServiceFixture
+
+CURVE = {"x": "step", "y": "Loss", "series": {
+    "基线": [[0, 2.40], [500, 1.25], [1000, 0.91], [1500, 0.92]],
+    "增强": [[0, 2.38], [400, 1.32], [1000, 0.84], [1500, 0.88]]}}
+PATH = "figs/valid.line.json"
+DOC = """# 验证集对照
+
+增强组在**全量**[测试集](https://example.invalid)上更好。
+
+![验证集 Loss](figs/valid.line.json)
+
+|模型|实测|
+|---|---|
+|增强|0.84|
+
+![样本](figs/img.png)
+"""
+
+
+class LineQuestions(ServiceFixture):
+    def setUp(self):
+        super().setUp()
+        self.open_project()
+        env = self.environment()
+        self.send("experiment", project=self.project, markdown="# 验证集对照实验\n\n同一验证集、同一计算口径。")
+        self.send("run", rev=1, target="E001", inputs=[env], state="进行中", markdown="# 训练记录")
+        self.run_id = "E001/R1"
+        self.source = self.workspace / "source"
+        (self.source / "figs").mkdir(parents=True)
+        self.file = self.source / PATH
+        self.file.write_bytes(rb.dump(CURVE).encode())
+        self.image = self.source / "figs/img.png"
+        self.fixture_image(self.image, "blue")
+        self.doc = self.source / "report.md"
+        self.doc.write_bytes(DOC.encode())
+        self.send("report", target=self.run_id, title="验证集对照", location=str(self.doc), save=True, rev=2)
+        self.where = dict(id=self.run_id, item=1, rev=3)
+        self.anchor = dict(kind="line", metric="Loss", path=PATH, series="增强", axis="step", x=1000, value=0.84)
+        self.req = dict(request_id="q1", project=self.project, target=self.run_id, rev=3, item=1,
+                        anchor=self.anchor, question="这个点用的是什么验证集？")
+
+    def post(self, action="add", status=200, **body):
+        h = self.harness
+        result = h.json_request("POST", "/api/owner/questions/"+action, body or self.req,
+                                {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie})
+        self.assertEqual(result[0], status, result[2])
+        return result[2]
+
+    def tool(self, name="show", **args):
+        return self.harness.tool_ok(name, args)[0]
+
+    def inbox(self, **args):
+        return self.tool("inbox", kind="question", **args)["questions"]
+
+    def stdio(self, name, **args):
+        self.copy_runtime()
+        call = dict(jsonrpc="2.0", method="tools/call", params=dict(name=name, arguments=args), id=1)
+        proc = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
+                              input=rb.dump(call)+"\n", encoding="utf-8", cwd=self.workspace,
+                              check=True, timeout=20, capture_output=True)
+        return json.loads(proc.stdout)["result"]["structuredContent"]
+
+    def test_line_plugin(self):
+        info = self.tool("describe")["plugins"]["line"]
+        self.assertEqual(info["extension"], ".line.json")
+        self.assertNotIn("aliases", info)
+        self.assertEqual(self.tool(**self.where, file=PATH)["y"], "Loss")
+        key = "figs/score.line.json"
+        data = dict(x="温度", y="准确率", smooth=0.6, series={"模型": [[-1, 0.2], [1, 0.3], [2, None], [3, 0.9]]})
+        self.file.write_bytes(rb.dump(data).encode())
+        self.send("report", target=self.run_id, rev=3, title="温度扫描",
+                  markdown="![对照]("+key+")", files={key: str(self.file)})
+        args = dict(id=self.run_id, item=2, rev=4)
+        entry = self.tool(**args)["files"][0]
+        self.assertTrue(entry["supported"])
+        self.assertEqual(entry["plugin"], "line")
+        self.assertNotIn("0.3", rb.dump(entry))
+        result = self.tool(**args, file=key)
+        self.assertEqual(result, self.stdio("show", **args, file=key))
+        self.assertEqual(result["series"]["模型"]["points"], data["series"]["模型"])
+        self.assertEqual((result["x"], result["y"], result["smooth"]), ("温度", "准确率", 0.6))
+        anchor = dict(kind="line", path=key, axis="温度", metric="准确率", series="模型", x=1, value=0.3)
+        self.post(**dict(self.req, rev=4, item=2, anchor=anchor))
+        self.post(status=400, **dict(self.req, request_id="smooth", rev=4, item=2, anchor=dict(anchor, value=0.2625)))
+        script = self.root / "src/web/line.js"
+        script.rename(script.with_suffix(".disabled"))
+        self.assertNotIn("line", self.tool("describe")["plugins"])
+        self.assertNotIn("line", self.stdio("describe")["plugins"])
+        with patch.dict(report_files.PLUGINS, clear=True):
+            self.assertNotIn("line", self.tool("describe")["plugins"])
+            self.assertFalse(self.tool(**args)["files"][0]["supported"])
+            raw = self.harness.request("GET", "/api/file?id=E001/R1&item=2&rev=4&file="+key)
+            self.assertEqual(raw[2].encode(), self.file.read_bytes())
+            self.assertTrue(self.harness.tool_call("show", dict(args, file=key))[1])
+
+    def test_missing_plugin_and_settings(self):
+        req = dict(op="report", target=self.run_id, title="测试", rev=3, request_id="missing",
+                   markdown="![分布](scores.histogram.json)", files={"scores.histogram.json": str(self.file)})
+        with patch.object(report_files, "local_file", side_effect=AssertionError):
+            error, failed, _ = self.harness.tool_call("submit", req)
+        self.assertTrue(failed)
+        self.assertIn("缺少可视化插件 histogram", rb.dump(error))
+        with patch.object(report_files, "local_file", side_effect=AssertionError):
+            old = dict(req, request_id="old", markdown="![图](a.loss.json)", files={"a.loss.json": str(self.file)})
+            error, failed, _ = self.harness.tool_call("submit", old)
+            self.assertTrue(failed)
+            self.assertIn("缺少可视化插件 loss", rb.dump(error))
+        for extra in (dict(smooth=True), dict(smooth=-0.1), dict(smooth=1), dict(y=""), dict(x=[])):
+            self.file.write_bytes(rb.dump(dict(CURVE, **extra)).encode())
+            self.reject("INVALID_FIELD", op="report", target=self.run_id, rev=3, item=1, files={PATH: str(self.file)})
+        self.assertEqual(self.tool(id=self.run_id)["rev"], 3)
+
+    def test_mixed_import_and_paging(self):
+        report = self.tool(**self.where)
+        self.assertEqual(len(report["images"]), 1)
+        self.assertEqual(report["files"][0]["series"][1], dict(name="增强", count=4, last=[1500, 0.88]))
+        self.assertNotIn("1.32", rb.dump(report))
+        self.assertNotIn("digest", rb.dump(report))
+        self.assertEqual(self.tool("describe"), self.stdio("describe"))
+        pages = []
+        for offset in (0, 2):
+            args = dict(self.where, file=PATH, offset=offset, limit=2)
+            result = self.tool(**args)
+            self.assertEqual(result, self.stdio("show", **args))
+            self.assertNotIn("location", result)
+            self.assertEqual(result["series"]["增强"]["has_more"], offset == 0)
+            pages.extend(result["series"]["增强"]["points"])
+        self.assertEqual(pages, CURVE["series"]["增强"])
+        for extra in (dict(image=PATH), dict(file=PATH, image=PATH), dict(limit=2), dict(file=PATH, limit=1001),
+                      dict(file="figs/img.png"), dict(file=PATH, project="乙")):
+            self.assertTrue(self.harness.tool_call("show", dict(self.where, **extra))[1])
+        raw = self.harness.request("GET", "/api/file?id=E001/R1&item=1&rev=3&file="+PATH)
+        self.assertEqual(raw[2].encode(), self.file.read_bytes())
+        self.assertEqual(self.harness.request("GET", "/api/file?id=E001&rev=3&file="+PATH)[0], 404)
+
+    def test_revisions(self):
+        data = {"series": {"孤点": [[0, None], [1, 2]]}}
+        self.file.write_bytes(rb.dump(data).encode())
+        mapping = {PATH: str(self.file)}
+        self.send("update", target=self.run_id, rev=3, markdown="# 一次\n![图]("+PATH+")", files=mapping)
+        self.assertEqual(self.tool(id=self.run_id, file=PATH)["series"]["孤点"]["total"], 2)
+        self.send("report", target=self.run_id, item=1, rev=4, markdown=DOC+"补充")
+        self.post()
+        self.send("report", target=self.run_id, item=1, rev=5, files=mapping)
+        shutil.rmtree(self.source)
+        self.assertTrue(self.inbox()[0]["replaced"])
+        self.assertEqual(self.tool(**self.where, file=PATH)["series"]["增强"]["total"], 4)
+        self.assertEqual(self.tool(id=self.run_id, rev=5, item=1)["files"][0]["series"][0]["name"], "基线")
+        self.send("report", target=self.run_id, item=1, rev=6, markdown="已移除")
+        self.assertEqual(self.tool(id=self.run_id, item=1)["files"], [])
+        self.assertEqual(self.tool(id=self.run_id, rev=6, item=1, file=PATH)["x"], "step")
+
+    def test_curve_review_binds_content(self):
+        base = rb.data_dir()
+        rb.atomic(base / autocheck.MODELS, rb.dump(dict(fake=dict(model="review", url="http://127.0.0.1:9/chat"))))
+        policy = dict(autocheck.policy_at(base), mode="advisory", model="fake")
+        autocheck.settings(base, policy, rb.atomic)
+        req = dict(request_id="review-curve", op="report", target=self.run_id, rev=3, item=1,
+                   files={PATH: str(self.file)})
+        denial = rb.dump(dict(decision="reject", issues=[
+            dict(rule_id="AC03", field="files", reason="缺少说明", suggestion="解释差异")]))
+        with patch.object(autocheck, "chat", return_value=denial) as check:
+            for value in (1.323456, 1.323457):
+                data = json.loads(rb.dump(CURVE))
+                data["series"]["增强"][1][1] = value
+                self.file.write_bytes(rb.dump(data).encode())
+                response, failed, _ = self.harness.tool_call("submit", req)
+                self.assertTrue(failed)
+                self.assertEqual(response["error"]["code"], "AUTOCHECK_REJECTED")
+                context = str(check.call_args.args[1])
+                self.assertNotIn(str(value), context)
+                self.assertNotIn(self.workspace.name, context)
+                self.assertIn("增强", context)
+                req["skip_autocheck"] = True
+            self.tool("submit", **req)
+            self.tool("submit", **req)
+            self.assertEqual(check.call_count, 2)
+        self.assertEqual(self.tool(id=self.run_id)["rev"], 4)
+
+    def test_multi_curve_asset(self):
+        other = self.source / "long.line.json"
+        points = [[i, 9 if i == 700 else 1] for i in range(1001)]
+        other.write_bytes(rb.dump(dict(x="epoch", series={"尖峰": points})).encode())
+        self.send("asset", project=self.project, kind="环境", markdown="# 对比\n![甲]("+PATH+")\n![乙](long.line.json)",
+                  files={PATH: str(self.file), other.name: str(other)})
+        self.assertEqual(len(self.tool(id="A002")["files"]), 2)
+        args = dict(id="A002", file=other.name)
+        self.assertEqual(len(self.tool(**args)["series"]["尖峰"]["points"]), 200)
+        pages = [self.tool(**args, offset=i, limit=1000)["series"]["尖峰"]["points"] for i in (0, 1000)]
+        self.assertEqual(pages[0]+pages[1], points)
+
+    def test_invalid_line_atomic(self):
+        req = dict(op="report", target=self.run_id, rev=3, item=1, files={PATH:str(self.file)})
+        before = list((rb.data_dir() / "images").iterdir())
+        with patch.object(report_files.os, "fstat", side_effect=[self.file.stat(), self.image.stat()]):
+            with self.assertRaisesRegex(rb.Rejected, "发生变化"):
+                report_files.local_file(self.file, 4096, "files", rb.data_dir())
+        for source in ("{", '{"series":{"a":[[0,1]],"a":[[1,2]]}}', '{"series":{"a":[[0,1e999]]}}',
+                       '{"series":{"a":[[0,NaN]]}}', '{"series":{"a":[[0,null]]}}',
+                       '{"series":{"a":[[1,0],[1,2]]}}', '{"series":{"a":[[false,1]]}}',
+                       '{"series":{"a":[[2,1],[1,1]]}}', '{"series":{"a":[[1,1]]},"script":"x"}'):
+            self.file.write_bytes(source.encode())
+            self.reject("INVALID_FIELD", **req)
+        for path in ("../invalid.line.json", "https://example.invalid/test.line.json", "missing.line.json"):
+            self.reject("INVALID_FIELD", op="edit", target="E001", rev=3, changes={"markdown":"![x]("+path+")"})
+        with patch.object(report_files, "local_file", side_effect=AssertionError):
+            self.send("edit", target="E001", rev=3, changes=dict(markdown="~~~\n![图](a.line.json)\n~~~\n[图](a.line.json)"))
+        self.assertEqual(before, list((rb.data_dir() / "images").iterdir()))
+
+    def test_questions_and_transfer(self):
+        history = rb.data_dir() / rb.LOG
+        old = history.read_bytes()
+        offline = (rb.data_dir() / "index.html").read_bytes()
+        self.assertEqual(self.harness.json_request("POST", "/api/owner/questions/add", self.req)[0], 403)
+        with patch.object(autocheck, "admit", side_effect=AssertionError):
+            self.assertEqual(self.post(), self.post())
+            self.post(request_id="q2", **{k:v for k,v in self.req.items() if k!="request_id"})
+            self.post(status=409, **dict(self.req, question="不同内容"))
+            self.post(status=400, **dict(self.req, request_id="bad", anchor=dict(self.anchor, value=0.85)))
+            self.post(status=400, **dict(self.req, request_id="null", anchor=dict(self.anchor, value=None)))
+            self.post(status=404, **dict(self.req, request_id="item", item=2))
+            self.post(status=404, **dict(self.req, request_id="rev", rev=1))
+        questions = self.stdio("inbox", kind="question", project=self.project)["questions"]
+        self.assertEqual(questions, self.inbox(target="E001"))
+        self.assertEqual([q["id"] for q in questions], ["Q002","Q001"])
+        self.assertFalse(self.inbox(target="E001", item=1))
+        q = questions[0]
+        doc = dict(id=q["target"], rev=q["rev"], item=q["item"])
+        data = self.stdio("show", **doc, file=q["anchor"]["path"])
+        self.assertIn([1000,0.84],data["series"]["增强"]["points"])
+        self.assertEqual(self.stdio("show", id=q["target"])["rev"], 3)
+        self.assertEqual(self.post("remove", request_id="r", id="Q002"), self.post("remove", request_id="r", id="Q002"))
+        self.assertFalse(self.post("remove", request_id="r2", id="Q002")["changed"])
+        self.assertEqual(len(self.inbox()),1)
+        self.assertIn("removed_at", self.inbox(id="Q002", status="全部")[0])
+        self.assertEqual(self.tool("inbox")["suggestions"], [])
+        self.assertEqual(history.read_bytes(), old)
+        self.assertEqual((rb.data_dir()/"index.html").read_bytes(), offline)
+        self.assertNotIn("标问题", offline.decode())
+
+    def test_original_attachment(self):
+        self.send("attach", target=self.run_id, rev=3, name="参数", type="document", location="lab:/exports")
+        self.post(**dict(self.req, item=2, rev=4, anchor=dict(kind="field", label="位置", quote="lab:/exports")))
+        response = self.harness.request("GET", "/api/document?id=E001/R1&item=2&rev=4")
+        self.assertEqual(response[0], 200)
+        self.assertEqual(json.loads(response[2])["attachment"]["name"], "参数")
+        self.assertTrue(self.harness.tool_call("show", dict(id=self.run_id, item=2, rev=4))[1])
+
+    def test_isolation(self):
+        self.harness.owner("project",project="乙")
+        self.post()
+        self.post(request_id="page", page="工具改进建议", anchor=dict(kind="page",label="按钮"),question="这个按钮？")
+        self.assertEqual(len(self.inbox(page_only=True)),1)
+        self.assertEqual(self.inbox(project="乙"),[])
+        for args in ({},dict(project="乙",target=self.run_id),dict(page_only=True,project=self.project)):
+            self.assertTrue(self.harness.tool_call("inbox",dict(kind="question",**args))[1])
+        self.assertTrue(self.harness.tool_call("submit",dict(op="remove",request_id="x",id="Q001"))[1])
+        self.send("delete",target="E001",rev=3)
+        self.assertFalse(self.inbox(project=self.project))
+        self.assertTrue(self.inbox(project=self.project,status="全部")[0]["deleted"])
+        self.send("restore",target="E001",rev=4)
+        self.assertEqual(len(self.inbox(target=self.run_id,item=1,query="增强")),1)

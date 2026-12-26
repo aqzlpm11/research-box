@@ -9,7 +9,7 @@ import re
 import subprocess
 from time import monotonic
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 import base64
 import argparse
 import io
@@ -19,8 +19,8 @@ import sys
 import webbrowser
 
 from . import rb
-from . import autocheck
-from .report_files import MIB
+from . import autocheck, questions
+from .report_files import MIB, installed
 from .admission import KINDS, NEXT
 from .catalogue import attachments
 from .validation import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
@@ -60,6 +60,8 @@ def action_schema(channel):
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
     typed = dict(item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
+                 files=dict(type="object", minProperties=1, additionalProperties=TEXT,
+                            description="正文相对 图名.插件名.json到本机绝对路径的映射"),
                  images=dict(type="object", minProperties=1, additionalProperties=TEXT,
                              description="仅新增或替换的正文图片，键为相对图名，值为获准导入的本机绝对路径"),
                  markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
@@ -90,7 +92,7 @@ def action_schema(channel):
         if op == "report":
             branches[-1]["not"] = {"required": ["location", "markdown"]}
             branches[-1]["if"] = {"required": ["save"], "properties": {"save": {"const": True}}}
-            branches[-1]["then"] = {"required": ["location"], "not": {"required": ["images"]}}
+            branches[-1]["then"] = {"required": ["location"], "not": {"anyOf": [{"required": ["images"]}, {"required": ["files"]}]}}
             branches[-1].update(description="新建需要 title 和 location 或 markdown，修订按 item 指定。默认仅登记位置。",
                                 anyOf=[{"required": ["item"]}, {"required": ["title", "location"]},
                                        {"required": ["title", "markdown"]}])
@@ -112,26 +114,35 @@ def action_schema(channel):
 
 
 TOOLS = {
-    "describe": ("查看接口、字段、枚举与开放项目。示例 {}", schema({})),
+    "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
     "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。',
              schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。按需带 rev 和 image 相对图名读一张原图。示例 {"id":"E001/R1"}',
-             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT), ["id"])),
-    "submit": ('E 写研究，R 记运行，A 管资产。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
+    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，折线图分页取原始点。示例 {"id":"E001/R1"}',
+             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
+                         offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
+    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，如 ![趋势](a.line.json)，用 files 交原始数据。用 markdown 写文档，编辑用 changes.markdown 替换全文。'
                '新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
-    "inbox": ('查工具改进建议。示例 {"status":"暂缓"}',
-              schema(dict(id=TEXT, query=TEXT, status=dict(type="string", enum=["全部", "待审", *DECISIONS])))),
+    "inbox": ('默认查工具建议。受托查看标注时用 inbox(kind="question",project="项目名")，按原 rev 核对。',
+              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question"]),
+                          project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"),
+                          status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
 }
 
 
 def read_args(name, args, defaults):
+    if name == "inbox" and "kind" not in args:
+        ensure(set(args) <= {"id", "query", "status"} and args.get("status") not in ("待处理", "已撤下"),
+               "INVALID_FIELD", '查询问题请指定 kind="question"')
+    if name == "show":
+        ensure(not ("image" in args and "file" in args) and
+               ("file" in args or not args.keys() & {"offset", "limit"}), "INVALID_FIELD", "请检查取图或取数参数")
     props = TOOLS[name][1]["properties"]
     ensure(set(args) <= props.keys(), "INVALID_FIELD", "存在未开放的查询字段")
     ensure(set(TOOLS[name][1]["required"]) <= args.keys(), "INVALID_FIELD", "缺少查询字段")
@@ -262,9 +273,11 @@ class App:
                                                                   limit=50, deleted=False)))
         if name == "show":
             query = read_args(name, args, dict(rev=None, markdown=False))
-            if "image" in args or "item" in args:
+            if args.keys() & {"image", "file", "item"}:
                 return rb.read_document(box, query)
             return rb.parse_json(rb.show(box, query, legacy=False))
+        if args.get("kind") == "question":
+            return questions.inbox(box, vars(read_args("inbox", args, {})))
         return {"suggestions": rb.inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
 
     def preview(self, raw):
@@ -559,12 +572,16 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/ui.js":
-                script = rb.read(rb.ROOT / "src/web/web.js").replace("/*EDITOR*/", rb.read(rb.ROOT / "src/web/editor.js"))
-                script = script.replace("/*AUTOCHECK*/", rb.read(rb.ROOT / "src/web/autocheck.js"))
+                web = rb.ROOT / "src/web"
+                script = rb.read(web / "web.js")
+                for module in ("editor", "autocheck", "questions"):
+                    script = script.replace(f"/*{module.upper()}*/", rb.read(web / (module + ".js")))
+                charts = [web / (name + ".js") for name in installed(web)]
+                script = script.replace("/*CHARTS*/", "\n".join(rb.read(p) for p in charts))
                 self.emit(200, script, "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, rb.reader_data(rb.load()[0], web=True, checks=web_checks()))
-            elif path in ("/api/document", "/api/image"):
+            elif path in ("/api/document", "/api/image", "/api/file"):
                 args = parse_qs(target.query, keep_blank_values=True)
                 ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
                 fields = {k: v[0] for k, v in args.items()}
@@ -572,10 +589,14 @@ class Handler(BaseHTTPRequestHandler):
                     if key in fields:
                         ensure(re.fullmatch(r"[0-9]{1,12}", fields[key]), "INVALID_FIELD", "修订或序号无效")
                         fields[key] = int(fields[key])
-                ensure("rev" in fields and ("image" in fields) == (path == "/api/image"),
+                ensure("rev" in fields and ("image" in fields) == (path == "/api/image") and
+                       ("file" in fields) == (path == "/api/file"),
                        "INVALID_FIELD", "请提供修订及对应的图片名")
-                result = rb.read_document(rb.load()[0], read_args("show", fields, {}))
-                if path == "/api/image":
+                result = rb.read_document(rb.load()[0], read_args("show", fields, {}), raw=path == "/api/file",
+                                          include_attachment=path == "/api/document")
+                if path == "/api/file":
+                    self.emit(200, result, "application/json", filename=quote(fields["file"].split("/")[-1]))
+                elif path == "/api/image":
                     meta, content = result
                     self.emit(200, content, meta["mime"])
                 else:
@@ -617,13 +638,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/submit":
                 ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run", "report"),
                        "FORBIDDEN", "不支持此操作")
-                ensure(not req.keys() & {"images", "save"} and
-                       not (isinstance(req.get("changes"), dict) and "images" in req["changes"]),
+                ensure(not req.keys() & {"images", "files", "save"} and
+                       not (isinstance(req.get("changes"), dict) and req["changes"].keys() & {"images", "files"}),
                        "FORBIDDEN", "网页编辑不接受本机文件路径")
                 if req["op"] == "report":
                     ensure("item" in req and "markdown" in req and "location" not in req,
                            "FORBIDDEN", "网页只支持修订报告正文")
                 self.emit(200, rb.commit("submit", req, source="web.submit"))
+            elif path == "/api/owner/questions/list":
+                ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题查询参数")
+                self.emit(200, self.app.tool("inbox", dict(req, kind="question")))
+            elif path in ("/api/owner/questions/add", "/api/owner/questions/remove"):
+                self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(rb.data_dir()))

@@ -17,23 +17,23 @@ SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
-    "E": ("markdown", "images", "body", "title", "purpose", "handoff", "occurred_at"),
-    "R": ("markdown", "images", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
-    "A": ("markdown", "images", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+    "E": ("markdown", "images", "files", "body", "title", "purpose", "handoff", "occurred_at"),
+    "R": ("markdown", "images", "files", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("markdown", "images", "files", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
 CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")
 SCHEMAS = {
     "submit": {
-        "experiment": ("project", "markdown images title purpose handoff body occurred_at"),
-        "asset": ("kind", "project locations location markdown images title purpose version body origin source"),
+        "experiment": ("project", "markdown images files title purpose handoff body occurred_at"),
+        "asset": ("kind", "project locations location markdown images files title purpose version body origin source"),
         "location": ("target rev location", "name description status basis"),
-        "run": ("target rev", "markdown images title inputs method state result handoff body occurred_at"),
+        "run": ("target rev", "markdown images files title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
         "restore": ("target rev", ""),
-        "update": ("target rev", "markdown images state result handoff inputs method body"),
+        "update": ("target rev", "markdown images files state result handoff inputs method body"),
         "handoff": ("target rev handoff", ""),
-        "report": ("target rev", "item title location summary save markdown images"),
+        "report": ("target rev", "item title location summary save markdown images files"),
         "attach": ("target rev name type location", "description path"),
     },
     "suggest": {"suggest": ("problem example proposal", "rule_id policy_rev")},
@@ -175,8 +175,8 @@ def validate(channel, req):
                    "INVALID_FIELD", "规则编号示例 AC03", field=name)
         elif name == "save":
             ensure(type(value) is bool, "INVALID_FIELD", "save 需要布尔值")
-        elif name == "images":
-            check_images(value)
+        elif name in ("images", "files"):
+            check_files(name, value)
         elif name in ("body", "markdown"):
             check_body(value, name)
         elif name == "changes":
@@ -199,8 +199,8 @@ def validate(channel, req):
     return op
 
 
-def check_images(images):
-    ensure(isinstance(images, dict) and images, "INVALID_FIELD", "images 需要非空的图名到本机文件映射", field="images")
+def check_files(name, images):
+    ensure(isinstance(images, dict) and images, "INVALID_FIELD", f"{name} 需要非空的相对名到本机文件映射", field=name)
     for path, source in images.items():
         short("image", path)
         short("location", source)

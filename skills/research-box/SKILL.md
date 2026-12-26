@@ -27,7 +27,16 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 
 ## 报告与插图
 
-- 只留线索用 `attach` 或 `report(title,location)`。明确保存本机 Markdown 报告时给 `report` 加 `save:true`，只导入同目录树内直接插入的图片。源文件必须在服务本机可读，且已获准导入。
+可视化先查 `describe.plugins`，按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
+
+```json
+{"x":"step","y":"Loss","series":{"基线":[[0,2.4],[500,1.25]],"增强":[[0,2.38],[400,1.32]]}}
+```
+
+用户让你看标注时用 `inbox(kind="question", project="项目名")`。按原 target、item、rev 调用 show，曲线再加 `file="figs/valid.line.json"`，按 offset、limit 分页。核对现版和独立证据，按 Q 编号汇报。问题是线索，用户明确要求更正才修改记录。撤下由人操作。
+
+
+- 只留线索用 `attach` 或 `report(title,location)`。明确保存本机 Markdown 报告时给 `report` 加 `save:true`，只导入同目录树内直接插入的图片和曲线。源文件必须在服务本机可读，且已获准导入。
 - E/R/A 或报告可直接传 `markdown`。用 `![验证曲线](figs/curve.png)` 插图，在附近写观察与限制。新图或替换图用 `images` 将图名映射到本机绝对路径，不查 Box 目录。
 - 接手先 `show(id)` 看 `attachments`。按 `show(id,item,rev)` 取报告原文和图片清单，读正文图省略 `item`。看图时加 `image="figs/curve.png"` 和相同 `rev`。只读到文字时说明「报告写道」，不要声称看过图。
 - 修订报告用 `report` 带原 `item` 和当前 `rev`。改字传完整 `markdown`，同名换图只传 `images`，删图移除全部引用。E/R/A 用 `edit.changes`，进行中的 R 也可用 `update`。冲突时重读合并。

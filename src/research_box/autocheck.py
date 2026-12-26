@@ -224,17 +224,18 @@ def material(req, project, section, prior, document):
     op = req["op"]
     changes = req.get("changes", req)
     fields = {k: v for k, v in changes.items()
-              if k not in ("op", "request_id", "images", "target", "project", "actor", "rev", "save")}
+              if k not in ("op", "request_id", "images", "files", "target", "project", "actor", "rev", "save")}
     if op in ("report", "attach") and "location" in fields:
         fields.pop("location")
         fields["has_location"] = True
     if changes.get("save"):
         fields["markdown"] = document["markdown"]
-    if changes.get("images") or changes.get("save"):
-        fields["images"] = [dict(path=f["path"], alt=f["alt"]) for f in document["figures"]
-                            if changes.get("save") or f["path"] in changes["images"]]
+    for figure in (document or {}).get("figures", []):
+        key = "files" if figure.get("type") else "images"
+        if changes.get("save") or figure["path"] in changes.get(key, {}):
+            fields.setdefault(key, []).append({k: v for k, v in figure.items() if k not in ("digest", "caption", "mime")})
     data = dict(op=op, target=req.get("target"), project=project, changes=fields)
-    if op in ("experiment", "run", "asset", "update", "edit", "handoff") and set(changes) != {"images"}:
+    if op in ("experiment", "run", "asset", "update", "edit", "handoff") and not set(changes) <= {"images", "files"}:
         data["after"] = snapshot(section)
         data["before"] = {k: v for k, v in prior.items()
                           if k not in ("markdown", "body_text") and data["after"].get(k) != v}

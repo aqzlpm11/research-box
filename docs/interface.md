@@ -508,3 +508,13 @@ HTTP 与 stdio 可在同一库接续提交。网页与 MCP 不能共用跳过资
 ~~~json
 {"op":"asset","project":"口语识别","request_id":"env-pool-01","kind":"环境","markdown":"# 共享训练池"}
 ~~~
+
+## 随文可视化与页面问题
+
+E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `describe.plugins` 确定支持的插件、扩展名和示例。Markdown 图像节点指向相对 `图名.插件名.json`。当前折线图为 `.line.json`。首次提交提供相对名到获准读取的本机绝对路径的映射，或用 `report(save=true, location=...)` 直接导入文档和同目录树文件。参见[图表格式](loss-curves.md)。
+
+普通 show 的 files 清单包含 path、type、plugin、supported 和 available。折线图另含 x、y、smooth 和 series。每条摘要有 name、count（实测点数）和 last（最后的实测点）。`show(id="E013/R2",rev=6,item=1,file="figs/valid.line.json",offset=0,limit=200)` 按曲线名返回 series，每条含 points、total、has_more。offset 从 0 开始，limit 默认 200、最大 1000，按原数组下标独立切片，包含 null。普通正文省略 item。file 和 image 互斥。网页从该修订的 `/api/file` 下载原字节。
+
+受托查看问题时用 `inbox(kind="question",project="项目名")`，返回 questions 和 total。可按 query、id、target、item 和 status 筛选。默认只列待处理，另可选「已撤下」或「全部」。指定 E 包含其运行，指定 item 则仅限该目标。多项目时提供项目或明确 target，公共界面用 page_only=true。原 inbox() 仍只查工具建议。
+
+按 Q 的 target、rev 和可选 item 读取当时资料，再用最新修订核对。标注是线索，不自动修改记录。人通过工作台添加与撤下，MCP 只读。详见[标注约定](page-questions.md)。历史位于本机数据目录的 questions.jsonl，备份时一并保留，不进入科研账本或离线 HTML。
