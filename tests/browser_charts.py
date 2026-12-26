@@ -35,9 +35,10 @@ def main():
             cli("resize", "1400", "900")
             cli("run-code", "--filename=charts.js")
             questions = case.inbox()
-            case.assertEqual(len(questions), 10)
+            case.assertEqual(len(questions), 11)
+            case.assertIn(1.25, [q["anchor"].get("value") for q in questions])
             case.assertTrue(all(q["item"] == 3 and q["rev"] == 5 for q in questions))
-            case.assertEqual(sum("chart_value" in q for q in questions), 5)
+            case.assertEqual(sum("chart_value" in q for q in questions), 5, [q["anchor"] for q in questions])
         finally:
             cli("close")
     finally:

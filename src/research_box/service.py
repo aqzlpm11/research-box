@@ -572,6 +572,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
+            elif path == "/echarts.min.js":
+                library = rb.ROOT / "src/web/vendor/echarts.min.js"
+                if not library.is_file():
+                    self.emit(404, "ECharts unavailable", "text/plain")
+                    return
+                self.emit(200, library.read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/ui.js":
                 web = rb.ROOT / "src/web"
                 script = rb.read(web / "web.js")

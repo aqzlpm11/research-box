@@ -3,6 +3,7 @@
   function researchChart(host, data, defaultX, defaultY) {
     const kind = host.dataset.plugin;
     const heat = kind === 'heatmap', scatter = kind === 'scatter', hist = kind === 'histogram';
+    const line=kind==='line';
     const box = kind === 'boxplot';
     const x = data.x || defaultX, y = data.y || defaultY, metric = data.metric || '值';
     const palette = ['#007863','#b64a24','#6250ae','#986806','#2273ac','#a33d7b'];
@@ -21,14 +22,14 @@
     const legend = node('span','chart-legend');
     const plot = node('span','chart-plot');
     const viewport = node('span','chart-scroll');
+    viewport.style.maxHeight='306px';
     const surface = node('span','chart-surface');
-    const canvas = node('canvas');
-    const ctx = canvas.getContext('2d');
-    canvas.tabIndex = 0;
-    canvas.setAttribute('aria-label',host.dataset.title+'，展开查看数据可读取原值');
+    const view=node('span','ec-view');
+    view.tabIndex=0;
+    view.setAttribute('aria-label',host.dataset.title+'，展开查看数据可读取原值');
     const tip = node('output','chart-tip chart-values');
     tip.hidden = true;
-    surface.append(canvas);
+    surface.append(view);
     viewport.append(surface);
     plot.append(viewport,tip);
     const download = node('a','chart-action','↓');
@@ -37,10 +38,11 @@
     download.title = '下载原始数据';
     download.setAttribute('aria-label',download.title);
     const zoomReset = button('↺',()=>{zoom=null;render();});
-    zoomReset.title = '还原缩放';
+    const state=line && lineControls(head,series,data.smooth||0,render);
+    zoomReset.title = line?'还原全程':'还原缩放';
     zoomReset.setAttribute('aria-label',zoomReset.title);
     zoomReset.className = 'chart-action';
-    if (scatter) {
+    if (scatter || line) {
       head.append(node('small','','拖动框选缩放'),zoomReset);
     }
     head.append(download);
@@ -53,11 +55,12 @@
     function describe({index:i, column:j, series:name}) {
       if (heat) return [y+' '+data.rows[i], x+' '+labels[j], metric+' '+(data.values[i][j] ?? '缺失')];
       const v=data.series[name][i];
+      if (line) return [name,x+" "+v[0],y+" "+(v[1]??"缺失")];
       if (scatter) return [name, v[2] || '#'+(i+1), x+' '+v[0], y+' '+v[1]];
       const value = box && v ? v.map((n,k)=>five[k]+' '+n).join(' / ') : (v ?? '缺失');
       return [name,x+' '+(hist ? interval(i) : labels[i]),y+' '+value];
     }
-    host.describeHit = a => describe(a).join(' · ');
+    if(!line)host.describeHit = a => describe(a).join(' · ');
 
     // Page the table by observation, so a wide matrix never allocates an entire row of DOM.
     const lengths = heat ? [] : series.map(s=>s.values.length);
@@ -77,38 +80,20 @@
         const a=heat ? {index:Math.floor(n/count),column:n%count} : {series:series[group].name,index:n-base};
         const value=heat ? data.values[a.index][a.column] : data.series[a.series][a.index];
         const row=grid.insertRow();
-        if (value!==null) row.chartAnchor=a;
+        if(line && value[1]!==null)row.chartAnchor={series:a.series,x:value[0],value:value[1],axis:x,metric:y};
+        if(!line && value!==null)row.chartAnchor=a;
         for (const part of describe(a)) row.insertCell().textContent=part;
       }
       table.replaceChildren(table.firstChild,controls,grid);
     }
     table.ontoggle=()=>{if (table.open) tablePage();};
 
-    let low=Infinity, high=-Infinity, xmin=Infinity, xmax=-Infinity;
-    function include(v) { if (v!==null) {low=Math.min(low,v); high=Math.max(high,v);} }
-    if (heat) {
-      for (const row of data.values) for (const v of row) include(v);
-    } else {
-      if (hist || kind==='bar') include(0);
-      for (const s of series) for (const v of s.values) {
-        if (scatter) {
-          xmin=Math.min(xmin,v[0]); xmax=Math.max(xmax,v[0]); include(v[1]);
-        } else if (box && v) {include(v[0]);include(v[4]);}
-        else include(v);
-      }
+    let low=Infinity, high=-Infinity;
+    if(heat)for(const row of data.values)for(const v of row)if(v!==null){
+      low=Math.min(low,v); high=Math.max(high,v);
     }
-    let highlighted, zoom, drag, selectedCell;
-    let width,height,left,top,bottom,right,dx,dy,marks=[],X,Y,unX,unY;
+    let highlighted,zoom,drag,selectedCell;
     const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-    const tick=v=>Number(v.toPrecision(4)).toString();
-    const range=(a,b)=>a===b ? [a-(Math.abs(a)*.1||1),b+(Math.abs(b)*.1||1)] : [a,b];
-    function mark(a,cx,cy,w,h) {marks.push({a,cx,cy,w,h});}
-    function line(x1,y1,x2,y2,color) {
-      ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
-    }
-    function text(value,cx,cy,align='center',color='#536762',max=width) {
-      ctx.textAlign=align;ctx.fillStyle=color;ctx.fillText(String(value),cx,cy,max);
-    }
     const active=()=>series.filter(s=>s.visible);
     for (const s of series) {
       const item=button(s.name,()=>{
@@ -125,7 +110,6 @@
       item.onfocus=()=>{if(item.matches(':focus-visible')){highlighted=s;render();}};
       legend.append(item);
     }
-    const cellHeight=36;
     if (heat) {
       legend.append(node('span','',metric+'  '+low),node('span','heat-scale'),node('span','',high+' · 灰色为缺失'));
       const find=(name,options)=>{
@@ -140,208 +124,229 @@
         const i=row(),j=column();
         if (i<0 || j<0) {message.textContent='请输入完整行名和列名';return;}
         selectedCell={index:i,column:j};
-        viewport.scrollTo(j*dx-width/2+left+dx/2,i*dy-height/2+top+dy/2);
+        viewport.scrollTo((j-Math.floor(columns.length/2))*dx,(i-Math.floor(rows.length/2))*dy);
         render();
         message.textContent=host.describeHit(selectedCell);
       }),message);
     }
-    const measure=names=>names.reduce((m,v)=>Math.max(m,ctx.measureText(String(v)).width),0);
-    ctx.font='12px system-ui';
-    const labelWidth=measure(labels), rowWidth=heat ? measure(data.rows) : 0;
-    function render() {
-      if (!host.isConnected || !viewport.clientWidth) return;
-      tip.hidden=true;
-      marks=[];
+    const chart=echarts.init(view,null,{renderer:'canvas'});
+    const stepped=hist && series.length>1;
+    const numeric=scatter || line || stepped;
+    const height=290, top=30, bottom=height-56;
+    const left=heat?82:58;
+    let width,dx,dy,first,start,groups,columns,rows;
+    const opacity=s=>highlighted?.visible && highlighted!==s ? .18 : 1;
+    const px=i=>chart.convertToPixel({xAxisIndex:0},i);
+    const py=v=>chart.convertToPixel({yAxisIndex:0},v);
+    const unX=v=>chart.convertFromPixel({xAxisIndex:0},v);
+    const unY=v=>chart.convertFromPixel({yAxisIndex:0},v);
+    const inside=(a,b)=>a>=left-.1 && a<=width-22+.1 && b>=top-.1 && b<=bottom+.1;
+    const selection=node('span','chart-selection'),cursor=node('span','chart-cursor');
+    selection.hidden=cursor.hidden=true;
+    plot.append(selection,cursor);
+    function hide(){tip.hidden=cursor.hidden=true;}
+
+    function makeSeries(){
+      if(line)return lineSeries(groups,state,zoom,opacity);
+      if(heat){
+        const cells=[];
+        rows.forEach((_,i)=>columns.forEach((_,j)=>{
+          const v=data.values[start+i][first+j];
+          // ECharts omits NaN cells. Give missing tiles a fixed fill outside the visual map.
+          const item={value:[j,i,v??low],visualMap:v!==null,label:{show:true,formatter:()=>String(v??'缺失'),
+            color:v!==null && v>(low+high)/2?'white':'#244943',width:dx-4,overflow:'truncate'}};
+          if(v===null)item.itemStyle={color:'#e5e7e8'};
+          if(selectedCell?.index===start+i && selectedCell.column===first+j)
+            item.itemStyle={...item.itemStyle,borderColor:'#cf7822',borderWidth:2};
+          cells.push(item);
+        }));
+        return [{type:'heatmap',data:cells,itemStyle:{borderWidth:1,borderColor:'#fff'}}];
+      }
+      return groups.map(s=>{
+        const style={color:s.color,opacity:opacity(s)};
+        const base={name:s.name,itemStyle:style};
+        if(scatter)return {...base,type:'scatter',symbolSize:9,data:s.values.map(([a,b])=>[a,b])};
+        if(stepped)return {...base,type:'line',step:'end',showSymbol:false,lineStyle:style,
+          data:labels.map((edge,i)=>[edge,s.values[Math.min(i,count-1)]])};
+        const values=s.values.slice(first,first+columns.length);
+        if(box)return {...base,type:'boxplot',itemStyle:{...style,borderColor:s.color,
+          color:s.color+'40',borderWidth:2},data:values.map(v=>v??Array(5).fill('-'))};
+        return {...base,type:'bar',barMinHeight:1,barWidth:hist?'100%':undefined,data:values};
+      });
+    }
+
+    function render(){
+      hide();
+      if(chart.isDisposed() || !host.isConnected || !viewport.clientWidth)return;
       width=viewport.clientWidth;
-      const groups=active();
-      left=heat ? clamp(rowWidth+14,48,width*.4) : 62;
-      right=width-18; top=30;
-      const span=right-left;
-      dx=scatter ? 0 : Math.max(span/count, hist ? 16 : Math.max(heat?60:groups.length*24,Math.min(labelWidth+24,320)));
-      dy=heat ? clamp(195/data.rows.length,cellHeight,86) : 0;
-      surface.style.width=Math.ceil(width+Math.max(0,count*dx-span))+'px';
-      surface.style.height=heat ? Math.ceil(top+dy*data.rows.length+56)+'px' : '286px';
-      viewport.style.height=heat ? Math.min(380,parseFloat(surface.style.height))+'px' : '286px';
-      height=viewport.clientHeight;
-      bottom=height-54;
-      const scale=Math.min(2,devicePixelRatio||1);
-      canvas.style.width=width+'px';canvas.style.height=height+'px';
-      canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
-      ctx.scale(scale,scale);ctx.font='12px system-ui';ctx.textBaseline='middle';
-      const sx=viewport.scrollLeft, sy=viewport.scrollTop;
-      const first=scatter?0:Math.floor(sx/dx), end=Math.min(count,Math.ceil((sx+span)/dx));
-      const [a,b]=zoom?.x || range(xmin,xmax), [c,d]=zoom?.y || range(low,high);
-      X=scatter ? v=>left+8+(v-a)/(b-a)*(span-16) : i=>left+i*dx-sx;
-      Y=heat ? i=>top+i*dy-sy : v=>bottom-7-(v-c)/(d-c)*(bottom-top-14);
-      unX=px=>a+(px-left-8)/(span-16)*(b-a);
-      unY=py=>c+(bottom-7-py)/(bottom-top-14)*(d-c);
-      text(y,4,12,'left');
-      text(x,(left+right)/2,height-10);
-      if (!heat) for(let i=0;i<=4;i++){
-        const v=c+(d-c)*i/4;
-        line(left,Y(v),right,Y(v),'#e1ebe6');
-        text(tick(v),left-7,Y(v),'right','#536762',left-10);
-      }
-      if (scatter) {
-        zoomReset.disabled=!zoom;
-        for(let i=0;i<=4;i++){
-          const v=a+(b-a)*i/4;
-          text(tick(v),X(v),bottom+13,'center','#536762',Math.min(48,span/4));
-        }
-      } else {
-        ctx.save();ctx.beginPath();ctx.rect(hist?0:left,bottom,hist?width:span,32);ctx.clip();
-        const stride=hist ? Math.ceil((labelWidth+10)/dx) : 1;
-        for(let i=first;i<end;i++) {
-          if (!hist || !(i%stride)) text(labels[i],X(i+(hist?0:.5)),bottom+14,'center','#536762',dx*stride-6);
-        }
-        if (hist && end===count) text(labels[count],X(count),bottom+14,'center','#536762',32);
-        ctx.restore();
-      }
-      if (heat) {
-        for(let i=Math.floor(sy/dy);i<data.rows.length && Y(i)<bottom;i++){
-          const cy=Y(i+.5);
-          if(cy>=top && cy<=bottom) text(data.rows[i],left-7,cy,'right','#536762',left-10);
-        }
-      }
-      ctx.save();ctx.beginPath();ctx.rect(left,top,span,bottom-top);ctx.clip();
-      if (heat) {
-        for(let i=Math.floor(sy/dy);i<data.rows.length && Y(i)<bottom;i++) {
-          for(let j=first;j<end;j++) {
-            const v=data.values[i][j];
-            const t=high===low ? .55 : (v-low)/(high-low);
-            ctx.fillStyle=v===null?'#e1e4e7':'hsl(166 53% '+(95-65*t)+'%)';
-            ctx.fillRect(X(j),Y(i),dx-1,dy-1);
-            const cx=X(j+.5),cy=Y(i+.5);
-            text(v??'缺失',cx,cy,'center',v!==null&&t>.6?'white':'#213b36',dx-6);
-            if(selectedCell?.index===i&&selectedCell.column===j) {
-              ctx.strokeStyle='#ce632c';ctx.lineWidth=2;ctx.strokeRect(X(j)+2,Y(i)+2,dx-5,dy-5);
-            }
-            if(v!==null) mark({index:i,column:j},cx,cy,dx,dy);
-          }
-        }
-      } else {
-        if (kind==='bar'||hist) line(left,Y(0),right,Y(0),'#6a807a');
-        groups.forEach((s,g)=>{
-          ctx.globalAlpha=highlighted && highlighted.visible && s!==highlighted ? .2 : 1;
-          ctx.fillStyle=s.color;ctx.lineWidth=2;
-          if(scatter) {
-            for(let i=0;i<s.values.length;i++){
-              const [u,v]=s.values[i];
-              if(u<a||u>b||v<c||v>d)continue;
-              const cx=X(u),cy=Y(v);
-              ctx.beginPath();ctx.arc(cx,cy,4.5,0,Math.PI*2);ctx.fill();
-              mark({series:s.name,index:i},cx,cy,14,14);
-            }
-            return;
-          }
-          for(let i=first;i<end;i++){
-            const value=s.values[i];
-            if(value===null)continue;
-            const step=Math.min(64,dx*.78/groups.length);
-            const cx=X(i+.5)+(hist?0:(g-(groups.length-1)/2)*step);
-            const w=hist?dx:step*.86;
-            const anchor={series:s.name,index:i};
-            if(box) {
-              const [lo,q1,mid,q3,hi]=value.map(Y);
-              line(cx,lo,cx,hi,s.color);
-              for (const cy of [lo,hi]) line(cx-w*.28,cy,cx+w*.28,cy,s.color);
-              ctx.fillStyle='#fff';ctx.fillRect(cx-w/2,q3,w,q1-q3);
-              ctx.strokeStyle=s.color;ctx.strokeRect(cx-w/2,q3,w,q1-q3);
-              ctx.fillStyle=s.color+'30';ctx.fillRect(cx-w/2,q3,w,q1-q3);
-              line(cx-w/2,mid,cx+w/2,mid,'#153f38');
-              mark(anchor,cx,(lo+hi)/2,w,Math.max(8,lo-hi));
-            } else {
-              const cy=Y(value),zero=Y(0);
-              if(hist && series.length>1) {
-                line(X(i),Y(i?s.values[i-1]:0),X(i),cy,s.color);
-                line(X(i),cy,X(i+1),cy,s.color);
-                if(i===count-1)line(X(i+1),cy,X(i+1),zero,s.color);
-                mark(anchor,cx,cy,w,12);
-              } else {
-                ctx.fillRect(cx-w/2,Math.min(cy,zero),w,Math.max(1.5,Math.abs(cy-zero)));
-                mark(anchor,cx,(cy+zero)/2,w,Math.max(7,Math.abs(cy-zero)));
-              }
-            }
-          }
-        });
-      }
-      ctx.restore();
+      const span=width-left-22;
+      groups=active();
+      // Bound the raster and series size even for very wide tables and large matrices.
+      const n=numeric?0:Math.min(count,Math.max(1,Math.floor(span/Math.max(64,series.length*14))));
+      const m=heat?Math.min(data.rows.length,6):0;
+      dx=n?span/n:1;dy=m?(bottom-top)/m:1;
+      first=n?clamp(Math.round(viewport.scrollLeft/dx),0,count-n):0;
+      start=m?clamp(Math.round(viewport.scrollTop/dy),0,data.rows.length-m):0;
+      columns=labels.slice(first,first+n).map((v,i)=>hist?interval(first+i):v);
+      rows=heat?data.rows.slice(start,start+m):[];
+      surface.style.width=(width+(n?Math.ceil((count-n)*dx):0))+'px';
+      surface.style.height=(height+(heat?Math.ceil((data.rows.length-m)*dy):0))+'px';
+      view.style.width=width+'px';
+      if(chart.getWidth()!==width)chart.resize({width,height});
+      const axis={axisLine:{onZero:false},splitLine:{lineStyle:{color:'#e6eeea'}},
+        axisLabel:{hideOverlap:true,overflow:'truncate',color:'#49635f'},nameTextStyle:{color:'#396258'}};
+      const value=range=>({type:'value',scale:true,boundaryGap:['4%','4%'],min:range?.[0],max:range?.[1]});
+      chart.setOption({animation:false,tooltip:{show:false},
+        grid:{left,right:22,top,bottom:height-bottom,outerBoundsMode:'none'},
+        xAxis:{...axis,name:x,nameLocation:'middle',nameGap:34,
+          ...(numeric?value(zoom?.x):{type:'category',data:columns}),
+          axisLabel:{...axis.axisLabel,width:n?dx-3:70}},
+        yAxis:{...axis,name:y,nameLocation:heat?'start':'end',nameGap:10,axisLabel:{...axis.axisLabel,width:left-10},
+          ...(heat?{type:'category',inverse:true,data:rows}:line||scatter||box?value(zoom?.y):{type:'value'})},
+        visualMap:heat?{show:false,min:low,max:high===low?low+1:high,dimension:2,
+          inRange:{color:['#e5f5ef','#087361']}}:undefined,
+        series:makeSeries().map(s=>({...s,progressive:0,emphasis:{disabled:true}}))
+      },{notMerge:true});
       host.dispatchEvent(new Event('chartdraw',{bubbles:true}));
     }
-    function coords(e) {
-      const r=canvas.getBoundingClientRect();
-      return [e.clientX-r.left,e.clientY-r.top];
+    // Convert original identities to current viewport pixels, never persist layout indices.
+    function position(a){
+      const i=a.index;
+      if(heat){
+        if(i<start || a.column<first || i>=start+rows.length || a.column>=first+columns.length)return;
+        return [px(a.column-first),py(i-start),dx/2,dy/2];
+      }
+      const g=groups.findIndex(s=>s.name===a.series);
+      if(g<0)return;
+      if(line)return [px(a.x),py(a.value),10,10];
+      const v=groups[g].values[i];
+      if(v==null)return;
+      if(scatter)return [px(v[0]),py(v[1]),8,8];
+      if(stepped)return [(px(labels[i])+px(labels[i+1]))/2,py(v),dxBucket(i),9];
+      if(i<first || i>=first+columns.length)return;
+      const rect=chart.getModel().getSeriesByIndex(g).getData().getItemLayout(i-first);
+      if(!rect)return;
+      if(box){
+        const xs=rect.ends.map(p=>p[0]), min=Math.min(...xs), max=Math.max(...xs);
+        return [(min+max)/2,py(v[2]),(max-min)/2,Math.max(6,Math.abs(py(v[4])-py(v[0])))];
+      }
+      return [rect.x+rect.width/2,rect.y+rect.height/2,Math.abs(rect.width)/2,Math.max(4,Math.abs(rect.height)/2)];
     }
-    function inside(px,py) {return px>=left&&px<right&&py>=top&&py<bottom;}
-    function targets(px,py) {
-      if(!inside(px,py))return [];
-      return marks.filter(m=>Math.abs(m.cx-px)<=m.w/2 && Math.abs(m.cy-py)<=m.h/2).map(m=>m.a);
+    function dxBucket(i){return (px(labels[i+1])-px(labels[i]))/2;}
+    host.locate=a=>{
+      if(a.index===undefined && a.x===undefined)return head.getBoundingClientRect();
+      const p=position(a);
+      if(!p || !inside(...p))return null;
+      const r=view.getBoundingClientRect();
+      return {right:r.left+p[0],top:r.top+p[1]};
+    };
+    const coords=e=>{
+      const rect=view.getBoundingClientRect();
+      return [e.clientX-rect.left,e.clientY-rect.top];
+    };
+    function candidates(a,b,exact){
+      if(!inside(a,b))return [];
+      const hits=[];
+      function add(anchor){
+        const p=position(anchor);
+        if(box && p){
+          const v=data.series[anchor.series][anchor.index];
+          if(b<py(v[4])-4 || b>py(v[0])+4)return;
+        }
+        if(p && inside(...p) && Math.abs(a-p[0])<=p[2] && Math.abs(b-p[1])<=p[3])hits.push(anchor);
+      }
+      if(line){
+        state.index=nearestStep(state.steps,unX(a));
+        for(const row of lineValues(groups,state,x,y))if(row.anchor)add(row.anchor);
+      }else if(scatter){
+        const min=unX(a-8),max=unX(a+8);
+        for(const s of groups)s.values.forEach((v,index)=>{
+          if(v[0]>=min && v[0]<=max)add({series:s.name,index});
+        });
+      }else{
+        if(stepped && (unX(a)<labels[0] || unX(a)>labels[count]))return [];
+        const col=stepped?clamp(Math.floor((unX(a)-labels[0])/(labels[1]-labels[0])),0,count-1):first+unX(a);
+        if(heat){
+          const index=start+unY(b);
+          if(!exact || data.values[index]?.[col]!=null)hits.push({index,column:col});
+        }else for(const s of groups){
+          const anchor={series:s.name,index:col};
+          if(exact)add(anchor);else hits.push(anchor);
+        }
+      }
+      if(stepped && hits.length>1){
+        const distance=h=>Math.abs(position(h)[1]-b);
+        const nearest=Math.min(...hits.map(distance));
+        return hits.filter(h=>distance(h)<=nearest+1);
+      }
+      return hits;
     }
     host.hits=e=>{
       const row=e.target.closest('tr');
       if(row?.chartAnchor)return [row.chartAnchor];
-      return e.target===canvas && e.detail ? targets(...coords(e)) : [];
+      if(!view.contains(e.target))return [];
+      if(line && !e.detail)return lineValues(groups,state,x,y).map(r=>r.anchor).filter(Boolean);
+      return candidates(...coords(e),true);
     };
-    host.locate=a=>{
-      if (a.index===undefined) return head.getBoundingClientRect();
-      const m=marks.find(({a:p})=>p.index===a.index && p.column===a.column && p.series===a.series);
-      if (!m || !inside(m.cx,m.cy)) return null;
-      const r=canvas.getBoundingClientRect();
-      return {right:r.left+m.cx,top:r.top+m.cy};
-    };
-    function hover(e) {
-      const [px,py]=coords(e);
-      tip.hidden=true;
-      if(!inside(px,py))return;
-      let lines=[];
-      if (scatter) {
-        const hits=targets(px,py);
-        if(hits.length>1)lines.push(hits.length+' 个候选点');
-        lines.push(...hits.slice(0,10).map(host.describeHit));
-      } else {
-        const col=Math.floor((px-left+viewport.scrollLeft)/dx);
-        if(col>=count)return;
-        if (heat) {
-          const i=Math.floor((py-top+viewport.scrollTop)/dy);
-          if(i<data.rows.length) lines.push(host.describeHit({index:i,column:col}));
-        } else {
-          lines=active().map(s=>host.describeHit({series:s.name,index:col}));
-        }
-      }
-      if(!lines.length)return;
+    function show(lines,a,b){
+      if(!lines.length)return hide();
       tip.textContent=lines.join('\n');
       tip.hidden=false;
-      tip.style.left=clamp(px+12+tip.offsetWidth<=width?px+12:px-12-tip.offsetWidth,0,width-tip.offsetWidth)+'px';
-      tip.style.top=clamp(py+10,0,height-tip.offsetHeight)+'px';
+      tip.style.left=clamp(a+12+tip.offsetWidth<=width?a+12:a-12-tip.offsetWidth,0,width-tip.offsetWidth)+'px';
+      tip.style.top=clamp(b+10,0,height-tip.offsetHeight)+'px';
     }
-    const selection=node('span','chart-selection');
-    selection.hidden=true;
-    plot.append(selection);
-    canvas.onpointermove=e=>{
-      if (!drag) return hover(e);
-      const [px,py]=coords(e);
+    function readLine(b){
+      const step=state.steps[state.index];
+      if(step===undefined)return hide();
+      const a=px(step);
+      cursor.hidden=false;
+      cursor.style.left=a+'px';
+      show([x+' '+step+' · '+y+(state.weight?' · 原始 / 平滑':''),
+        ...lineValues(groups,state,x,y).map(row=>row.text)],a,b);
+    }
+    function hover(a,b){
+      if(!inside(a,b))return hide();
+      const hits=candidates(a,b,false);
+      if(line)return readLine(b);
+      const lines=hits.slice(0,10).map(host.describeHit);
+      if(scatter && hits.length>1)lines.unshift(hits.length+' 个候选点');
+      show(lines,a,b);
+    }
+    chart.getZr().on('mousemove',e=>{if(!drag)hover(e.offsetX,e.offsetY);});
+    view.onkeydown=e=>{
+      if(e.key==='Escape')return hide();
+      if(e.key==='Home'){e.preventDefault();zoom=null;render();return;}
+      if(!line || !['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();
+      state.index=clamp(state.index+(e.key==='ArrowLeft'?-1:1),0,state.steps.length-1);
+      readLine(top);
+    };
+    view.onblur=hide;
+    view.onpointermove=e=>{
+      if(!drag)return;
+      const [a,b]=coords(e);
       selection.hidden=false;
-      Object.assign(selection.style,{left:Math.min(px,drag[0])+'px',top:Math.min(py,drag[1])+'px',
-        width:Math.abs(px-drag[0])+'px',height:Math.abs(py-drag[1])+'px'});
+      Object.assign(selection.style,{left:Math.min(a,drag[0])+'px',top:(line?top:Math.min(b,drag[1]))+'px',
+        width:Math.abs(a-drag[0])+'px',height:(line?bottom-top:Math.abs(b-drag[1]))+'px'});
     };
-    canvas.onpointerleave=e=>{if(e.pointerType!=='touch')tip.hidden=true;};
-    canvas.onpointerdown=e=>{
-      if(!scatter || e.button!==0 || document.body.classList.contains('asking') || !inside(...coords(e)))return;
-      drag=coords(e);tip.hidden=true;canvas.setPointerCapture(e.pointerId);
+    view.onpointerleave=e=>{if(e.pointerType!=='touch')hide();};
+    view.onpointerdown=e=>{
+      if(!(scatter||line) || e.button!==0 || document.body.classList.contains('asking') || !inside(...coords(e)))return;
+      drag=coords(e);hide();view.setPointerCapture(e.pointerId);
     };
-    canvas.onpointercancel=()=>{drag=null;selection.hidden=true;};
-    canvas.onpointerup=e=>{
+    view.onpointercancel=()=>{drag=null;selection.hidden=true;};
+    view.onpointerup=e=>{
       const start=drag;
-      canvas.onpointercancel();
-      const [px,py]=coords(e);
-      if(!start || Math.abs(px-start[0])<6 || Math.abs(py-start[1])<6)return hover(e);
+      view.onpointercancel();
+      const [a,b]=coords(e);
+      if(!start || Math.abs(a-start[0])<6 || (!line && Math.abs(b-start[1])<6))return hover(a,b);
       const sorted=(a,b)=>[Math.min(a,b),Math.max(a,b)];
-      zoom={x:sorted(unX(start[0]),unX(px)),y:sorted(unY(start[1]),unY(py))};
+      zoom={x:sorted(unX(start[0]),unX(a)),y:line?undefined:sorted(unY(start[1]),unY(b))};
       render();
     };
     viewport.onscroll=render;
-    const observer=new ResizeObserver(render);
+    const observer=new ResizeObserver(()=>{if(!host.clientWidth || width!==viewport.clientWidth)render();});
     observer.observe(host);
-    host.disposeChart=()=>observer.disconnect();
+    host.disposeChart=()=>{observer.disconnect();chart.dispose();};
     render();
   }

@@ -290,6 +290,18 @@
 
   const chartRenderers = new Map();
   /*CHARTS*/
+  let engine;
+  function loadEngine() {
+    if (!engine) engine = new Promise((resolve,reject)=>{
+      const script = document.createElement('script');
+      script.src = '/echarts.min.js';
+      script.onload = () => window.echarts?.version === '6.0.0' ? resolve() : reject();
+      script.onerror = () => reject();
+      document.head.append(script);
+    });
+    return engine;
+  }
+
   // Closed reports do not fetch plugin data.
   const loadChart = new ResizeObserver(entries => {
     for (const entry of entries) {
@@ -305,14 +317,21 @@
       }
       const abort=new AbortController();
       host.disposeChart=()=>abort.abort();
-      fetch(host.dataset.src,{signal:abort.signal}).then(response=>{
+      const file=fetch(host.dataset.src,{signal:abort.signal}).then(response=>{
         if (!response.ok) throw Error();
         return response.json();
-      }).then(data=>{if (host.isConnected) draw(host,data);})
-        .catch(()=>{
-          if (abort.signal.aborted) return;
-          host.textContent = host.dataset.title + ' · 图表数据不可用';
-        });
+      });
+      Promise.all([loadEngine(), file]).then(([,data])=>{
+        if (host.isConnected && !abort.signal.aborted) draw(host,data);
+      }).catch(()=>{
+        if (abort.signal.aborted || !host.isConnected) return;
+        host.disposeChart?.();
+        const link=document.createElement('a');
+        link.href=host.dataset.src;
+        link.download=host.dataset.path.split('/').pop();
+        link.textContent='下载原始数据';
+        host.replaceChildren(host.dataset.title+(window.echarts ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
+      });
     }
   });
   new MutationObserver(records=>{

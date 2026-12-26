@@ -137,7 +137,7 @@
       }
       if (!pickingNow) return;
       if (e.key==='Escape') {e.preventDefault();picking(false);}
-      if (e.key==='Enter' && e.target.matches('[data-pick],.chart canvas')) {
+      if (e.key==='Enter' && e.target.matches('[data-pick],.chart .ec-view')) {
         e.preventDefault();e.target.click();
       }
     },true);
@@ -152,7 +152,7 @@
         const path = media.dataset.path;
         if (media.matches('.chart')) {
           const chart=media.dataset.plugin!=='line';
-          const hits = chart || el.matches('canvas') ? media.hits?.(e) || [] : [];
+          const hits = media.hits?.(e) || [];
           draft.anchor = {kind:chart?'chart':'line',path,title:media.dataset.title.slice(0,500)};
           if (hits.length===1) Object.assign(draft.anchor,hits[0]);
           return compose(draft,hits.length>1 ? hits : [],media.describeHit);

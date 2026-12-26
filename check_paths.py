@@ -1,5 +1,6 @@
 """Reject literal host paths in tracked text, without printing the matched content."""
 import argparse
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -31,6 +32,14 @@ def check(name, data):
     else:
         text = data.decode("utf-8-sig", errors="replace")
     path = re.sub(r"^[0-9a-f]{10}:", "", name)  # pre-push prefixes the commit ID
+    # The upstream minified grammar and license contain regex and project-root paths.
+    # Only these exact, reviewed release bytes qualify. Any change must be checked again.
+    vendor = {
+        "src/web/vendor/echarts.min.js": "baa8dfe7e1d9336b98e8986ba7e20ea15e7cdbea1ef42a59d59478632fa45a1d",
+        "src/web/vendor/echarts.LICENSE": "634293835b43a6dd2094fa39182a3d9a6b9ca43b7fdb9ac354e8037af2a3093a",
+    }
+    if path in vendor and hashlib.sha256(data).hexdigest() == vendor[path]:
+        return True
     clean = True
     for number, line in enumerate(text.splitlines(), 1):
         if name.endswith(".gitignore") and line.startswith("/"):

@@ -85,6 +85,10 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 ## 随文科研图表
 
+在仓库根目录运行 `python -B examples/charts/preview.py`，浏览器会打开六种图表的虚构示例。示例使用临时库和随机回环端口，按 Ctrl+C 退出并清除改动。
+
+工作台按需从本机加载 [Apache ECharts 6.0.0](https://registry.npmjs.org/echarts/-/echarts-6.0.0.tgz) 的 `dist/echarts.min.js`，无需 Node 或 CDN。发行文件 SHA-256 为 `baa8dfe7e1d9336b98e8986ba7e20ea15e7cdbea1ef42a59d59478632fa45a1d`，随附 [LICENSE](src/web/vendor/echarts.LICENSE)、[NOTICE](src/web/vendor/echarts.NOTICE) 和 [D3 许可](src/web/vendor/echarts.LICENSE-d3)。
+
 先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
 
 在 Markdown 里写 `![消融对比](figs/ablation.bar.json)`，将以下数据单独保存为 `figs/ablation.bar.json`。

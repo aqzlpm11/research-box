@@ -30,6 +30,67 @@ async page => {
     await dialog.getByText('保存问题').click();
     await dialog.waitFor({state:'hidden'});
   }
+  const types={line:'line',bar:'bar',scatter:'scatter',heatmap:'heatmap',histogram:'line',boxplot:'boxplot'};
+  const options=host=>host.evaluate(el=>echarts.getInstanceByDom(el.querySelector('.ec-view')).getOption().series);
+  for(const [kind,type] of Object.entries(types)){
+    await chart(kind).locator('canvas').waitFor({state:'attached'});
+    const list=await options(chart(kind));
+    check(list.length && list.every(s=>s.type===type),kind+' ECharts series');
+  }
+  const line=chart('line'),view=line.locator('.ec-view'),tip=line.locator('output');
+  const obs={series:'基线',x:500,value:1.25};
+  await line.evaluate(el=>el.scrollIntoView({block:'center'}));
+  await line.getByLabel('平滑系数').fill('0.6');
+  await line.getByLabel('平滑系数').press('Enter');
+  const ema=async()=>{
+    const opts=await options(line);
+    check(opts.length===4 && opts.every(s=>!s.smooth && !s.connectNulls),'raw + EMA');
+    const data=opts[1].data;
+    check(Math.abs(data[1][1]-1.68125)<1e-9 && Math.abs(data[2][1]-1.2877551)<1e-7,'EMA');
+  };
+  await ema();
+  await view.press('Home');
+  for (const [step,label] of [[0,'2.4'],[400,'基线 · —'],[500,'增强 · —'],[1000,'0.84']]){
+    await view.press('ArrowRight');
+    const t=await tip.innerText();
+    check(t.includes('step '+step+' ') && t.includes(label),'alignment '+t);
+  }
+  await view.press('ArrowLeft');
+  check((await tip.innerText()).includes('1.68125'),'reverse');
+  await view.press('Escape');
+  check(await tip.isHidden(),'dismiss');
+  const p=await point(line,obs);
+  await line.locator('canvas').hover({position:p});
+  check((await tip.innerText()).includes('1.68125'),'hover');
+  const touch=await page.context().newCDPSession(page);
+  const rect=await view.boundingBox();
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:rect.x+p.x,y:rect.y+p.y}]});
+  await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await touch.detach();
+  check((await tip.innerText()).includes('1.68125') && await tip.isVisible(),'touch');
+  await line.screenshot({path:'line.png'});
+  await ask.click();
+  await line.locator('canvas').click({position:p});
+  check((await dialog.innerText()).includes('1.25'),'original annotation');
+  await save('line value');
+  const toggle=line.getByRole('button',{name:'基线',exact:true});
+  await toggle.hover();
+  check((await options(line))[2].lineStyle.opacity<.5,'legend highlight');
+  await toggle.click();
+  check(!await point(line,obs) && (await options(line)).length===2,'line hidden');
+  await toggle.click();
+  const bounds=await view.boundingBox();
+  await page.mouse.move(bounds.x+p.x-16,bounds.y+110);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x+bounds.width-23,bounds.y+110,{steps:6});
+  await page.mouse.up();
+  await ema();
+  check(await point(line,obs) && !await point(line,{series:'基线',x:0,value:2.4}),'line zoom');
+  await line.getByLabel('还原全程').click();
+  await line.getByLabel('平滑系数').fill('0');
+  await line.getByLabel('平滑系数').press('Enter');
+  check((await options(line)).length===2 && await point(line,obs),'reset raw');
+  check((await resources()).filter(url=>url.endsWith('/echarts.min.js')).length===1,'engine load');
   for(const [kind,[anchor,expected]] of Object.entries(samples)){
     const host=chart(kind), canvas=host.locator('canvas');
     await canvas.waitFor({state:'attached'});
@@ -82,10 +143,19 @@ async page => {
   await scatter.getByLabel('还原缩放').click();
   check(await point(scatter,{series:'大模型',index:0}),'reset');
   await page.setViewportSize({width:390,height:844});
+  check(await point(line,obs),'line narrow');
   await matrix.screenshot({path:'matrix-mobile.png'});
   for (const [kind,[anchor]] of Object.entries(samples))
     check(await point(chart(kind),anchor),kind+' narrow');
   check(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),'page overflow');
   check((await resources()).every(url=>new URL(url).origin===new URL(page.url()).origin),'external request');
+  const summary=report.locator('summary').first();
+  for(let i=0;i<2;i++){
+    await summary.click();
+    await view.waitFor({state:'hidden'});
+    await summary.click();
+    await view.waitFor();
+    check(await report.locator('canvas').count()===6 && !await tip.isVisible(),'reopen');
+  }
   return report.locator('canvas').count();
 }
