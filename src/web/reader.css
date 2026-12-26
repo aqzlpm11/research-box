@@ -233,16 +233,51 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 @media(max-width:900px){header .bar{flex-wrap:wrap;gap:6px}.chart{padding:6px}.chart-head{gap:5px}}
 
 button.brand{color:inherit;background:transparent;border:0;padding:3px;border-radius:8px;cursor:pointer;font-family:inherit}
-button.brand:hover{background:#eef4ef}
 button.brand:focus-visible{outline:2px solid var(--green)}
 .empty .action-bar{justify-content:center}
-.settings-tabs{border-bottom:1px solid #dae6df;padding-bottom:10px}
-.settings-tabs [aria-pressed=true]{background:#e6f4ed;color:var(--green);border-color:var(--green)}
-.settings-pane fieldset{min-width:0;margin:12px 0;border:1px solid var(--line);border-radius:9px;padding:0 12px}
+dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:hidden}
+.settings-dialog .dialog-head{padding:13px 18px 13px 24px;top:0;border-bottom:1px solid var(--line)}
+.settings-dialog>.action-bar{display:none}
+.settings-body{display:grid;grid-template-columns:188px minmax(0,1fr);height:min(610px,calc(88dvh - 64px))}
+.settings-tabs{padding:18px 12px;background:#f6f8f7;border-right:1px solid var(--line);overflow:auto}
+.settings-tabs .action-button{display:block;width:100%;padding:9px 12px;margin:0 0 5px;border:0;background:none;text-align:left;color:var(--ink);font-size:14px}
+.settings-tabs .action-button:hover{background:#eef2ef}
+.settings-tabs [aria-pressed=true]{background:#e0eee7;color:var(--green);font-weight:600}
+.settings-pane{overflow:auto;overflow-wrap:anywhere;padding:20px 26px;font-size:14px}
+.settings-pane h3{margin:0 0 8px;font-size:17px}
+.settings-pane small{display:block;margin:6px 0}
+.settings-pane textarea{width:100%}
+.settings-pane form[hidden],.settings-pane button[hidden]{display:none}
+.settings-pane .owner-field input:focus{outline:2px solid var(--green);outline-offset:1px}
+.settings-pane:has(.policy-actions){scroll-padding-bottom:68px}
+.policy-options{display:grid;grid-template-columns:1fr 1.5fr auto;align-items:end;gap:10px;margin:10px 0}
+.policy-options .owner-field{margin:0;min-width:0}
+.policy-options select{width:100%}
+.policy-rules{table-layout:fixed;margin-top:14px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.policy-rules :is(td,th):first-child{width:49px;text-align:center}
+.policy-rules :is(td,th):nth-child(2){width:66px}
+.policy-rules td{vertical-align:middle;padding:4px 7px}
+.policy-rules input{width:15px;height:15px;accent-color:var(--green);cursor:pointer}
+.policy-rules textarea{display:block;field-sizing:content;min-height:30px;max-height:50px;padding:4px 6px;border:1px solid transparent;border-radius:5px;background:transparent;resize:none;font-family:inherit;font-size:14px;line-height:20px;color:inherit}
+.policy-rules textarea:hover{border-color:#cbdad1}
+.policy-rules textarea:focus{outline:0;border-color:var(--green)}
+.policy-rules textarea.expanded{max-height:240px}
+.policy-rules tr:has(input:not(:checked)) textarea:not(:focus){color:var(--muted)}
+.policy-rules .action-button{font-size:12px;padding:0 4px}
+.policy-actions{position:sticky;bottom:-20px;margin-bottom:0;padding:12px 0;background:white;justify-content:space-between}
+@supports not (field-sizing:content){.policy-rules textarea.expanded{height:140px}}
+@media(max-width:720px){
+  .settings-body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  .settings-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px;border:0;border-bottom:1px solid var(--line)}
+  .settings-tabs .action-button{width:auto;padding:6px;margin:0;font-size:13px}
+  .settings-pane{padding:14px}
+  .settings-pane h3{display:none}
+  .policy-options{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .policy-options label:first-child{grid-column:1/-1}
+  .policy-rules :is(td,th):first-child{width:42px}
+  .policy-rules :is(td,th):nth-child(2){width:54px}
+  .policy-actions{bottom:-14px}
+}
 .owner-field:has(input[type=checkbox]):not([hidden]){display:flex;align-items:center;gap:8px}
 .owner-field input[type=checkbox]{order:-1;accent-color:var(--green)}
 .owner-field[hidden]{display:none}
-.settings-pane{overflow-wrap:anywhere}
-.settings-pane textarea{width:100%}
-.settings-pane fieldset textarea{min-height:105px}
-.settings-pane small{display:block;margin:10px 0}

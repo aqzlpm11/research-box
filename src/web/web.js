@@ -485,7 +485,7 @@
   trigger.className = brand.className;
   trigger.title = '设置';
   trigger.setAttribute('aria-label', 'Research Box 设置');
-  trigger.append(...brand.childNodes, '⌄');
+  trigger.append(...brand.childNodes);
   brand.replaceWith(trigger);
   /*QUESTIONS*/
   route();

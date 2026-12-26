@@ -44,22 +44,30 @@
     const draft = paused.get('settings');
     if (resume('settings')) return draft.selectPage(index, rule);
     const panel = dialog('Research Box 设置', 'settings');
-    const tabs = bar();
-    tabs.classList.add('settings-tabs');
+    panel.el.classList.add('settings-dialog');
+    panel.body.className = 'settings-body';
+    const tabs = document.createElement('div');
+    tabs.className = 'settings-tabs';
+    tabs.setAttribute('role', 'navigation');
+    tabs.setAttribute('aria-label', '设置分类');
     panel.body.append(tabs);
     const panes = ['连接 Agent', '模型配置', 'AutoCheck 规则'].map((title, i) => {
       tabs.append(button(title, () => selectPage(i)));
       const pane = document.createElement('section');
       pane.className = 'settings-pane';
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      pane.append(heading);
       panel.body.append(pane);
       return pane;
     });
+    panes[2].append(panel.error);
     function selectPage(page, id) {
       panes.forEach((pane, i) => {
         pane.hidden = i !== page;
         tabs.children[i].setAttribute('aria-pressed', String(i === page));
       });
-      panel.el.scrollTop = 0;
+      panes[page].scrollTop = 0;
       panel.el.rule = id;
       if (id) panel.el.focusRule?.(id);
     }
@@ -88,7 +96,7 @@
       }
     }, true);
     actions.append(copy, guide);
-    panes[0].append(actions, '连接后请调用 describe 核对项目和可用操作。');
+    panes[0].append('将连接说明交给本机 Agent，配置后调用 describe 核对项目和可用操作。', actions);
     readPolicy().then(policy => policyForm(panel, panes, selectPage, policy))
       .catch(error => { for (const pane of panes.slice(1)) pane.textContent = error.message; });
   }
@@ -110,13 +118,23 @@
     const timeout = control(form, '超时（秒）', {type:'number', value:'20', required:true});
     timeout.step = 'any';
     timeout.max = '120';
-    const token = control(form, '使用服务进程的 RB_REVIEW_TOKEN', {type:'checkbox'});
+    const key = control(form, 'API Key（可选）', {type:'password', limit:4096});
+    key.autocomplete = 'new-password';
+    key.placeholder = '使用当前 Windows 账户加密保存';
+    const token = control(form, '使用环境变量 RB_REVIEW_TOKEN', {type:'checkbox'});
+    token.onchange = () => {
+      key.disabled = token.checked;
+      if (token.checked) key.value = '';
+    };
+    pane.closest('dialog').addEventListener('close', () => { key.value = ''; });
     const save = document.createElement('button');
     save.textContent = '保存连接';
     save.className = 'action-button primary-action';
     const error = document.createElement('p');
     error.className = 'form-error';
-    form.append('如需认证，请提前设置专用环境变量，让 WebUI 和 stdio 服务进程继承。请勿填写密钥。', bar(), save, error);
+    const hint = document.createElement('small');
+    hint.textContent = '密钥仅在本机加密保存。WebUI 与 stdio 请使用同一 Windows 账户，或为两个进程配置环境变量。';
+    form.append(hint, save, error);
     form.hidden = true;
     const expand = () => { add.hidden = true; form.hidden = false; alias.focus(); };
     const add = button('添加模型', expand);
@@ -127,13 +145,15 @@
       try {
         const entry = await api('/api/owner/autocheck/models/add', {
           alias:alias.value.trim(), url:url.value.trim(), model:name.value.trim(),
-          timeout:Number(timeout.value), use_token:token.checked
+          timeout:Number(timeout.value), use_token:token.checked,
+          ...(key.value ? {api_key:key.value} : {})
         });
         if (!models.some(m => m.alias === entry.alias)) {
           models.push(entry);
           display(entry);
         }
         form.reset();
+        key.disabled = false;
         timeout.value = '20';
         add.hidden = false;
         form.hidden = true;
@@ -147,11 +167,15 @@
 
   function policyForm(panel, panes, selectPage, policy) {
     const form = document.createElement('form');
-    panes[2].append(form);
+    panel.error.before(form);
     const status = document.createElement('p');
     status.textContent = policy.config_error || '全库共用 · 策略 ' + policy.policy_rev;
+    status.className = 'muted';
     form.append(status);
-    const mode = choice(form, '检查方式', 'mode', ['off', 'advisory', 'required'], policy.mode);
+    const options = document.createElement('div');
+    options.className = 'policy-options';
+    form.append(options);
+    const mode = choice(options, '检查方式', 'mode', ['off', 'advisory', 'required'], policy.mode);
     for (const option of mode.options) option.textContent = modes[option.value];
     if (policy.config_error) mode.value = 'off';
     const hint = document.createElement('small');
@@ -164,7 +188,7 @@
     };
     mode.onchange();
     form.append(hint);
-    const model = choice(form, '本机模型', 'model', [''], '');
+    const model = choice(options, '本机模型', 'model', [''], '');
     model.options[0].textContent = policy.models.length ? '未选择' : '尚未配置本机模型';
     for (const entry of policy.models)
       model.add(new Option(entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用'), entry.alias));
@@ -179,17 +203,49 @@
     });
     const disclosure = document.createElement('small');
     disclosure.textContent = '审查时会向所选本机接口发送启用规则和待审文字。';
-    form.append(button('添加模型', () => { selectPage(1); expand(); }), disclosure);
-    const list = document.createElement('div');
-    form.append(list);
+    options.append(button('添加模型', () => { selectPage(1); expand(); }));
+    form.append(disclosure);
+    const table = document.createElement('table');
+    table.className = 'compact policy-rules';
+    table.innerHTML = '<thead><tr><th>启用</th><th>编号</th><th>规则内容</th></tr></thead>';
+    const list = table.createTBody();
+    form.append(table);
+    // Collapse after click so leaving a long rule cannot move a button under the pointer.
+    function foldRules() {
+      for (const input of list.querySelectorAll('.expanded')) {
+        if (input !== document.activeElement) {
+          input.classList.remove('expanded');
+          input.scrollTop = 0;
+        }
+      }
+    }
+    form.addEventListener('click', foldRules);
+    form.addEventListener('keyup', foldRules);
     function add(rule) {
-      const row = document.createElement('fieldset');
-      const enabled = control(row, (rule.id || '新规则') + ' · 启用', {type: 'checkbox', value: rule.enabled});
-      const text = control(row, '规则内容', {type: 'textarea', required: true, value: rule.text, limit: 2000});
-      if (!rule.id) row.append(button('移除新规则', () => row.remove()));
+      const row = list.insertRow();
+      const label = rule.id || '新规则';
+      const enabled = document.createElement('input');
+      enabled.type = 'checkbox';
+      enabled.checked = rule.enabled;
+      enabled.setAttribute('aria-label', label + ' · 启用');
+      row.insertCell().append(enabled);
+      const id = row.insertCell();
+      id.textContent = label;
+      if (!rule.id) id.append(button('移除', () => row.remove()));
+      const text = document.createElement('textarea');
+      text.setAttribute('aria-label', label + ' · 规则内容');
+      text.value = rule.text;
+      text.required = true;
+      text.maxLength = 2000;
+      text.rows = 2;
+      text.placeholder = '输入规则';
+      text.onfocus = () => text.classList.add('expanded');
+      row.insertCell().append(text);
       row.readRule = () => ({id: rule.id, enabled: enabled.checked, text: text.value});
-      list.append(row);
-      if (!rule.id) text.focus();
+      if (!rule.id) {
+        text.focus();
+        row.scrollIntoView({block:'nearest'});
+      }
     }
     policy.rules.forEach(add);
     panel.el.focusRule = id => {
@@ -202,6 +258,7 @@
     save.className = 'action-button primary-action';
     save.textContent = '保存策略';
     const actions = bar();
+    actions.classList.add('policy-actions');
     actions.append(button('添加规则', () => add({enabled: true, text: ''})), save);
     form.append(actions);
     form.onsubmit = async event => {
@@ -214,6 +271,7 @@
         $('policy-mode')?.refresh?.(saved);
       } catch (error) {
         panel.error.textContent = error.message;
+        panel.error.scrollIntoView({block:'nearest'});
         if (error.response?.error?.code === 'REV_CONFLICT') {
           const current = await readPolicy();
           const comparison = document.createElement('pre');

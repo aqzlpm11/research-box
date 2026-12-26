@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
+from unittest import skipUnless
 from unittest.mock import patch
 
 from src.research_box import autocheck as ac
@@ -23,6 +24,7 @@ class AutoCheckTests(ServiceFixture):
         super().setUp()
         self.open_project()
         self.calls = []
+        self.authorized = []
         self.answer = ALLOW
         self.hold = Event()
         self.release = Event()
@@ -33,6 +35,7 @@ class AutoCheckTests(ServiceFixture):
                 pass
 
             def do_POST(self):
+                case.authorized.append(self.headers.get("Authorization") == "Bearer fictitious-local-key")
                 case.calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 answer = case.answer
                 if case.hold.is_set():
@@ -544,3 +547,49 @@ class AutoCheckTests(ServiceFixture):
             self.assertIn("代码标题", text)
             for other in ("其他运行", "保密正文", "not-forwarded"):
                 self.assertNotIn(other, text)
+
+    @skipUnless(sys.platform == "win32", "Requires Windows DPAPI")
+    def test_protected_api_key(self):
+        path = "owner/autocheck/models/add"
+        key = "fictitious-local-key"
+        request = dict(alias="protected", model="reviewer", url=self.config["url"], api_key=key)
+        receipt = self.post(path, request)
+        self.assertEqual(receipt, dict(alias="protected", available=True))
+        file = self.base / ac.MODELS
+        original = file.read_bytes()
+        self.assertEqual(self.post(path, request), receipt)
+        self.post(path, dict(request, api_key="different"), 400)
+        self.assertEqual(file.read_bytes(), original)
+        config = ac.models(self.base)["protected"]
+        encrypted = config["key_dpapi"]
+        self.assertIsNone(ac.binding(dict(config, url=self.config["url"]+"2")))
+        self.assertIsNone(ac.binding(dict(config, key_dpapi="corrupt")))
+        self.assertIsNone(ac.binding(dict(config, key_env="RB_FAKE_TOKEN")))
+        self.assertNotIn(key, rb.read(file))
+        policy = dict(ac.policy_at(self.base), model="protected", mode="required")
+        saved = self.post("owner/autocheck/save", policy)
+        self.totals(0, 0)
+        self.submit()
+        result = self.stdio("submit", dict(self.req, markdown="# 第二次", request_id="second"))
+        self.assertTrue(result["structuredContent"]["ok"])
+        self.assertEqual(self.authorized, [True, True])
+        self.totals(2, 2)
+        visible = rb.dump([saved, result, self.post("owner/autocheck/read", {}),
+                           self.harness.tool_ok("describe", {})[0], rb.read(self.base / rb.LOG),
+                           rb.read(self.base / "index.html")])
+        for private in (key, encrypted):
+            self.assertNotIn(private, visible)
+
+    def test_api_key_failure_is_closed(self):
+        path = "owner/autocheck/models/add"
+        file = self.base / ac.MODELS
+        original = file.read_bytes()
+        req = dict(alias="secure", model="reviewer", url=self.config["url"], api_key="fake-only")
+        for change in (dict(use_token=True), dict(api_key=True), dict(api_key="a\nb"),
+                       dict(key_dpapi="injected")):
+            self.post(path, dict(req, **change), 400)
+        with patch.object(ac.local_key, "protect", side_effect=OSError("fake-only")):
+            error = self.post(path, req, 400)
+            self.assertNotIn("fake-only", rb.dump(error))
+        self.assertEqual(original, file.read_bytes())
+        self.totals(0, 0)

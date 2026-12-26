@@ -8,6 +8,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
+from . import local_key
 from .validation import Rejected, ensure, parse_json
 
 POLICY = "autocheck-policy.json"
@@ -56,8 +57,12 @@ def models(base):
     return {k: v for k, v in items.items() if ALIAS.fullmatch(k)}
 
 
+def key_scope(config):
+    return encode(["research-box/autocheck/v1", config["url"], config["model"]])
+
+
 def binding(config, *, validate_only=False):
-    if not isinstance(config, dict) or config.keys() - {"url", "model", "key_env", "timeout"}:
+    if not isinstance(config, dict) or config.keys() - {"url", "model", "key_env", "timeout", "key_dpapi"}:
         return None
     try:
         raw = config["url"]
@@ -75,26 +80,36 @@ def binding(config, *, validate_only=False):
         env = config.get("key_env")
         if env is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", env):
             return None
+        if "key_dpapi" in config:
+            if "key_env" in config or not isinstance(config["key_dpapi"], str) or not config["key_dpapi"]:
+                return None
         if validate_only:
             return True
         key = os.environ.get(env) if env else None
+        if "key_dpapi" in config:
+            key = local_key.reveal(config["key_dpapi"], key_scope(config))
+            if not key:
+                return None
         if env and not key:
             return None
         return dict(url=config["url"], model=model, timeout=timeout, key=key)
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, OSError):
         return None
 
 
 def add_model(base, req, write):
     """Called under the owner write lock. Never merge using the forgiving display reader."""
     ensure(isinstance(req, dict) and {"alias", "url", "model"} <= req.keys()
-           and not req.keys() - {"alias", "url", "model", "timeout", "use_token"}
+           and not req.keys() - {"alias", "url", "model", "timeout", "use_token", "api_key"}
            and isinstance(req["alias"], str) and ALIAS.fullmatch(req["alias"])
            and type(req.get("use_token", False)) is bool, "INVALID_FIELD", "请核对模型别名和连接字段")
     alias = req["alias"]
     config = dict(url=req["url"], model=req["model"], timeout=req.get("timeout", 20))
     ensure(binding(config) and urlsplit(config["url"]).path != "/", "INVALID_FIELD",
            "请填写本机回环 IP 的完整接口地址、模型名和 0 到 120 秒的正超时")
+    key = req.get("api_key", "")
+    ensure(isinstance(key, str) and re.fullmatch(r"[!-~]{0,4096}", key) and not (key and req.get("use_token")),
+           "INVALID_FIELD", "API Key 仅支持无空格的可打印 ASCII 字符，不能同时选择环境变量")
     if req.get("use_token"):
         config["key_env"] = "RB_REVIEW_TOKEN"
         ensure(binding(config), "INVALID_FIELD", "请设置 RB_REVIEW_TOKEN 并重启 WebUI 和 stdio 服务")
@@ -106,10 +121,20 @@ def add_model(base, req, write):
         ensure(isinstance(items, dict) and all(ALIAS.fullmatch(k) and binding(v, validate_only=True)
                                                for k, v in items.items()), "AUTOCHECK_CONFIG", failure)
         if alias in items:
-            ensure({"timeout": 20, **items[alias]} == config, "INVALID_FIELD", "别名已占用，请换别名")
+            existing = {"timeout": 20, **items[alias]}
+            if key and "key_dpapi" in existing:
+                # DPAPI uses randomized ciphertext. Compare the existing binding on retry.
+                if (binding(existing) or {}).get("key") == key:
+                    config["key_dpapi"] = existing["key_dpapi"]
+            ensure(existing == config, "INVALID_FIELD", "别名已占用，请换别名")
         else:
             policy = policy_at(base)
             ensure(policy["mode"] == "off" or policy["model"] != alias, "INVALID_STATE", "请先关闭检查再配置同名模型")
+            if key:
+                try:
+                    config["key_dpapi"] = local_key.protect(key, key_scope(config))
+                except OSError:
+                    raise Rejected("AUTOCHECK_CONFIG", "当前账户无法使用 Windows 加密保存，请检查系统或改用环境变量") from None
             items[alias] = config
             encoded = encode(items)
             ensure(len(encoded) <= 1024 * 1024, "AUTOCHECK_CONFIG", failure)
