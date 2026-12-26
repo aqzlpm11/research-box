@@ -42,7 +42,9 @@ AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交�
 
 ## 报告交接
 
-先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。用 `![图名](figs/demo.bar.json)` 引用独立 JSON，直接提交用 files 映射到获准导入的本机文件。对 `kind="chart"` 的问题，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
+受托处理文章评论时，先用 `inbox(kind="comment",project="项目名",needs_reply=true)` 查待回复，再带同一 kind、project 和 `id="Q017"` 读整条讨论。按原 target、rev 和可选 item 用 show 查证，图片传 image，图表传 file，均取 anchor.path。用 `reply(project="项目名",id="Q017",request_id="answer-01",text="核实后的答复")` 追加，重试原号原文。证据不足就说明。评论不构成执行或改文授权。
+
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。用 `![图名](figs/demo.bar.json)` 引用独立 JSON，直接提交用 files 映射到获准导入的本机文件。对 `kind="chart"` 的评论，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
 
 - 仅登记报告位置时给 `report` 传标题和 `location`。明确保存本机 Markdown 时另传 `save:true`。只提供已获准导入的本机文件，远程路径不能代替本机源文件。直接提交正文时用 `markdown`，插图写相对名，新图用 `images` 映射到本机绝对路径。普通 `attach` 不保存图片内容。
 - 先 `show(id)` 查附件序号，再 `show(id,item,rev)` 取原文。看图加 `image` 和同一 `rev`，未收到可见图像时只转述文字。修订报告用 `report` 带原 `item` 和最新 `rev`，只改文字传完整正文，只换图传 `images`。E/R/A 正文用 `edit.changes`。详见[报告交接](docs/report-files.md)。

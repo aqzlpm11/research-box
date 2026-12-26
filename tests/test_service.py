@@ -1193,8 +1193,8 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertIsInstance(tools, list)
         names = sorted(tool.get("name") for tool in tools)
         self.assertEqual(names, sorted(
-            ["describe", "list", "show", "submit", "suggest", "inbox"]))
-        self.assertEqual(len(tools), 6)
+            ["describe", "list", "show", "submit", "suggest", "inbox", "reply"]))
+        self.assertEqual(len(tools), 7)
 
         payload, failed, _ = h.tool_call("t13_unknown_tool", {})
         self.assertTrue(failed, f"未知工具不应可用：{payload!r}")

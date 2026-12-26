@@ -420,8 +420,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, commit("submit", req, source="web.submit"))
             elif path == "/api/owner/questions/list":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题查询参数")
-                self.emit(200, self.app.tool("inbox", dict(req, kind="question")))
-            elif path in ("/api/owner/questions/add", "/api/owner/questions/remove"):
+                self.emit(200, self.app.tool("inbox", {"kind": "question"} | req))
+            elif path in ("/api/owner/questions/add", "/api/owner/questions/remove", "/api/owner/questions/reply"):
                 self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")

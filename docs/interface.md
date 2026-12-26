@@ -166,7 +166,7 @@ E 的阅读顺序是研究问题、验证方法和当前发现。可用目的写
 
 ### 5.1 接入方式
 
-人通过 WebUI 操作，外部 Agent 通过 MCP 调用。只维护一套业务动作，不为人保留 CLI 产品入口。下表的动作名对应服务能力，WebUI 用按钮和表单调用。MCP 只发布前六个工具，`submit` 用 `op` 选择第 5.3 节的动作。工具描述中自带参数结构和一条最小示例。提交校验见第 7 节。
+人通过 WebUI 操作，外部 Agent 通过 MCP 调用。只维护一套业务动作，不为人保留 CLI 产品入口。下表的动作名对应服务能力，WebUI 用按钮和表单调用。MCP 发布前七个工具，`submit` 用 `op` 选择第 5.3 节的动作。工具描述中自带参数结构和一条最小示例。提交校验见第 7 节。
 
 MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `service.py --stdio`，HTTP 使用本机服务的 `/mcp`。两种传输共享工具、请求防重和账本。点左上角 Research Box → 连接 Agent → 完整连接指南打开 `/connect`，可复制话术或下载两种方式的 DSH 配置。Agent 可读取 `/connect.md`。连接文档只代入回环地址和端口。stdio 使用通用的 python 命令，脚本位置由使用者在本机解析。安装和重载由 Harness 完成，通过 `describe` 校验连接。
 
@@ -177,7 +177,8 @@ MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `ser
 | `show` | WebUI、外部 Agent | 用完整编号读取单条 E、R 或 A，返回当前 rev、所属信息、直接引用和反向关联。指定历史 rev 可只读查看旧版本 |
 | `submit` | 外部 Agent | 只收第 5.3 节的事实动作 |
 | `suggest` | 外部 Agent | 提交工具改进建议 S，不接受审查状态或权限声明 |
-| `inbox` | WebUI、外部 Agent | 按编号、关键词或状态查建议，便于查重。默认待审和暂缓 |
+| `inbox` | WebUI、外部 Agent | 按编号、关键词或状态查建议，便于查重。默认待审和暂缓。指定 kind 可查评论 |
+| `reply` | WebUI、外部 Agent | 只在指定 Q 追加纯文本回复 |
 | `owner.*` | 库主 WebUI | 项目、说明、历史更正、工具改进建议的决定。MCP 不发布这些动作 |
 
 **项目范围（v0.0.9）**　实验和资产各自归属一个项目，R 继承 E。只有一个开放项目时 `asset` 可省略 `project`。多项目时 `list` 需指定 `project` 或 `parent`，传空字符串仅列待归属资产。按编号读取时可传 `project`，不匹配返回 `UNKNOWN_REF`。标题和位置版本组合在项目内去重，跨项目输入、来源、报告或正文引用会被拒绝。历史混用记录保留原文，关系导航仅展示同项目的记录。旧资产归属规则见[升级说明](../README.md#项目隔离)。
@@ -508,7 +509,7 @@ HTTP 与 stdio 可在同一库接续提交。网页与 MCP 不能共用跳过资
 {"op":"asset","project":"口语识别","request_id":"env-pool-01","kind":"环境","markdown":"# 共享训练池"}
 ~~~
 
-## 随文可视化与页面问题
+## 随文可视化与文章评论
 
 E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `describe.plugins` 确定支持的插件、扩展名和示例。Markdown 图像节点指向相对 `图名.插件名.json`。先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。首次提交提供相对名到获准读取的本机绝对路径的映射，或用 `report(save=true, location=...)` 直接导入文档和同目录树文件。参见[图表格式](loss-curves.md)。
 
@@ -516,8 +517,8 @@ E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `descr
 
 [新图表](research-charts-task.md)的普通清单只给轴名和规模。取数保留原 id、rev 和报告 item。bar、boxplot 按类别切片，histogram 按桶切片并返回首尾边界，最后一桶包含右端。heatmap 按整行切片，返回 columns、metric、rows、values。上述四种用顶层 total 和 has_more。scatter 和 line 一样逐系列独立分页，重复点保持原序。
 
-对 `kind="chart"` 的问题，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
+对 `kind="chart"` 的评论，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
 
-受托查看问题时用 `inbox(kind="question",project="项目名")`，返回 questions 和 total。可按 query、id、target、item 和 status 筛选。默认只列待处理，另可选「已撤下」或「全部」。指定 E 包含其运行，指定 item 则仅限该目标。多项目时提供项目或明确 target，公共界面用 page_only=true。原 inbox() 仍只查工具建议。
+用 `inbox(kind="comment",project="项目名",needs_reply=true)` 查待回复，返回 comments 和 total。可按 query、id、target、item 和 status 筛选。指定 E 包含下属 R，指定 item 必须带准确 target。按 id 才返回完整 replies。默认列出未撤下且记录未删除的文章评论。用「已撤下」或「全部」看历史。原 `inbox(kind="question")` 保留 questions、page_only 和旧标注，默认 inbox 仍只查工具建议。
 
-按 Q 的 target、rev 和可选 item 读取当时资料，再用最新修订核对。标注是线索，不自动修改记录。人通过工作台添加与撤下，MCP 只读。详见[标注约定](page-questions.md)。历史位于本机数据目录的 questions.jsonl，备份时一并保留，不进入科研账本或离线 HTML。
+用原 target、rev 和可选 item 调用 show 核对证据。调用 `reply(project="项目名",id="Q017",request_id="reply-01",text="原表记录了 12 条。")` 追加 1–2000 字的纯文本，重试沿用原请求号和原内容。评论不授权执行操作，不改科研记录，详见[文章评论](page-questions.md)。

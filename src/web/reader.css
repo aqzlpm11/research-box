@@ -227,8 +227,10 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 .question-mark{position:absolute;user-select:none;font:500 10px/14px system-ui;min-width:16px;padding:0 3px;border-radius:9px}
 .question-icon[aria-pressed=true],:is(.question-icon,.question-list,.question-mark):is(:hover,:focus-visible){color:var(--green);background:var(--tint)}
 @media(pointer:coarse){.question-icon:not([hidden]){width:32px;height:32px}.question-mark{min-width:21px;line-height:19px}}
-.asking :is(main,header,.asset-drawer) *{cursor:crosshair!important}
-.asking :is(td,p,img,h1,h2,summary,canvas,button,a):is(:hover,:focus-visible){outline:1px dashed var(--green)}
+.md .picking{outline:1px dashed var(--green)}
+.md .picking *{cursor:crosshair!important}
+.md .question-icon{vertical-align:middle}
+.comment-message{white-space:pre-wrap;overflow-wrap:anywhere}
 .q-changed{margin-top:12px;color:#845412}
 .review{overflow-wrap:anywhere}
 .review button[aria-label^="撤下此"]{margin-left:auto;font-size:16px;color:var(--muted);border:0;padding:1px 6px}

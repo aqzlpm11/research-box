@@ -217,7 +217,7 @@ export function mountChart(host,data,plugin){
   };
   view.onpointerleave=e=>{if(e.pointerType!=='touch')hide();};
   view.onpointerdown=e=>{
-    if(!plugin.zoom || e.button!==0 || document.body.classList.contains('asking') || !inside(...coords(e)))return;
+    if(!plugin.zoom || e.button!==0 || host.classList.contains('picking') || !inside(...coords(e)))return;
     drag=coords(e);hide();view.setPointerCapture(e.pointerId);
   };
   view.onpointercancel=()=>{drag=null;selection.hidden=true;};

@@ -36,7 +36,7 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 {"op":"run","target":"E001","rev":1,"request_id":"run-01","state":"进行中","inputs":[{"role":"环境","ref":"A003"}],"markdown":"# 抽听任务 18372 已启动"}
 ```
 
-升级前备份整个数据目录。v0.0.23 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。请同步升级 WebUI 和 stdio 客户端，避免混用版本。
+升级前备份整个数据目录。v0.0.24 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。请同步升级 WebUI 和 stdio 客户端，避免混用版本。
 
 ## 编辑与官方 Skill
 
@@ -99,7 +99,7 @@ python -B install_skill.py "<客户端技能目录>" --copy
 {"x":"测试集","y":"WER (%)","categories":["近讲","远场"],"series":{"基线":[6.2,12],"增强":[5.9,null]}}
 ```
 
-直接提交时用 `files` 将相对名映射到本机绝对路径，导入本机 Markdown 报告时用 `save:true`。在工作台展开图表查看数据或下载原件。参见[六图混排报告](examples/charts/report.md)、[数据格式](docs/research-charts-task.md)和[分页与标注](docs/interface.md#随文可视化与页面问题)。
+直接提交时用 `files` 将相对名映射到本机绝对路径，导入本机 Markdown 报告时用 `save:true`。在工作台展开图表查看数据或下载原件。参见[六图混排报告](examples/charts/report.md)、[数据格式](docs/research-charts-task.md)和[分页与标注](docs/interface.md#随文可视化与文章评论)。
 
 ## 项目隔离
 
@@ -125,7 +125,7 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 点左上角 Research Box → 连接 Agent，或打开 [连接 Agent](http://127.0.0.1:8765/connect)，点「复制给 Agent」，或直接给本机 Agent [纯文本安装指南](http://127.0.0.1:8765/connect.md)。两种方式共用本机账本。日常记录可选 stdio，由 Harness 运行 `python -B service.py --stdio`，请确认 Harness 可以找到 Python 3.10+。从仓库根目录运行连接页上的 PowerShell 命令，脚本路径仅在使用者本机解析。需要连接已运行的服务时可选 Streamable HTTP。页面提供两种方式的 Codex 命令和 DSH 配置。
 
-Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端口时，从对应工作台进入「连接 Agent」。配置后先调用 `describe` 验证。Agent 还可以使用 `list`、`show`、`submit`、`suggest` 和 `inbox`。把业务仓 `AGENTS.md` 中的记录要求指到本库的 [Agent 规约](AGENTS.md)。
+Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端口时，从对应工作台进入「连接 Agent」。配置后先调用 `describe` 验证。Agent 还可以使用 `list`、`show`、`submit`、`suggest`、`inbox` 和 `reply`。把业务仓 `AGENTS.md` 中的记录要求指到本库的 [Agent 规约](AGENTS.md)。
 
 例如先开放「口语识别」项目，再让 Agent 调用 MCP `submit`，参数如下。
 
@@ -159,6 +159,10 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 ## 提交校验
 
 服务在 `submit` 写入前本地校验字段、引用、修订和状态迁移。报告摘要可选，有观察时建议写下，便于检索。MCP 直接把错误码、描述和适用的字段信息返回给提交者。Agent 可以修正后再提交。
+
+### 文章评论
+
+在正文或已保存的报告里选中文字点「评论」（Alt+Q），也可点图片或图表旁的评论按钮选位置或实测点。每个 Q 独立讨论，网页和 Agent 都能回复。旧 Q 与原版证据保留，旧页面和字段标注从「历史评论」查看。备份时保留 `questions.jsonl`。升级无需迁移，请同步重启服务并刷新 MCP 工具列表。详见[文章评论](docs/page-questions.md)。
 
 ### AutoCheck（默认不检查）
 
@@ -256,4 +260,4 @@ git hook list pre-push
 
 ## 纠正运行归属
 
-在 Run 的「编辑 → 元数据 → 所属实验」中选择同项目的另一份实验。保存后可立即撤销，或从「历史版本 → 归属历史」撤销上次移动。原编号仍可定位同一个 Run，移回时恢复原编号。移动与撤销都保留历史、报告和提问。只想用另一份实验的结果做对照时，在 Markdown 中引用它即可。
+在 Run 的「编辑 → 元数据 → 所属实验」中选择同项目的另一份实验。保存后可立即撤销，或从「历史版本 → 归属历史」撤销上次移动。原编号仍可定位同一个 Run，移回时恢复原编号。移动与撤销都保留历史、报告和评论。只想用另一份实验的结果做对照时，在 Markdown 中引用它即可。

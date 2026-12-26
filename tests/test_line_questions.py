@@ -1,4 +1,5 @@
 """Temporary library acceptance for line charts and owner-only page questions."""
+import hashlib
 import json
 import shutil
 import subprocess
@@ -482,9 +483,57 @@ class LineQuestions(ServiceFixture):
         self.assertEqual((rb.data_dir()/"index.html").read_bytes(), offline)
         self.assertNotIn("标问题", offline.decode())
 
+    def legacy(self, req, key):
+        path = rb.data_dir() / "questions.jsonl"
+        item = dict(req, id=key, status="待处理", created_at="2026-01-01")
+        event = dict(request_id=item.pop("request_id"), add=item, receipt=dict(ok=True, id=key, changed=True),
+                     signature=hashlib.sha256(json.dumps(["add", req], sort_keys=True).encode()).hexdigest())
+        rb.atomic(path, (rb.read(path) if path.exists() else "") + rb.dump(event) + "\n")
+
+    def test_discussions(self):
+        self.harness.owner("project", project="乙")
+        doc = dict(self.req, anchor=dict(kind="text", region="markdown", quote="全量测试集"))
+        self.legacy(doc, "Q007")
+        self.assertEqual(self.post(**doc)["id"], "Q007")
+        self.post(**dict(doc, request_id="again"))
+        self.post(**dict(self.req, request_id="point"))
+        args = dict(kind="comment", project=self.project)
+        pending = dict(args, needs_reply=True)
+        self.assertEqual(self.stdio("inbox", **pending)["total"], 3)
+        req = dict(id="Q008", project=self.project, text="回复" * 400, request_id="agent8")
+        with patch.object(autocheck, "admit", side_effect=AssertionError):
+            receipt = self.tool("reply", **req)
+            self.assertEqual(receipt, self.stdio("reply", **req))
+            self.tool("reply", **dict(req, id="Q007", request_id="agent7", text="一"))
+            self.post("reply", **dict(req, request_id="owner", text="追问"))
+        self.assertEqual([c["id"] for c in self.tool("inbox", **pending)["comments"]], ["Q009","Q008"])
+        self.assertNotIn("replies", self.tool("inbox", query="追问", **args)["comments"][0])
+        thread = self.stdio("inbox", **args, id="Q008")["comments"][0]
+        self.assertEqual([r["by"] for r in thread["replies"]], ["agent","owner"])
+        self.assertEqual(thread["reply_count"], 2)
+        self.post("reply", status=409, **req)
+        for changes, code in [(dict(project="乙"), "UNKNOWN_REF"), (dict(by="owner"), "INVALID_FIELD"),
+                              (dict(text=" "), "INVALID_FIELD"), (dict(text="x"*2001), "INVALID_FIELD"),
+                              (dict(id="Q077"), "UNKNOWN_REF")]:
+            result, failed, _ = self.harness.tool_call("reply", dict(req, request_id="bad", **changes))
+            self.assertTrue(failed)
+            self.assertEqual(result["error"]["code"], code)
+        self.post("remove", id="Q008", request_id="remove8")
+        self.assertEqual(receipt, self.tool("reply", **req))
+        self.assertEqual(self.harness.tool_call("reply", dict(req, request_id="removed"))[0]["error"]["code"], "INVALID_STATE")
+        self.assertFalse(self.tool("inbox", **args, status="已撤下")["comments"][0]["needs_reply"])
+        self.send("delete", target="E001", rev=3)
+        self.assertEqual(self.harness.tool_call("reply", dict(req, id="Q007", request_id="deleted"))[0]["error"]["code"], "INVALID_STATE")
+        self.assertEqual(self.tool("inbox", **args)["total"], 0)
+
     def test_original_attachment(self):
         self.send("attach", target=self.run_id, rev=3, name="参数", type="document", location="lab:/exports")
-        self.post(**dict(self.req, item=2, rev=4, anchor=dict(kind="field", label="位置", quote="lab:/exports")))
+        old = dict(self.req, item=2, rev=4, anchor=dict(kind="field", label="位置", quote="lab:/exports"))
+        self.post(status=400, **old)
+        self.post(status=400, **dict(old, anchor=dict(kind="text", region="markdown", quote="参数")))
+        self.legacy(old, "Q001")
+        self.assertEqual(len(self.inbox(target=self.run_id)), 1)
+        self.assertEqual(self.tool("inbox", kind="comment", project=self.project)["total"], 0)
         response = self.harness.request("GET", "/api/document?id=E001/R1&item=2&rev=4")
         self.assertEqual(response[0], 200)
         self.assertEqual(json.loads(response[2])["attachment"]["name"], "参数")
@@ -493,7 +542,9 @@ class LineQuestions(ServiceFixture):
     def test_isolation(self):
         self.harness.owner("project",project="乙")
         self.post()
-        self.post(request_id="page", page="工具改进建议", anchor=dict(kind="page",label="按钮"),question="这个按钮？")
+        old = dict(request_id="page", project="", page="工具改进建议", anchor=dict(kind="page",label="按钮"),question="这个按钮？")
+        self.post(status=400, **old)
+        self.legacy(old, "Q002")
         self.assertEqual(len(self.inbox(page_only=True)),1)
         self.assertEqual(self.inbox(project="乙"),[])
         for args in ({},dict(project="乙",target=self.run_id),dict(page_only=True,project=self.project)):

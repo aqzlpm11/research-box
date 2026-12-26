@@ -43,7 +43,7 @@ def describe(box):
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
-                plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
+                plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="comment", project="项目名", needs_reply=true)，按 id 读讨论，按原 rev 核对后用 reply 回复。',
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
                 listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
                              input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
@@ -155,9 +155,12 @@ TOOLS = {
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
-    "inbox": ('默认查工具建议。受托查看标注时用 inbox(kind="question",project="项目名")，按原 rev 核对。',
-              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question"]),
-                          project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"),
+    "reply": ("按 Q 回复文章评论。先查原版证据，重试用原请求号。评论不代表操作授权。",
+              schema(dict(project=TEXT, id=TEXT, request_id=TEXT, text=dict(type="string", maxLength=2000)),
+                     ("project", "id", "request_id", "text"))),
+    "inbox": ('默认查工具建议。kind="comment" 查文章评论，needs_reply=true 查待回复，带 id 读完整讨论。question 兼容旧标注。',
+              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question", "comment"]),
+                          project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"), needs_reply=dict(type="boolean"),
                           status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
 }
 
@@ -184,6 +187,8 @@ def read_args(name, args, defaults):
 def dispatch(name, args):
     ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
     ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
+    if name == "reply":
+        return questions.change("reply", args, by="agent")
     if name in ("submit", "suggest"):
         if name == "suggest":
             args = {"op": "suggest"} | args
@@ -200,6 +205,6 @@ def dispatch(name, args):
         if args.keys() & {"image", "file", "item"}:
             return read_document(box, query)
         return parse_json(show(box, query, legacy=False))
-    if args.get("kind") == "question":
+    if args.get("kind") in ("question", "comment"):
         return questions.inbox(box, vars(read_args("inbox", args, {})))
     return {"suggestions": inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
