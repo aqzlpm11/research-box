@@ -42,7 +42,11 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
           return '<'+tag+'>'+t.items.map(i=>'<li>'+render(i.tokens,linked)+'</li>').join('')+'</'+tag+'>';
         }
         case 'table': {
-          const row=(cells,tag)=>'<tr>'+cells.map(cell=>'<'+tag+'>'+render(cell.tokens,linked)+'</'+tag+'>').join('')+'</tr>';
+          const row=(cells,tag)=>'<tr>'+cells.map((cell,i)=>{
+            const align=t.align[i];
+            const attr=align==='left'||align==='right' ? ' class="align-'+align+'"' : '';
+            return '<'+tag+attr+'>'+render(cell.tokens,linked)+'</'+tag+'>';
+          }).join('')+'</tr>';
           return '<div class="table-scroll"><table class="compact"><thead>'+row(t.header,'th')+
             '</thead><tbody>'+t.rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
         }

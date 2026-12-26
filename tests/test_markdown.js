@@ -10,6 +10,12 @@ const render = runInNewContext(renderer + '\nrenderMarkdown', {
   esc: text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
 });
 
+test('table headers and values preserve explicit alignment and otherwise use the centered default', () => {
+  const html=render('|A|B|C|D|\n|---|:---|:---:|---:|\n|1|2|3|4|');
+  assert.ok(html.includes('<th>A</th><th class="align-left">B</th><th>C</th><th class="align-right">D</th>'));
+  assert.ok(html.includes('<td>1</td><td class="align-left">2</td><td>3</td><td class="align-right">4</td>'));
+});
+
 test('one-line disclosure closes before following text', () => {
   const html = render('<details><summary>xxx</summary> xxx</details>\nafter');
   assert.match(html, /^<details><summary>xxx<\/summary><p>\s*xxx<\/p><\/details><p>after<\/p>$/);

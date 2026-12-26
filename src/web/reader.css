@@ -180,8 +180,10 @@ dialog.image-view{width:96vw;max-width:96vw;padding:14px}
 .md pre{padding:12px;white-space:pre;overflow:auto}
 .md code{padding:2px 4px}
 .md .table-scroll{overflow:auto;max-width:100%}
-.md table{width:auto;min-width:55%;table-layout:auto}
+.md .table-scroll>table{width:auto;min-width:55%;table-layout:auto;margin-inline:auto;text-align:center}
 .md th,.md td{padding:6px 12px}
+.md .align-left{text-align:left}
+.md .align-right{text-align:right}
 dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 .editor textarea[name=markdown]{min-height:45dvh;line-height:1.65;font-family:ui-monospace,monospace;resize:vertical}
 .editor [hidden]{display:none}
