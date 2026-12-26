@@ -1,5 +1,5 @@
 """Derive links from admitted records without reading any registered location."""
-from .catalogue import attachments, numbered_reports
+from .catalogue import actual_run, attachments, numbered_reports
 from .validation import MENTION_LABELS, mentions
 
 
@@ -28,7 +28,10 @@ def edges(row):
             yield key, section["origin"], "origin", {}
         for item in section.get("inputs", []):
             if "ref" in item:
-                yield key, item["ref"], "input", dict(role=item["role"])
+                if actual_run(section):
+                    yield key, item["ref"], "input", dict(role=item["role"])
+                else:
+                    yield key, item["ref"], "mention", {}
         for ref in section_mentions(section, legacy=row["id"].startswith("K") or "inputs" not in section):
             yield key, ref, "mention", {}
         reports = dict(numbered_reports(section))

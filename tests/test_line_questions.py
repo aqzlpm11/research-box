@@ -70,10 +70,41 @@ class LineQuestions(ServiceFixture):
                               check=True, timeout=20, capture_output=True)
         return json.loads(proc.stdout)["result"]["structuredContent"]
 
+    def test_search_report_coordinates(self):
+        for path in (PATH, "figs/img.png"):
+            match = self.tool("list", query=path)["records"][0]["match"]
+            self.assertEqual(match["show"], self.where)
+            self.assertIn(path, self.tool(**match["show"])["markdown"])
+        self.tool(**self.where, file=PATH)
+        self.tool(**self.where, image="figs/img.png")
+        for i in range(2, 7):
+            if i == 3:
+                self.send("report", target=self.run_id, title="登记位置", location="lab:/only", rev=i+1)
+            else:
+                self.send("attach", target=self.run_id, name=f"材料{i}", type="document", location=f"lab:/d{i}", rev=i+1)
+        self.send("report", target=self.run_id, title="第七份", markdown="只抽听十条", rev=8)
+        ordinary = self.tool("list", query="材料6")["records"][0]["match"]
+        self.assertEqual(ordinary["item"], 6)
+        self.assertNotIn("item", ordinary["show"])
+        self.tool(**ordinary["show"])
+        location = self.tool("list", query="lab:/only")["records"][0]["match"]["show"]
+        self.assertFalse(self.tool(**location)["saved"])
+        where = dict(id=self.run_id, rev=9, item=7)
+        for options in ({}, {"kind":"E"}):
+            hit = self.tool("list", query="只抽听", **options)["records"][0]["match"]
+            self.assertEqual(hit["show"], where)
+        self.send("report", target=self.run_id, rev=9, item=7, markdown="改后原文")
+        self.send("experiment", project=self.project, markdown="# 新实验")
+        self.send("edit", target=self.run_id, rev=10, changes=dict(parent="E002", parent_rev=1))
+        self.assertEqual(self.stdio("show", **where)["markdown"], "只抽听十条")
+        current = self.stdio("list", query="改后原文")["records"][0]["match"]["show"]
+        self.assertEqual(current, dict(id="E002/R1", rev=2, item=7))
+
     def test_move_run_history_and_undo(self):
         self.post()
         self.send("experiment", project=self.project, markdown="# 对照实验")
         inputs = self.tool(id=self.run_id)["inputs"]
+        self.assertEqual(inputs[0].pop("ref_rev"), 1)
         self.send("run", target="E002", rev=1, inputs=inputs, markdown="# 另一轮")
         self.send("asset", project=self.project, kind="模型", title="产物", origin=self.run_id, location="lab:/model")
         req = dict(op="edit", request_id="move", target=self.run_id, rev=3,

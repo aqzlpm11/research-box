@@ -21,7 +21,7 @@ import webbrowser
 from . import rb
 from . import autocheck, questions
 from .report_files import MIB, installed
-from .admission import KINDS, NEXT
+from .admission import KINDS, WRITABLE_STATES
 from .catalogue import attachments
 from .validation import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
                        Rejected, ensure)
@@ -67,7 +67,7 @@ def action_schema(channel):
                  markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
                  body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
-                 state=dict(type="string", enum=list(NEXT)), status=dict(type="string", enum=LOCATION_STATES))
+                 state=dict(type="string", enum=WRITABLE_STATES), status=dict(type="string", enum=LOCATION_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
     changes["locations"] = location_schema(editing=True)
     for field in CLEARABLE:
@@ -115,8 +115,9 @@ def action_schema(channel):
 
 TOOLS = {
     "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
-    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。',
+    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。',
              schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
+                         input=dict(type="string", pattern=r"^(A[0-9]{3,}|E[0-9]{3,}/R[1-9][0-9]*)$", description="单个实际输入，隐含 R"),
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
@@ -124,7 +125,7 @@ TOOLS = {
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，如 ![趋势](a.line.json)，用 files 交原始数据。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
-               '新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               '实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
@@ -653,6 +654,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(rb.data_dir()))
+            elif path == "/api/owner/autocheck/models/add":
+                with rb.locked():
+                    saved = autocheck.add_model(rb.data_dir(), req, rb.atomic)
+                self.emit(200, saved)
             elif path == "/api/owner/autocheck/save":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要设置对象")
                 with rb.locked():

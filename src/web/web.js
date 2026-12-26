@@ -277,8 +277,15 @@
     ownerForm('project', undefined, undefined, [['project', {required: true, limit: 50}]]);
   }
 
-  function startProject() {
-    $('start-project')?.append(button('新建项目', newProject, true));
+  function startProject(stage) {
+    if (data.starter || $('query').value.trim()) return;
+    const actions = bar();
+    const create = button('新建项目', newProject, !stage);
+    const connect = button('连接 Agent', () => settings(), !!stage);
+    if (!stage) actions.append(create);
+    actions.append(connect);
+    if (stage === 'empty') actions.append(create);
+    $('detail').querySelector('.empty').append(actions);
   }
 
   const chartRenderers = new Map();
@@ -473,11 +480,13 @@
 
   window.rbWeb = {hasPlugin:name=>chartRenderers.has(name), projects, detail, inbox, startProject, pinButton};
   $('stamp').textContent = '本机服务';
-  const connect = document.createElement('a');
-  connect.className = 'action-button';
-  connect.href = '/connect';
-  connect.textContent = '连接 Agent';
-  $('stamp').after(connect);
+  const brand = document.querySelector('.brand');
+  const trigger = button('', () => settings());
+  trigger.className = brand.className;
+  trigger.title = '设置';
+  trigger.setAttribute('aria-label', 'Research Box 设置');
+  trigger.append(...brand.childNodes, '⌄');
+  brand.replaceWith(trigger);
   /*QUESTIONS*/
   route();
 })();

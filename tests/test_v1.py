@@ -322,7 +322,7 @@ class ValidationTests(Base):
             self.assertNotIn("loss", action.get("optional", []))
         self.assertNotIn("skill", d["actions"]["submit"])
         self.assertEqual(d["enums"]["decision"], ["采纳", "暂缓", "不采纳"])
-        self.assertEqual(d["enums"]["state"][:3], ["待执行", "进行中", "未知"])
+        self.assertEqual(d["enums"]["state"][:3], ["进行中", "未知", "完成"])
         self.assertIn("音频", d["projects"])
 
     def test_t02_cli_utf8_and_example_namespace_isolated(self):
@@ -390,19 +390,19 @@ class CliNormalTests(Base):
                 {"role": "环境", "ref": "A003"},
                 {"role": "数据", "ref": "A001"},
             ],
-            "method": "batch=16", "state": "待执行", "result": "未执行",
+            "method": "batch=16", "state": "进行中", "result": "已启动",
             "handoff": "先准备环境。", "occurred_at": "2025-12-01"})
         self.assertEqual((r["id"], r["rev"]), ("E001/R1", 2))
         run = lab.show("E001/R1")
         self.assertEqual(run["rev"], 2)
-        self.assertIn("- 状态：待执行", run["body"])
+        self.assertIn("- 状态：进行中", run["body"])
         self.assertIn("- 做法：batch=16", run["body"])
-        self.assertIn("- 结果：未执行", run["body"])
+        self.assertIn("- 结果：已启动", run["body"])
         self.assertEqual(run["occurred_at"], "2025-12-01")
         self.assertEqual(run["inputs"], [
-            {"role": "代码", "ref": "A002", "guide_rev": 2},
-            {"role": "环境", "ref": "A003"},
-            {"role": "数据", "ref": "A001"}])
+            {"role": "代码", "ref": "A002", "guide_rev": 2, "ref_rev": 3},
+            {"role": "环境", "ref": "A003", "ref_rev": 4},
+            {"role": "数据", "ref": "A001", "ref_rev": 1}])
         self.assertIn("使用：代码 @A002（说明 rev 2） · 环境 @A003 · 数据 @A001", run["body"])
         self.assertEqual(len(run["asset_guides"]), 1)
         ag = run["asset_guides"][0]
@@ -527,7 +527,7 @@ class CliNormalTests(Base):
         lab.send_ok("submit", {"op": "asset", "title": "本地", "kind": "环境"})
         r = lab.send_ok("submit", {"op": "run", "target": "E001", "rev": 1, "title": "单次",
                                    "inputs": [{"role": "数据", "ref": "A001"}, {"role": "环境", "ref": "A002"}],
-                                   "method": "默认参数", "state": "待执行", "result": "未执行",
+                                   "method": "默认参数", "state": "进行中", "result": "已启动",
                                    "handoff": "准备开始。"})
         self.assertEqual((r["id"], r["rev"]), ("E001/R1", 2))
         rep = lab.send_ok("submit", {"op": "report", "target": "E001/R1", "rev": 2,

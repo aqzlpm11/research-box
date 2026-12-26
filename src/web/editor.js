@@ -172,6 +172,7 @@
     const panel = dialog(report ? '编辑报告 · ' + report.name : (creating ? '补录运行 · ' : '编辑 · ') + target, draftKey);
     const form = document.createElement('form');
     panel.body.append(form);
+    let confirmed;
     const fields = {};
     const current = label => creating ? '' : field({sections: [section]}, label);
     const add = (key, value, required = false, type = 'text') => {
@@ -215,7 +216,17 @@
         fields.parent = () => parent.value;
         fields.parent_rev = () => experiments.find(r=>r.id===parent.value).rev;
       }
-      const state = choice(meta, '状态', 'state', data.enums.states, current('状态') || '未知');
+      const planned = current('状态') === '待执行';
+      const state = choice(meta, '状态', 'state', data.enums.states, creating ? '进行中' : current('状态') || '未知');
+      if (planned) {
+        state.add(new Option('保留历史计划，未计入实际使用', '', true, true), 0);
+        confirmed = control(meta, '已核对以下全部实际输入和环境', {type:'checkbox'});
+        state.onchange = () => {
+          confirmed.checked = false;
+          confirmed.parentNode.hidden = !state.value;
+        };
+        state.onchange();
+      }
       fields.state = () => state.value;
       add('actor', current('经手'));
       if (!creating && !section.inputs && current('使用')) {
@@ -261,6 +272,10 @@
         const next = values();
         const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) =>
           JSON.stringify(v) !== JSON.stringify(initial[k])));
+        if (confirmed && changes.state) {
+          if (!confirmed.checked) throw Error('请核对实际输入和环境，再勾选确认。');
+          changes.inputs = next.inputs;
+        }
         if (changes.parent) changes.parent_rev = next.parent_rev;
         if (!creating && !Object.keys(changes).length) throw Error('还没有改动。');
         if (creating) {

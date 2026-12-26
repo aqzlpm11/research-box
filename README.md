@@ -14,7 +14,11 @@ Research Box 用 Markdown 记录研究。每个实验是一份持续修订的研
 
 开始前调用 `describe` 确认项目，再查重。记得片段用 `list(project="口语识别", query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。用 show 读取 markdown 和 rev。编辑时合并保留的内容，提交 changes.markdown 替换全文。
 
-新建 R 必须在 `inputs` 中引用至少一个本项目的环境资产，例如 `[{"role":"环境","ref":"A003"}]`。先查找环境，尚未登记时先建环境 A。待执行时填计划环境，启动后核对并更新。模型、数据、测试集等其他输入可选。替换 `inputs` 时提交完整列表，保留环境。旧运行仍可查阅和修订。
+新建 R 必须在 `inputs` 中引用至少一个本项目的环境资产，例如 `[{"role":"环境","ref":"A003"}]`。先查找环境，尚未登记时先建环境 A。实际启动或尝试失败后再登记 R。计划和排队任务按需写入 E。旧待执行仅作历史计划，转为实际状态时须显式提交完整实际输入。模型、数据、测试集等其他输入可选。替换 `inputs` 时提交完整列表，保留环境。旧运行仍可查阅和修订。
+
+用 `list(project="口语识别", input="A005", query="长静音")` 按实际输入查 R。将 `match.show` 原样传给 `show` 读取命中版本。写入前另查当前编号和最新 rev。
+
+`ref_rev` 是登记时的资产修订，只读。用 `show(id="A005", rev=7)` 回看当时的说明和位置。现场版本写 `detail`，替换输入时去掉 `ref_rev`。
 
 E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可复用材料。用 Markdown 自由写作。引用已有结果写 @E001/R2，实际使用的资产登记在 inputs。研究认识有变化时再修订 E。不确定的事不要猜。交接前核对事实。
 
@@ -24,7 +28,13 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 {"op":"experiment","request_id":"ex-01","project":"虚构听评","markdown":"# 长静音会影响识别吗？"}
 ```
 
-升级前备份整个数据目录。v0.0.4 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。请同步升级 WebUI 和 stdio 客户端，避免混用版本。
+实际启动后，假设 E001 的 rev 为 1，A003 是本项目环境，可提交以下记录。
+
+```json
+{"op":"run","target":"E001","rev":1,"request_id":"run-01","state":"进行中","inputs":[{"role":"环境","ref":"A003"}],"markdown":"# 抽听任务 18372 已启动"}
+```
+
+升级前备份整个数据目录。v0.0.17 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。请同步升级 WebUI 和 stdio 客户端，避免混用版本。
 
 ## 编辑与官方 Skill
 
@@ -95,7 +105,7 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 ## 让研究 Agent 使用
 
-打开 [连接 Agent](http://127.0.0.1:8765/connect)，点「复制给 Agent」，或直接给本机 Agent [纯文本安装指南](http://127.0.0.1:8765/connect.md)。两种方式共用本机账本。日常记录可选 stdio，由 Harness 运行 `python -B service.py --stdio`，请确认 Harness 可以找到 Python 3.10+。从仓库根目录运行连接页上的 PowerShell 命令，脚本路径仅在使用者本机解析。需要连接已运行的服务时可选 Streamable HTTP。页面提供两种方式的 Codex 命令和 DSH 配置。
+点左上角 Research Box → 连接 Agent，或打开 [连接 Agent](http://127.0.0.1:8765/connect)，点「复制给 Agent」，或直接给本机 Agent [纯文本安装指南](http://127.0.0.1:8765/connect.md)。两种方式共用本机账本。日常记录可选 stdio，由 Harness 运行 `python -B service.py --stdio`，请确认 Harness 可以找到 Python 3.10+。从仓库根目录运行连接页上的 PowerShell 命令，脚本路径仅在使用者本机解析。需要连接已运行的服务时可选 Streamable HTTP。页面提供两种方式的 Codex 命令和 DSH 配置。
 
 Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端口时，从对应工作台进入「连接 Agent」。配置后先调用 `describe` 验证。Agent 还可以使用 `list`、`show`、`submit`、`suggest` 和 `inbox`。把业务仓 `AGENTS.md` 中的记录要求指到本库的 [Agent 规约](AGENTS.md)。
 
@@ -134,13 +144,13 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 
 ### AutoCheck（默认不检查）
 
-在「工具改进建议 → 编辑规则」选择档位、本机模型和启用的规则。保存后对当前库所有项目生效。读取、已成功请求重放、反馈和修改设置都不会调用模型。旧巡检和 Dream 保持停用。
+点左上角 Research Box → 模型配置添加本机连接，再到「AutoCheck 规则」选择档位、本机模型和启用的规则。保存后对当前库所有项目生效。读取、已成功请求重放、反馈和修改设置都不会调用模型。旧巡检和 Dream 保持停用。
 
 - **不检查**只执行原有程序校验。
 - **建议**遇到拒绝或故障先不写入。核实反馈后可以修改，也可在 30 分钟内明确选择「仍按原内容写入」。
 - **强制**要求模型本次放行。模型故障时仍可在设置里修复或关闭检查。
 
-启用前，在本机数据目录创建 `autocheck-models.local.json`。下面是虚构配置，地址应替换为获准接收本库材料的本机 Chat Completions 接口。只支持回环 IP，不跟随重定向。密钥仅通过环境变量读取，无需认证时省略 `key_env`。可用状态仅检查配置和环境变量，不试发材料。
+页面可选使用 `RB_REVIEW_TOKEN`，需提前让 WebUI 和 stdio 进程继承。保存连接不会测试或启用模型。也可在本机数据目录创建 `autocheck-models.local.json`。下面是虚构配置，地址应替换为获准接收本库材料的本机 Chat Completions 接口。只支持回环 IP，不跟随重定向。密钥仅通过环境变量读取，无需认证时省略 `key_env`。可用状态仅检查配置和环境变量，不试发材料。
 
 ```json
 {

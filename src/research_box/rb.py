@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from .admission import KINDS, NEXT, REF as LEGACY_REF, require
+from .admission import KINDS, NEXT, WRITABLE_STATES, REF as LEGACY_REF, require
 from .catalogue import Box, attachments, is_tool_suggestion, numbered_reports, report_at, value
 from .validation import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
                        SUBMIT_TYPES, check_location,
@@ -24,7 +24,7 @@ from .retrieval import experiment_meta, list_records
 from .relations import index, references
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.16"
+VERSION = "0.0.17"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -454,6 +454,10 @@ def starter_records(box):
 
 def public_section(section, legacy=False, reading=False):
     result = dict(section, attachments=attachments(section))
+    revisions = result.pop("_input_revs", {})
+    if revisions:
+        result["inputs"] = [dict(item, ref_rev=revisions[item["ref"]]) if item.get("ref") in revisions
+                            else dict(item) for item in section["inputs"]]
     result.pop("figures", None)
     if section.get("figures"):
         result["images"] = report_files.manifest(data_dir(), section)
@@ -549,7 +553,7 @@ def reader_data(box, web=False, checks=()):
                 records=records,
                 trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
                 deleted_ids=[r["id"] for r in rows if r.get("deleted")],
-                enums=dict(kinds=KINDS, roles=ROLES, states=list(NEXT)),
+                enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),
                 starter=bool(starter), moved={} if starter else box.moved, links=index(rows, moved=box.moved),
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
@@ -620,6 +624,17 @@ def has_environment(box, section):
     return any(item["role"] == "环境" and item.get("ref", "").startswith("A")
                and value(box.sections[item["ref"]], "类型") == "环境"
                for item in section.get("inputs", []))
+
+
+def check_run_state(req, section):
+    changes = req.get("changes") if req.get("op") == "edit" else req
+    state = changes.get("state") if isinstance(changes, dict) else None
+    converting = False
+    if req.get("op") in ("run", "update", "edit"):
+        ensure(state != "待执行", "INVALID_STATE", "计划可写在 E 正文，实际启动或尝试后再登记 R", field="state")
+        converting = value(section, "状态") == "待执行" and state in WRITABLE_STATES
+        ensure(not converting or "inputs" in changes, "INVALID_FIELD", "请核对并提交完整实际 inputs，包含环境", field="inputs")
+    return converting
 
 
 def commit(channel, req, confirm=None, *, source=None):
@@ -702,12 +717,13 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     # Admission only. Historical runs and retries keep their original receipts.
     section = box.sections.get(target, {})
     prior = autocheck.snapshot(section) if req.get("op") in ("edit", "handoff", "update") else {}
+    converting = check_run_state(req, section)
     keep_env = "/" in target and has_environment(box, section)
     was_env = target.startswith("A") and section and value(section, "类型") == "环境"
     previous_refs = set(references(old_row)) if old_row else set()
     result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                   ok=True, request_id=key[1])
-    if req["op"] == "run" or (keep_env and req["op"] in ("edit", "update")):
+    if req["op"] == "run" or converting or (keep_env and req["op"] in ("edit", "update")):
         ensure(has_environment(box, box.sections[result["id"]]),
                "INVALID_FIELD", "运行须在 inputs 中登记环境，role 填环境，ref 填本项目环境资产编号", field="inputs")
     if was_env and req["op"] == "edit" and value(section, "类型") != "环境":
@@ -753,7 +769,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     if op not in ("project", "suggest", "decide"):
         record = box.records[result["id"].split("/")[0]]
         decision = autocheck.admit(data_dir(), atomic, key, req, record["project"],
-                                   box.sections[result["id"]], prior, event.get("document"), skip, reviewed)
+                                   box.sections[result["id"]], prior, event.get("document"), skip, reviewed, box.records)
         if isinstance(decision, autocheck.Review):
             return decision
         event["autocheck"] = decision
@@ -807,7 +823,7 @@ def describe(box):
     run = actions["submit"]["run"]
     run["required"].append("inputs")
     run["optional"].remove("inputs")
-    run["usage"] = "inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
+    run["usage"] = "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
@@ -818,7 +834,8 @@ def describe(box):
     return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 plugins={name: module.INFO for name, module in report_files.installed(ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
-                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "query", "offset", "limit", "deleted"],
+                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
+                             input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
                 examples=dict(asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
@@ -828,11 +845,11 @@ def describe(box):
                                        inputs=[dict(role="环境", ref="A001")], markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
                               show=dict(id="E001/R1", item=1, rev=3, image="figs/curve.png")),
                 markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
-                limits=dict(default=500, markdown="一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=list(NEXT),
+                limits=dict(default=500, markdown="一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=WRITABLE_STATES,
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
                 location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
                 submit_attachment_types=SUBMIT_TYPES),
-                inputs=dict(required=["role"], optional=["ref", "detail", "guide_rev"]))
+                inputs=dict(ref_rev="只读，登记时资产修订。现场版本写 detail，替换输入时移除 ref_rev。", required=["role"], optional=["ref", "detail", "guide_rev"]))
 
 
 def at_revision(box, args):
@@ -1019,7 +1036,8 @@ def main():
     listing = sub.add_parser("list", help="按项目、类别和关键词查正式记录")
     listing.add_argument("--project")
     listing.add_argument("--deleted", action="store_true", help="只查实验回收站")
-    listing.add_argument("--kind", choices=["E", "A"])
+    listing.add_argument("--kind", choices=["E", "R", "A"])
+    listing.add_argument("--input", help="实际输入的 A 或完整 R 编号")
     listing.add_argument("--query", "--keyword", default="")
     listing.add_argument("--offset", type=int, default=0)
     listing.add_argument("--limit", type=int, default=50)

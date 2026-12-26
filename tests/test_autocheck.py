@@ -277,7 +277,7 @@ class AutoCheckTests(ServiceFixture):
         actual = h.tool_ok("describe", {})[0]
         self.assertEqual(actual, self.stdio("describe", {})["structuredContent"])
         self.assertIn("inputs", actual["actions"]["submit"]["run"]["required"])
-        self.assertEqual(actual["autocheck"]["rules"][-1]["id"], "AC04")
+        self.assertEqual(actual["autocheck"]["rules"][-1]["id"], "AC06")
         self.totals(0, 6)
         self.submit("AUTOCHECK_REJECTED")
         self.assertTrue(self.stdio("submit", self.req)["isError"])
@@ -386,3 +386,161 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(data["before"]["状态"], "进行中")
         self.assertNotIn(self.req["markdown"], rb.dump(data))
         self.totals(1, 4)
+
+    def test_actual_runs_only(self):
+        planned = self.environment()
+        actual = self.send("asset", kind="环境", project=self.project, markdown="# 实际环境")
+        env = dict(role="环境", ref=actual["id"])
+        self.send("experiment", project=self.project, markdown="# 计划 @A001")
+        self.mode("required")
+        self.start = self.count()
+        req = dict(op="run", target="E001", rev=1, inputs=[env], markdown="# 已启动", request_id="started")
+        self.submit("INVALID_STATE", req, state="待执行")
+        self.submit("INVALID_FIELD", req, inputs=[])
+        self.totals(0, 0)
+        receipt = self.submit(request=req, state="进行中")
+        self.assertEqual(receipt, self.submit(request=req, state="进行中"))
+        self.submit("REV_CONFLICT", req, request_id="stale")
+        self.reject("INVALID_STATE", op="update", target="E001/R1", rev=2, state="待执行")
+        self.reject("INVALID_STATE", op="edit", target="E001/R1", rev=2, changes=dict(state="待执行"))
+        self.totals(1, 1)
+        for rev, state in enumerate(("完成", "失败", "未知"), 2):
+            self.submit(request=req, state=state, rev=rev, request_id=state, markdown="# " + state)
+        self.totals(4, 4)
+        self.assertEqual(self.stdio("list", dict(input=planned["ref"]))["structuredContent"]["total"], 0)
+        self.assertEqual(self.harness.tool_ok("list", dict(input=env["ref"]))[0]["total"], 4)
+        self.assertNotIn("待执行", rb.reader_data(rb.load()[0])["enums"]["states"])
+
+    def test_prior_format_plan(self):
+        planned = self.environment()
+        self.submit()
+        req = dict(op="run", target="E001", rev=1, state="待执行", inputs=[planned],
+                   markdown="# 旧计划", request_id="old-run")
+        # Generate a format-2 event using the previous admission rules.
+        with patch.object(rb, "check_run_state", return_value=False):
+            receipt = self.submit(request=req)
+        self.send("report", target="E001/R1", title="旧报告", markdown="保留这段", rev=2)
+        self.assertEqual(receipt, self.submit(request=req))
+        def show(**kw):
+            return self.harness.tool_ok("show", kw)[0]
+        old = show(id="E001/R1", rev=2)
+        self.assertEqual(old["inputs"], [planned])
+        self.assertNotIn("input", [e["kind"] for e in old["relations"]["outgoing"]])
+        self.send("edit", target="E001/R1", rev=3, changes=dict(markdown="# 新说明"))
+        self.send("experiment", project=self.project, markdown="# 另一项")
+        self.send("edit", target="E001/R1", rev=4, changes=dict(parent="E002", parent_rev=1))
+        target = "E002/R1"
+        self.assertFalse(self.harness.tool_ok("list", dict(input="A001"))[0]["total"])
+        self.assertEqual(show(id=target, item=1)["markdown"], "保留这段")
+        self.reject("INVALID_FIELD", op="update", target=target, rev=2, state="进行中")
+        self.reject("INVALID_FIELD", op="edit", target=target, rev=2, changes=dict(state="完成"))
+        self.send("edit", target="A001", rev=1, changes=dict(markdown="# 新环境说明"))
+        self.send("update", target=target, rev=2, state="进行中", inputs=[planned])
+        self.assertEqual(show(id=target)["inputs"][0]["ref_rev"], 2)
+        self.assertEqual(self.harness.tool_ok("list", dict(input="A001"))[0]["total"], 1)
+
+    def test_input_revision_and_filter(self):
+        h = self.harness
+        env = self.environment()
+        self.send("asset", project=self.project, kind="代码", markdown="# 训练代码", location="lab:/old")
+        for rev in range(1, 7):
+            self.send("edit", target="A002", rev=rev, changes=dict(markdown=f"# 修改{rev}"))
+        self.submit()
+        code = dict(role="代码", ref="A002")
+        self.send("run", rev=1, target="E001", inputs=[env, code], state="进行中", markdown="# 运行甲")
+        self.send("edit", target="A002", rev=7, changes=dict(locations=[dict(location="lab:/new")]))
+        self.send("update", rev=2, target="E001/R1", inputs=[dict(code, detail="commit abc"), env, code])
+        self.send("experiment", project=self.project, markdown="# 目标")
+        self.send("edit", target="E001/R1", rev=3, changes=dict(parent="E002", parent_rev=1))
+        def show(id, **kw):
+            return h.tool_ok("show", dict(id=id, **kw))[0]
+        self.assertIn("lab:/old", rb.dump(show("A002", rev=7)))
+        self.assertIn("lab:/new", rb.dump(show("A002")))
+        self.assertEqual(show("E002")["sections"][1]["inputs"][0]["ref_rev"], 7)
+        self.send("edit", target="E002/R1", rev=2, changes=dict(parent="E001", parent_rev=4))
+        inputs = show("E001/R1")["inputs"]
+        self.assertEqual([i["ref_rev"] for i in inputs], [7, 1, 7])
+        self.assertNotIn("_input_revs", rb.dump(show("E001")))
+        self.assertNotIn("ref_rev", rb.read(self.base/rb.LOG))
+        self.reject("INVALID_FIELD", op="edit", target="E001/R1", rev=5, changes=dict(inputs=inputs))
+        self.send("edit", target="E001/R1", rev=5, changes=dict(inputs=[env]))
+        self.send("edit", target="E001/R1", rev=6, changes=dict(inputs=[env, code, code]))
+        self.assertEqual(show("E001/R1")["inputs"][1]["ref_rev"], 8)
+        previous = dict(role="上次运行", ref="E001/R1")
+        self.send("run", target="E001", rev=7, markdown="# 使用乙 @A002", inputs=[env, previous, dict(role="其他",detail="A002")])
+        self.send("edit", target="E001/R1", rev=8, changes=dict(parent="E002", parent_rev=3))
+        h.owner("project", project="另一项目")
+        other = self.environment("另一项目")
+        def find(**kw):
+            args = dict(project=self.project, **kw)
+            result = h.tool_ok("list", args)[0]
+            self.assertEqual(result, self.stdio("list", args)["structuredContent"])
+            return result
+        for alias in ("E001/R1", "E002/R1"):
+            self.assertEqual(find(input=alias, parent="E001", query="使用乙")["total"], 1)
+        self.assertEqual(find(input="A002")["total"], 1)
+        self.assertEqual(find(input="A001", limit=1, offset=1)["total"], 2)
+        self.assertEqual(find(input="A002", parent="E001")["total"], 0)
+        for args in (dict(input=[]), dict(input="A002", kind="E"), dict(input="E001"),
+                     dict(input=other["ref"]), dict(input="A999")):
+            args["project"] = self.project
+            error = h.tool_call("list", args)[0]["error"]["code"]
+            self.assertEqual(error, "UNKNOWN_REF" if args["input"] in (other["ref"],"A999") else "INVALID_FIELD")
+            self.assertEqual(error, self.stdio("list", args)["structuredContent"]["error"]["code"])
+        self.send("delete", target="E001", rev=9)
+        self.assertEqual(find(input="E002/R1", deleted=True)["total"], 1)
+
+    def test_model_add(self):
+        path = "owner/autocheck/models/add"
+        config = dict(alias="test", model="fictitious", url=self.config["url"])
+        file = self.base/ac.MODELS
+        old = file.read_bytes()
+        self.assertEqual(self.harness.json_request("POST", "/api/"+path, config)[0], 403)
+        with patch.dict(os.environ, RB_REVIEW_TOKEN=""):
+            for changes in (dict(key_env="HOME"), dict(use_token=True), dict(timeout=121),
+                            *[dict(url="http://"+host) for host in ("remote.invalid/chat","127.0.0.1:0/chat",
+                              "127.0.0.1:99999/chat", "a@127.0.0.1/chat", "127.0.0.1/chat?q")]):
+                self.post(path, dict(config, **changes), 400)
+        self.assertEqual(old, file.read_bytes())
+        for _ in range(2):
+            self.assertEqual(self.post(path, config), dict(alias="test", available=True))
+        self.post(path, dict(config, model="other"), 400)
+        self.assertEqual(ac.models(self.base)["fake"], self.config)
+        self.mode("required")
+        rb.atomic(file, "{}")
+        self.post(path, dict(config, alias="fake"), 400)
+        self.mode("off")
+        for corrupt in ('{"bad":{}}', 'broken'):
+            rb.atomic(file, corrupt)
+            self.post(path, config, 400)
+            self.assertEqual(rb.read(file), corrupt)
+        self.totals(0, 0)
+
+    def test_review_merged_markdown(self):
+        env = self.environment()
+        self.send("asset", project=self.project, kind="代码", markdown="# 代码标题\n保密正文",
+                  location="lab:/not-forwarded", version="v3")
+        self.submit()
+        inputs = [env, dict(role="代码", ref="A002")]
+        self.send("run", target="E001", markdown="# 其他运行", inputs=[env], rev=1)
+        self.start = self.count()
+        self.mode()
+        self.send("run", target="E001", markdown="# 启动", state="进行中", inputs=inputs, rev=2)
+        req = dict(op="edit", target="E001/R2", changes=dict(markdown="# 修改"), request_id="edit-review", rev=3)
+        self.answer = DENY
+        self.submit("AUTOCHECK_REJECTED", req)
+        self.submit("AUTOCHECK_REJECTED", req, changes=dict(markdown="# 另一内容"), skip_autocheck=True)
+        self.totals(3, 1)
+        self.submit("AUTOCHECK_REJECTED", req)
+        receipt = self.submit(request=req, skip_autocheck=True)
+        self.assertEqual(receipt, self.submit(request=req))
+        self.mode("required")
+        self.answer = ALLOW
+        self.send("update", target="E001/R2", rev=4, markdown="# 更新")
+        self.totals(5, 3)
+        for call in self.calls:
+            text = call["messages"][1]["content"]
+            self.assertEqual(json.loads(text)["after"]["inputs"], inputs)
+            self.assertIn("代码标题", text)
+            for other in ("其他运行", "保密正文", "not-forwarded"):
+                self.assertNotIn(other, text)

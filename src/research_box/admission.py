@@ -22,6 +22,7 @@ NEXT = {
     "未知": {"进行中", "完成", "失败", "中断"},
     "完成": set(), "失败": set(), "中断": set(),
 }
+WRITABLE_STATES = [state for state in NEXT if state != "待执行"]
 LIMIT = dict(actor=40, project=50, title=80, handoff=200, result=240, summary=160,
              location=1000, steps=4000, target=32, state=8, decision=8)
 REF = re.compile(r"@([EAK]\d+(?:/R\d+)?)", re.I | re.ASCII)

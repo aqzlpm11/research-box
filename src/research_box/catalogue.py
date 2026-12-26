@@ -111,6 +111,10 @@ def value(section, label):
                  if line.startswith(prefix)), "")
 
 
+def actual_run(section):
+    return value(section, "状态") != "待执行"
+
+
 def location_metadata(item, editing=False):
     result = {}
     for key in ("name", "description"):
@@ -160,6 +164,8 @@ class Box(LegacyBox):
 
     def checked_inputs(self, entries, target):
         for item in entries:
+            ensure(not isinstance(item, dict) or "ref_rev" not in item,
+                   "INVALID_FIELD", "ref_rev 是登记时的资产修订，只读，请移除", field="ref_rev")
             ensure(isinstance(item, dict) and "role" in item
                    and not (item.keys() - {"role", "ref", "detail", "guide_rev"})
                    and ("ref" in item or "detail" in item),
@@ -314,6 +320,7 @@ class Box(LegacyBox):
         patterns.update(dict.fromkeys(SKILL_ACTIONS, asset))
         row = self.target(req, patterns[op])
         section, top = self.sections[target], row["sections"][0]
+        was_plan = "/" in target and not actual_run(section)
         if op in ("handoff", "update", "run") and "handoff" in req:
             ensure("markdown" not in top, "INVALID_FIELD", "请用 edit 修改实验 Markdown")
         if op == "update" and "markdown" in section and "markdown" not in req:
@@ -373,6 +380,18 @@ class Box(LegacyBox):
                 receipt["id"] = self.change_run(row, req, at, who)
             if "handoff" in req:
                 top["body"] = f"- 目的：{value(top, '目的')}\n- 交接：{req.get('handoff', '')}"
+        if op in ("run", "update", "edit") and "/" in receipt["id"]:
+            run = self.sections[receipt["id"]]
+            changes = req.get("changes", req)
+            if not actual_run(run):
+                run.pop("_input_revs", None)
+            elif "inputs" in changes or was_plan:
+                previous = run.get("_input_revs", {})
+                run["_input_revs"] = {
+                    ref: previous[ref] if ref in previous else self.records[ref]["rev"]
+                    for item in run.get("inputs", [])
+                    if (ref := item.get("ref", "")).startswith("A") and ref in self.records
+                }
         row["rev"] = rev
         return receipt
 

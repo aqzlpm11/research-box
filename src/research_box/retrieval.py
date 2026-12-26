@@ -1,7 +1,8 @@
 """Project-scoped record listings, matching and snippets."""
 import re
 
-from .catalogue import attachments, ensure, location_names, value
+from .catalogue import actual_run, attachments, ensure, location_names, numbered_reports, value
+from .validation import RUN_ID
 
 
 def experiment_meta(row):
@@ -54,12 +55,13 @@ def search_fields(row, section):
     for entry in section.get("corrections", []):
         for name in ("statement", "basis"):
             yield "corrections." + name, entry[name]
-    for report in section.get("reports", []):
+    reports = dict(numbered_reports(section))
+    for number, report in reports.items():
         if "markdown" in report:
-            yield "report.markdown", report["markdown"]
-    for entry in attachments(section):
+            yield "report.markdown", report["markdown"], number, True
+    for number, entry in enumerate(attachments(section), 1):
         for name in ("name", "description", "location", "path"):
-            yield "attachments." + name, entry.get(name, "")
+            yield "attachments." + name, entry.get(name, ""), number, number in reports
 
 
 def excerpt(text, start=0, length=0):
@@ -70,7 +72,7 @@ def excerpt(text, start=0, length=0):
 
 
 def first_match(row, section, query):
-    for name, text in search_fields(row, section):
+    for name, text, *attachment in search_fields(row, section):
         if not text:
             continue
         folded = text.casefold()
@@ -84,7 +86,15 @@ def first_match(row, section, query):
                     if offset > start:
                         start = i
                         break
-            return dict(field=name, snippet=excerpt(text, start, len(query)))
+            show = dict(id=section["key"], rev=row["rev"])
+            match = dict(field=name, snippet=excerpt(text, start, len(query)), show=show)
+            if attachment:
+                number, report = attachment
+                if report:
+                    show["item"] = number
+                else:
+                    match["item"] = number
+            return match
 
 
 def list_item(row, section):
@@ -124,6 +134,14 @@ def list_records(box, args):
         else:
             ensure(len(box.projects) <= 1, "INVALID_FIELD", "多个项目时请先用 describe 确认 project", field="project")
             project = box.projects[0] if box.projects else ""
+    ref = getattr(args, "input", None)
+    if ref is not None:
+        ensure(kind in (None, "R") and isinstance(ref, str) and re.fullmatch(rf"A[0-9]{{3,}}|{RUN_ID}", ref),
+               "INVALID_FIELD", "input 需要一个资产或完整运行编号，仅与 R 同用", field="input")
+        kind = "R"
+        ref = box.moved.get(ref, ref)
+        ensure(ref in box.sections and box.records[ref.split("/")[0]]["project"] == project,
+               "UNKNOWN_REF", "当前项目中没有该输入", field="input")
     q = args.query.strip().removeprefix("@").casefold()
     rows = []
     for row in box.records.values():
@@ -140,6 +158,9 @@ def list_records(box, args):
             if kind and kind != current and not aggregate:
                 continue
             if current == "R" and not q and kind != "R":
+                continue
+            if ref and (not actual_run(section) or not any(
+                    box.moved.get(i.get("ref"), i.get("ref")) == ref for i in section.get("inputs", []))):
                 continue
             match = first_match(row, section, q) if q else None
             if q and not match:

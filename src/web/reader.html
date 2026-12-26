@@ -183,8 +183,9 @@ function* visibleFields(r,s){
     for(const text of [g.applies,g.verify,g.text,g.source])yield [text,{guide:g.rev}];
   }
   for(const c of s.corrections||[])for(const text of [c.statement,c.basis])yield [text];
+  for(const a of s.attachments||[])if(a.markdown)yield [a.markdown,{report:a.item}];
   for(const [i,a] of (s.attachments||[]).entries()){
-    for(const text of [a.name,a.description,a.location,a.path,a.markdown])yield [text,{report:i+1}];
+    for(const text of [a.name,a.description,a.location,a.path])yield [text,{report:i+1}];
   }
 }
 function searchDirectory(q){
@@ -287,8 +288,14 @@ function renderInputs(s){
     const published=guide?.guides?.find(g=>g.rev===i.guide_rev);
     const status=published?.withdrawn?' · 已撤下':guide&&guide.guide_rev!==i.guide_rev?' · 历史版本':'';
     const version=guide?' <a href="'+url(i.ref,{from:s.key,guide:i.guide_rev})+'">说明 rev '+i.guide_rev+status+'</a>':'';
-    return esc(i.role)+(i.ref?' '+ref(i.ref,{from:s.key})+' '+esc(byId[i.ref]?.title||''):'')+(i.detail?' '+esc(i.detail):'')+version;
-  }).join('<br>');
+    const title=esc(i.role)+(i.ref?' '+ref(i.ref,{from:s.key})+' '+esc(byId[i.ref]?.title||'') :'');
+    const label='登记时的资产 · rev '+i.ref_rev;
+    const history=!i.ref_rev?'':window.rbWeb&&!data.starter?
+      '<a target="_blank" rel="noopener" href="/api/markdown?id='+i.ref+'&amp;rev='+i.ref_rev+'">'+label+
+      '</a> · <a href="'+url(i.ref,{from:s.key})+'">当前资产</a>':esc(i.ref)+' · '+label;
+    const detail=[esc(i.detail||''),history,version].filter(Boolean).join(' · ');
+    return detail?'<details><summary>'+title+'</summary>'+detail+'</details>':'<div>'+title+'</div>';
+  }).join('');
 }
 function renderGuides(s,guideRev,from){
   if(!s.guides?.length)return '';
@@ -408,7 +415,7 @@ function renderSection(s,focus,guideRev,from){
   const color=['失败','中断'].includes(state)?'bad':'';
   const preview=summary(record,s);
   return '<details data-record="'+s.key+'" id="'+s.key+'" tabindex="-1" class="run"'+(focus===s.key?' open':'')+'><summary><strong>'+
-    esc(s.label)+'</strong> '+'<span class="state '+color+'">'+esc(state)+'</span>'+
+    esc(s.label)+'</strong> '+'<span class="state '+color+'">'+esc(state)+'</span>'+(state==='待执行'?' 历史计划，未计入实际使用':'')+
     (s.corrections?.length?' · 有更正':'')+(timeline&&s.occurred_at?' · '+esc(s.occurred_at):'')+
     (preview?'<span class="summary preview">'+esc(preview)+'</span>':'')+'</summary>'+
     '<div class="flex"><a href="'+esc(url(s.key))+'">'+s.key+'</a>' +'</div>'+text+'</details>';
@@ -421,13 +428,17 @@ function detail(r,focus,guideRev,from){
       $('detail').innerHTML='<h2>没有这条记录</h2><p>请从工作台选择记录。</p>';
     }else if(trash){
       $('detail').innerHTML='<h2>回收站为空</h2><p>移入回收站的实验可在这里恢复。</p>';
+    }else if(window.rbWeb&&!data.starter&&!$('query').value.trim()&&projectFilter&&!Object.keys(byId).length){
+      $('detail').innerHTML='<div class="empty"><h1>'+esc(projectFilter)+'</h1><p>把项目名交给 Agent，实际运行后就能登记第一次实验。</p></div>';
+      window.rbWeb.startProject('empty');
     }else if(tab==='A'){
       $('detail').innerHTML='<div class="empty"><h1>还没有资产</h1><p>研究 Agent 可以登记数据、代码和模型。资产可在不同项目中复用。</p></div>';
     }else if(workspaceProjects().length){
       const title=projectFilter?'「'+esc(projectFilter)+'」还没有实验':'还没有实验';
       $('detail').innerHTML='<div class="empty"><h1>'+title+'</h1><p>选定项目后，让研究 Agent 通过 MCP 登记第一个实验。</p></div>';
+      if(projectFilter)window.rbWeb?.startProject('assets');
     }else{
-      $('detail').innerHTML='<div class="empty"><h1>先新建一个项目</h1><p>项目用于归类实验和资产。建好后，把项目名称交给研究 Agent 即可开始登记。</p><div id="start-project"></div></div>';
+      $('detail').innerHTML='<div class="empty"><h1>先新建一个项目</h1><p>项目用于归类实验和资产。建好后，把项目名称交给研究 Agent 即可开始登记。</p></div>';
       window.rbWeb?.startProject();
     }
     return;
@@ -589,6 +600,7 @@ $('tabs').onclick=e=>{
 $('query').oninput=()=>{
   history.replaceState({query:$('query').value},'',location.href);
   showList();
+  if(!selected&&!trash&&$('detail').querySelector('.empty'))detail();
 };
 $('list').onclick=e=>{
   const hit=e.target.closest('.hit');

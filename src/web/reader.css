@@ -231,3 +231,18 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 .review{overflow-wrap:anywhere}
 .review button[aria-label^="撤下此"]{margin-left:auto;font-size:16px;color:var(--muted);border:0;padding:1px 6px}
 @media(max-width:900px){header .bar{flex-wrap:wrap;gap:6px}.chart{padding:6px}.chart-head{gap:5px}}
+
+button.brand{color:inherit;background:transparent;border:0;padding:3px;border-radius:8px;cursor:pointer;font-family:inherit}
+button.brand:hover{background:#eef4ef}
+button.brand:focus-visible{outline:2px solid var(--green)}
+.empty .action-bar{justify-content:center}
+.settings-tabs{border-bottom:1px solid #dae6df;padding-bottom:10px}
+.settings-tabs [aria-pressed=true]{background:#e6f4ed;color:var(--green);border-color:var(--green)}
+.settings-pane fieldset{min-width:0;margin:12px 0;border:1px solid var(--line);border-radius:9px;padding:0 12px}
+.owner-field:has(input[type=checkbox]):not([hidden]){display:flex;align-items:center;gap:8px}
+.owner-field input[type=checkbox]{order:-1;accent-color:var(--green)}
+.owner-field[hidden]{display:none}
+.settings-pane{overflow-wrap:anywhere}
+.settings-pane textarea{width:100%}
+.settings-pane fieldset textarea{min-height:105px}
+.settings-pane small{display:block;margin:10px 0}
