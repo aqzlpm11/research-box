@@ -1,12 +1,15 @@
 """Owner annotations on immutable evidence. Kept outside research history."""
 from datetime import datetime
+from types import SimpleNamespace
 import hashlib
 import json
-from types import SimpleNamespace
 
-from . import charts, line, rb, report_files
+from . import charts, line, report_files
 from .catalogue import attachments, report_at
-from .validation import Rejected, ensure, positive, short
+from .history import at_revision, load
+from .storage import atomic, data_dir, dump, locked, read
+from .validation import Rejected, ensure, parse_json, positive, short
+
 
 HISTORY = "questions.jsonl"
 KINDS = {"text": {"quote", "prefix", "suffix", "repeated"}, "field": {"label", "quote", "row"},
@@ -16,15 +19,15 @@ KINDS = {"text": {"quote", "prefix", "suffix", "repeated"}, "field": {"label", "
 
 
 def history():
-    path = rb.data_dir() / HISTORY
+    path = data_dir() / HISTORY
     ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "问题历史不接受重定向")
     entries, requests = {}, {}
     try:
-        text = rb.read(path) if path.exists() else ""
+        text = read(path) if path.exists() else ""
         for line in text.split("\n"):
             if not line:
                 continue
-            event = rb.parse_json(line)
+            event = parse_json(line)
             if "add" in event:
                 item = event["add"]
                 entries[item["id"]] = item
@@ -48,7 +51,7 @@ def chart_value(figure, anchor):
         return None
     expected = {"index", "column"} if kind == "heatmap" else {"series", "index"}
     ensure(coords == expected, "INVALID_FIELD", "图表元素定位字段不完整")
-    data = report_files.plugin_for(figure["path"]).parse(report_files.stored(rb.data_dir(), figure), figure["path"])
+    data = report_files.plugin_for(figure["path"]).parse(report_files.stored(data_dir(), figure), figure["path"])
     i = anchor["index"]
     if kind == "heatmap":
         j = anchor["column"]
@@ -107,7 +110,7 @@ def validate_anchor(anchor, section, item, result):
         ensure(not anchor.keys() & {"x", "y"} or all(0 <= anchor.get(k, -1) <= 1 for k in ("x", "y")),
                "INVALID_FIELD", "图片坐标应在图内")
     elif anchor.keys() & {"series", "axis", "metric", "x", "value"}:
-        data = line.parse(report_files.stored(rb.data_dir(), figure), figure["path"])
+        data = line.parse(report_files.stored(data_dir(), figure), figure["path"])
         ensure(anchor.get("axis") == data["x"] and anchor.get("metric", data["y"]) == data["y"]
                and "value" in anchor and
                [anchor.get("x"), anchor["value"]] in data["series"].get(anchor.get("series"), []),
@@ -127,7 +130,7 @@ def add(box, req, key, now):
     if "target" in req:
         ensure(isinstance(target, str) and target.startswith(("E", "A")) and project, "INVALID_FIELD", "请指定项目和记录")
         positive("rev", req.get("rev"))
-        original = rb.at_revision(box, SimpleNamespace(id=target, project=project, rev=req["rev"]))
+        original = at_revision(box, SimpleNamespace(id=target, project=project, rev=req["rev"]))
         section = original.sections[target]
         result.update(target=target, rev=req["rev"])
         if "item" in req:
@@ -149,7 +152,7 @@ def change(action, req):
     ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题参数")
     request_id = short("request_id", req.get("request_id"))
     signature = hashlib.sha256(json.dumps([action, req], sort_keys=True).encode()).hexdigest()
-    with rb.locked():
+    with locked():
         path, text, entries, requests = history()
         if request_id in requests:
             event = requests[request_id]
@@ -158,7 +161,7 @@ def change(action, req):
         now = datetime.now().astimezone().isoformat(timespec="microseconds")
         if action == "add":
             key = f"Q{len(entries)+1:03d}"
-            event = dict(add=add(rb.load()[0], req, key, now))
+            event = dict(add=add(load()[0], req, key, now))
         else:
             key = req.get("id")
             ensure(set(req) == {"request_id", "id"} and isinstance(key, str) and key in entries,
@@ -168,7 +171,7 @@ def change(action, req):
                 event["removed_at"] = now
         receipt = dict(ok=True, id=key, changed="add" in event or "removed_at" in event)
         event.update(request_id=request_id, signature=signature, receipt=receipt)
-        rb.atomic(path, text.rstrip("\n") + ("\n" if text else "") + rb.dump(event) + "\n")
+        atomic(path, text.rstrip("\n") + ("\n" if text else "") + dump(event) + "\n")
         return receipt
 
 
@@ -220,6 +223,6 @@ def inbox(box, args):
                 except Rejected:
                     figure = None
                 item["replaced"] = not figure or figure["digest"] != digest
-        if args.get("query", "").casefold() in rb.dump(item).casefold():
+        if args.get("query", "").casefold() in dump(item).casefold():
             results.append(item)
     return dict(questions=results, total=len(results))

@@ -12,7 +12,7 @@ import rb
 def install(directory, copy=False):
     if directory.anchor.startswith(("//", "\\\\")):
         raise ValueError("只能安装到本机目录")
-    root = rb.ROOT / "skills/research-box"
+    root = rb.settings.ROOT / "skills/research-box"
     dest = directory.resolve() / "research-box"
     if not directory.is_dir() or dest.is_relative_to(root):
         raise ValueError("请指定已有的客户端技能目录")

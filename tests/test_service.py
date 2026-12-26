@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import rb
+from src.research_box import commands, environment
 import service
 from check_paths import LOCAL
 from .service_fixture import Harness, ServiceFixture, _find_dict
@@ -571,8 +572,9 @@ class ServiceAcceptanceT13(ServiceFixture):
         path = rb.data_dir() / "projects" / self.project / "E001.md"
         before = path.read_bytes()
         request = dict(project=self.project, title="补记", request_id="stale-note", body="找回滞后记录")
-        with patch.object(rb, "publish", side_effect=OSError("模拟失败")):
+        with patch.object(commands, "publish", side_effect=OSError("模拟失败")) as publish:
             self.assertEqual(self.send("experiment", **request)["view_status"], "stale")
+            publish.assert_called_once()
         self.assertEqual(self.harness.tool_ok("list", dict(query="滞后记录"))[0]["total"], 1)
         self.assertEqual(self.send("experiment", **request)["id"], "E002")
         self.assertEqual(path.read_bytes(), before)
@@ -941,7 +943,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         for code in ("pass", "raise Exception('private')", "print('a'*65537)",
                      "import time; time.sleep(5)", "import sys;sys.stdout.buffer.write(bytes([255]))"):
             bind(argv=[sys.executable, "-c", code])
-            with patch.object(service, "CHECK_TIMEOUT", 0.6):
+            with patch.object(environment, "CHECK_TIMEOUT", 0.6):
                 failed = confirm(preview())
             self.assertFalse(failed["ok"])
             self.assertNotIn("private", str(failed))

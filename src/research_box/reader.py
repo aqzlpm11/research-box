@@ -1,0 +1,265 @@
+"""Public records, reports and standalone reader assembly."""
+from datetime import datetime
+import re
+
+from . import VERSION, report_files, settings
+from .admission import KINDS, REF as LEGACY_REF, WRITABLE_STATES, require
+from .catalogue import attachments, is_tool_suggestion, numbered_reports, report_at, value
+from .history import at_revision, scope_assets
+from .projections import markdown, sealed_page
+from .relations import index
+from .retrieval import experiment_meta
+from .storage import FOLDERS, PIN_FILE, SAMPLES_DISMISSED, data_dir, dump, read
+from .validation import ROLES, ensure, parse_json
+
+
+def tool_suggestions(box):
+    return [item for item in box.suggestions.values() if is_tool_suggestion(item)]
+
+
+def examples():
+    rows = []
+    base = settings.ROOT / "examples"
+    for folder in FOLDERS:
+        for path in sorted((base / folder).rglob("*.md")):
+            heading, _, text = read(path).partition("\n")
+            _, ident, title = heading.split(" ", 2)
+            parts = []
+            for i, part in enumerate(re.split(r"^## ", text, flags=re.M)):
+                label, _, body = part.partition("\n") if i else ("", "", part)
+                key = ident + (f"/R{i}" if i and ident.startswith("E") else "")
+                content, *extras = re.split(r"^### ", body, flags=re.M)
+                reports = []
+                for extra in extras:
+                    name, summary, location, who = [line for line in extra.splitlines() if line]
+                    reports.append(dict(title=name, summary=summary.removeprefix("- 摘要："),
+                                        location=location.removeprefix("- 位置："), who=who.removeprefix("- 经手：")))
+                if label == "操作说明" and ident.startswith("A"):
+                    applies, verify, _, guide = content.strip().split("\n", 3)
+                    parts[0].update(guide_rev=2, guides=[dict(rev=2, text=guide.strip(),
+                                    applies=applies.removeprefix("- 适用："), verify=verify.removeprefix("- 验收："))])
+                    continue
+                section = dict(key=key, label=label, body=content.strip(), reports=reports)
+                declarations = value(section, "使用").split(" · ")
+                entries = [re.fullmatch(r"(\S+) @([EA]\d+(?:/R\d+)?)(?:（说明 rev (\d+)）)?(?: (.+))?", entry)
+                           for entry in declarations]
+                if all(match and match[1] in ROLES for match in entries):
+                    section["inputs"] = [
+                        dict(role=role, ref=ref, **({"guide_rev": int(rev)} if rev else {}),
+                             **({"detail": detail} if detail else {}))
+                        for role, ref, rev, detail in (match.groups() for match in entries)
+                    ]
+                if ident.startswith("A") and (origin := value(section, "产自")):
+                    section["origin"] = origin.removeprefix("@")
+                    section["body"] = section["body"].replace("\n- 产自：" + origin, "")
+                parts.append(section)
+            project = path.parent.name if folder == "projects" else ""
+            rows.append(dict(id=ident, title=title, project=project, sections=parts,
+                             path=path.relative_to(base).as_posix()))
+    scope_assets(rows, {r["project"] for r in rows if r["project"]})
+    return rows
+
+
+def starter_records(box):
+    if box.projects or box.records or (data_dir() / SAMPLES_DISMISSED).exists():
+        return []
+    rows = examples()
+    keys = {s["key"] for row in rows for s in row["sections"]}
+    for row in rows:
+        for section in row["sections"]:
+            for ref in LEGACY_REF.findall(section["body"]):
+                require(ref in keys, f"{section['key']} 引用不存在 @{ref}")
+    return rows
+
+
+def public_section(section, legacy=False, reading=False):
+    result = dict(section, attachments=attachments(section))
+    revisions = result.pop("_input_revs", {})
+    if revisions:
+        result["inputs"] = [dict(item, ref_rev=revisions[item["ref"]]) if item.get("ref") in revisions
+                            else dict(item) for item in section["inputs"]]
+    result.pop("figures", None)
+    if section.get("figures"):
+        result["images"] = report_files.manifest(data_dir(), section)
+        result["files"] = report_files.manifest(data_dir(), section, files=True, web=settings.ROOT / "src/web")
+    if not legacy:
+        result.pop("reports", None)
+    elif "reports" in result:
+        result["reports"] = [{k: v for k, v in r.items() if k != "figures"} for r in section["reports"]]
+    if section["key"].startswith("E"):
+        result["attachments"] = [dict(a, item=i, saved=False) for i, a in enumerate(result["attachments"], 1)]
+        for number, report in numbered_reports(section):
+            entry = result["attachments"][number - 1]
+            entry.update(title=report["title"], saved="markdown" in report)
+            if reading and entry["saved"]:
+                entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
+                             files=report_files.manifest(data_dir(), report, files=True, web=settings.ROOT / "src/web"))
+    return result
+
+
+def document(row, section):
+    """Project legacy writing into one editable document without changing old snapshots."""
+    if "markdown" in section:
+        return section["markdown"]
+    run = "/" in section["key"]
+    title = section["label"].partition(" ")[2] if run else row["title"]
+    blocks = ["# " + title]
+    for label in ("目的", "交接", "做法", "结果", "用途"):
+        if text := value(section, label):
+            blocks.extend(("## " + label, text))
+    if section.get("body_text"):
+        blocks.append(section["body_text"])
+    return "\n\n".join(blocks)
+
+
+def public_row(row, legacy=False, reading=False):
+    result = dict(row, sections=[public_section(s, legacy, reading) for s in row["sections"]])
+    if row["id"][0] in "EA":
+        for section in result["sections"]:
+            section["markdown"] = document(row, section)
+    if row["id"].startswith("E"):
+        result.update(experiment_meta(row))
+    return result
+
+
+def read_pins():
+    path = data_dir() / PIN_FILE
+    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "置顶文件不接受重定向")
+    try:
+        ids = parse_json(read(path))
+    except FileNotFoundError:
+        return set()
+    except (ValueError, RecursionError):
+        ids = None
+    ensure(isinstance(ids, list) and all(isinstance(key, str) and re.fullmatch(r"E[0-9]{3,}", key)
+                                        for key in ids), "STORE_CONFLICT", "置顶文件格式异常，请检查 " + PIN_FILE)
+    return set(ids)
+
+
+def reader_data(box, web=False, checks=()):
+    starter = starter_records(box) if web else []
+    rows = starter or sorted_records(box)
+    records = [public_row(r, reading=True) for r in rows if not r.get("deleted")]
+    if web and not starter:
+        try:
+            pins = read_pins()
+        except (OSError, ValueError):
+            # A broken preference must not block reading or be overwritten on the next click.
+            pins = set()
+        for row in records:
+            if row["id"].startswith("E"):
+                row["pinned"] = row["id"] in pins
+            if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
+                row["check_bound"] = checks is None or row["id"] in checks
+    return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
+                records=records,
+                trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
+                deleted_ids=[r["id"] for r in rows if r.get("deleted")],
+                enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),
+                starter=bool(starter), moved={} if starter else box.moved, links=index(rows, moved=box.moved),
+                suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+
+def reader(box, web=False, checks=()):
+    data = reader_data(box, web, checks)
+    template = read(settings.ROOT / "src/web/reader.html").replace("@@VERSION@@", VERSION)
+    template = template.replace("/*STYLE*/", read(settings.ROOT / "src/web/reader.css"))
+    template = template.replace("/*MARKDOWN*/", read(settings.ROOT / "src/web/markdown.js"))
+    parser = read(settings.ROOT / "src/web/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
+    template = template.replace("/*MARKED*/", parser)
+    page = template.replace("/*RECORDS*/", dump(data).replace("<", r"\u003c"))
+    page = page.replace("<!-- WEB -->", '<script src="/ui.js"></script>' if web else "")
+    return sealed_page(page)
+
+
+def sorted_records(box):
+    by_id = sorted(box.records.values(), key=lambda r: (r["id"][0], int(r["id"][1:])))
+    return sorted(by_id, key=lambda r: r.get("updated_at", ""), reverse=True)
+
+
+def read_document(box, args, *, raw=False, include_attachment=False):
+    box = at_revision(box, args)
+    section = box.sections[args.id]
+    row = box.records[args.id.split("/")[0]]
+    details = dict(id=args.id, rev=row["rev"], project=row["project"])
+    if getattr(args, "item", None):
+        if include_attachment and not any(i == args.item for i, _ in numbered_reports(section)):
+            items = attachments(section)
+            ensure(1 <= args.item <= len(items), "UNKNOWN_REF", "此修订没有该附件")
+            return dict(details, item=args.item, attachment=items[args.item - 1])
+        entry = report_at(section, args.item)
+        details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
+                       summary=entry.get("summary", ""))
+        if entry.get("location"):
+            details["location"] = entry["location"]
+    else:
+        entry = section
+    if getattr(args, "file", None) is not None:
+        ensure(not hasattr(args, "image"), "INVALID_FIELD", "image 与 file 互斥")
+        file = next((e for e in entry.get("figures", []) if e.get("type") and e["path"] == args.file), None)
+        ensure(file, "UNKNOWN_REF", "本修订未保存该数据文件", field="file")
+        content = report_files.stored(data_dir(), file)
+        if raw:
+            return content
+        plugin = report_files.plugin_for(args.file)
+        points = plugin.parse(content, args.file)
+        details.pop("location", None)
+        return dict(details, path=args.file, type=file["type"], plugin=report_files.plugin_name(args.file),
+                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 200)))
+    if getattr(args, "image", None) is not None:
+        ensure(args.rev is not None, "INVALID_FIELD", "请先 show 取得正文修订号，再带 rev 读图")
+        image = next((i for i in entry.get("figures", []) if "mime" in i and i["path"] == args.image), None)
+        ensure(image is not None, "UNKNOWN_REF", "该修订没有保存图片 " + args.image, field="image")
+        content = report_files.stored(data_dir(), image)
+        details.update({k: image[k] for k in ("path", "alt", "caption", "mime")})
+        return details, content
+    if entry is section or "markdown" in entry:
+        details.update(markdown=document(row, entry), images=report_files.manifest(data_dir(), entry),
+                       files=report_files.manifest(data_dir(), entry, files=True, web=settings.ROOT / "src/web"))
+    return details
+
+
+def show(box, args, *, legacy=True):
+    if getattr(args, "item", None):
+        return dump(read_document(box, args))
+    box = at_revision(box, args)
+    key = args.id.split("/")[0]
+    row = box.records[key]
+    focus = args.id if args.id != key else None
+    if args.markdown:
+        return markdown(row, focus)
+    links = index(box.records.values(), moved=box.moved)
+    if focus:
+        ids = {focus, *(m["previous_id"] for m in box.sections[focus].get("moves", []))}
+        histories = [entry for ident in ids for entry in box.records[ident.split("/")[0]].get("history", [])
+                     if entry["target"] == ident and "moved_to" not in entry]
+        histories.sort(key=lambda h: box.revisions[h["target"].split("/")[0], h["rev"]])
+        record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
+                      project=row["project"], rev=row["rev"], deleted=row.get("deleted", False),
+                      deleted_at=row.get("deleted_at"), title=box.sections[focus]["label"].partition(" ")[2],
+                      history=histories)
+        record["markdown"] = document(row, box.sections[focus])
+        record["asset_guides"] = [
+            dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
+                 guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
+            for item in record.get("inputs", []) if "guide_rev" in item and box.records[item["ref"]]["project"] == row["project"]
+        ]
+        return dump(dict(record, relations=links[focus]))
+    record = dict(public_row(row, legacy), relations=links[key])
+    if key[0] in "EA":
+        record["markdown"] = record["sections"][0]["markdown"]
+        record["images"] = record["sections"][0].get("images", [])
+        record["files"] = record["sections"][0].get("files", [])
+    record["attachments"] = record["sections"][0].pop("attachments")
+    if key.startswith("E"):
+        record["run_relations"] = {s["key"]: links[s["key"]] for s in row["sections"][1:]}
+    return dump(record)
+
+
+def inbox(box, args):
+    q = args.query.casefold()
+    return [item for item in reversed(tool_suggestions(box))
+            if (not args.id or args.id == item["id"])
+            and (not q or q in dump(item).casefold())
+            and (item["decision"] == args.status if args.status and args.status != "全部"
+                 else bool(args.id or q or args.status) or item["decision"] in {"待审", "暂缓"})]

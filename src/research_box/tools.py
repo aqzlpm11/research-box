@@ -1,0 +1,205 @@
+"""Shared MCP schema, discovery and tool dispatch."""
+from types import SimpleNamespace
+from . import autocheck, questions, report_files, settings
+from .admission import KINDS, NEXT, WRITABLE_STATES
+from .commands import commit
+from .history import load
+from .reader import inbox, read_document, show
+from .retrieval import list_records
+from .storage import FORMAT, data_dir
+from .validation import (
+    ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
+    LOCATION_STATES, ROLES, SCHEMAS, SUBMIT_TYPES, ensure, parse_json
+)
+
+
+def action_metadata(channel):
+    """Project the public tool schema without tightening the historical SCHEMAS."""
+    spec = TOOLS[channel][1]
+    actions = {}
+    for branch in spec.get("oneOf", [spec]):
+        op = branch["properties"]["op"]["const"]
+        # The suggest tool supplies op when omitted. describe documents the full event.
+        required = ["op", *(key for key in branch["required"] if key != "op")]
+        optional = [key for key in branch["properties"] if key not in required]
+        action = actions[op] = dict(required=required, optional=optional)
+        if "oneOf" in branch:
+            action["one_of"] = [choice["required"][0] for choice in branch["oneOf"]]
+    return actions
+
+
+def describe(box):
+    actions = {channel: action_metadata(channel) for channel in ("submit", "suggest")}
+    for op in ("experiment", "run", "asset", "update", "edit", "report"):
+        actions["submit"][op]["files"] = "可视化随文文件，见 describe.plugins，格式为 图名.插件名.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
+        actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
+    run = actions["submit"]["run"]
+    run["usage"] = "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
+    actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
+    actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
+                                            "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
+    actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
+    actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
+                                           "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
+    actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
+    return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
+                plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
+                show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
+                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
+                             input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
+                             kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
+                             examples=[dict(query="吞掉句首"), dict(parent="E001")]),
+                examples=dict(asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
+                                         locations=[dict(location="team:/train", name="团队仓库"),
+                                                    dict(location="node:/train", description="补丁尚未回传")]),
+                              run=dict(op="run", request_id="listen-01", target="E001", rev=1,
+                                       inputs=[dict(role="环境", ref="A001")], markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
+                              show=dict(id="E001/R1", item=1, rev=3, image="figs/curve.png")),
+                markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
+                limits=dict(default=500, markdown="一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=WRITABLE_STATES,
+                transitions={state: sorted(targets) for state, targets in NEXT.items()},
+                location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
+                submit_attachment_types=SUBMIT_TYPES),
+                inputs=dict(ref_rev="只读，登记时资产修订。现场版本写 detail，替换输入时移除 ref_rev。", required=["role"], optional=["ref", "detail", "guide_rev"]))
+
+
+TEXT = {"type": "string"}
+POSITIVE = {"type": "integer", "minimum": 1}
+
+
+def schema(properties, required=()):
+    return dict(type="object", properties=properties, required=list(required), additionalProperties=False)
+
+
+def location_schema(editing=False):
+    address = dict(type="string", minLength=1, maxLength=1000, pattern=r"^[^\r\n]+$")
+    metadata = ["string", "null"] if editing else "string"
+    item = schema(dict(location=address, name=dict(type=metadata, maxLength=80),
+                       description=dict(type=metadata, maxLength=500)), ["location"])
+    hint = "完整列表，按地址保留历史，省略备注保留原值，null 清空。" if editing else ""
+    return dict(type="array", items={"oneOf": [item, address]}, description=hint + LOCATION_GUIDE)
+
+
+def action_schema(channel):
+    branches = []
+    inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
+                  ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
+    typed = dict(parent_rev=POSITIVE, parent=dict(type="string", pattern="^E[0-9]{3,}$"), item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
+                 files=dict(type="object", minProperties=1, additionalProperties=TEXT,
+                            description="正文相对 图名.插件名.json到本机绝对路径的映射"),
+                 images=dict(type="object", minProperties=1, additionalProperties=TEXT,
+                             description="仅新增或替换的正文图片，键为相对图名，值为获准导入的本机绝对路径"),
+                 markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
+                 body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
+                 type=dict(type="string", enum=SUBMIT_TYPES),
+                 state=dict(type="string", enum=WRITABLE_STATES), status=dict(type="string", enum=LOCATION_STATES))
+    changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
+    changes["locations"] = location_schema(editing=True)
+    for field in CLEARABLE:
+        changes[field] = {"type": ["string", "null"]}
+    exclusive = {"required": ["location", "locations"]}
+    typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": exclusive}
+    combined = {}
+    for op, (need, may) in SCHEMAS[channel].items():
+        props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
+        props["op"] = dict(type="string", const=op)
+        required = ["request_id", *need.split()]
+        if channel == "submit":
+            required.append("op")
+            props["skip_autocheck"] = dict(type="boolean", description="仅建议档明确返回 can_skip=true 后原样续交")
+        branches.append(schema(props, required))
+        if op in CREATIONS:
+            branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
+        if op == "run":
+            branches[-1]["required"].append("inputs")
+            props["inputs"] = dict(inputs, description="至少登记一个本项目环境资产，其他输入可选",
+                                   contains={"required": ["role", "ref"], "properties": {"role": {"const": "环境"}}})
+        if op == "report":
+            branches[-1]["not"] = {"required": ["location", "markdown"]}
+            branches[-1]["if"] = {"required": ["save"], "properties": {"save": {"const": True}}}
+            branches[-1]["then"] = {"required": ["location"], "not": {"anyOf": [{"required": ["images"]}, {"required": ["files"]}]}}
+            branches[-1].update(description="新建需要 title 和 location 或 markdown，修订按 item 指定。默认仅登记位置。",
+                                anyOf=[{"required": ["item"]}, {"required": ["title", "location"]},
+                                       {"required": ["title", "markdown"]}])
+        if op == "asset":
+            props["project"] = dict(type="string", description="资产所属项目，只有一个开放项目时才可省略")
+            props["locations"] = location_schema()
+            props["location"] = dict(type="string", description="单地址简写，不能与 locations 同传")
+            branches[-1].update({"not": exclusive,
+                                 "if": {"properties": {"kind": {"const": "环境"}}},
+                                 "else": {"anyOf": [{"required": ["location"]}, {"required": ["locations"]}],
+                                          "properties": {"locations": {"minItems": 1}}}})
+        if op == "location":
+            branches[-1]["description"] = "按完整地址追加或更新，省略状态保留历史。非默认状态须附 basis，不能单传 basis。"
+        combined.update(props)
+    if len(branches) > 1:
+        combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}
+        return dict(type="object", properties=combined, oneOf=branches)
+    return branches[0]
+
+
+TOOLS = {
+    "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
+    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。',
+             schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
+                         input=dict(type="string", pattern=r"^(A[0-9]{3,}|E[0-9]{3,}/R[1-9][0-9]*)$", description="单个实际输入，隐含 R"),
+                         parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
+                         query=dict(type="string", description="编号或原文片段，不区分大小写"),
+                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
+    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}',
+             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
+                         offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
+    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
+               '实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
+    "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
+                '"example":"归档时每次都要展开运行详情才能找到材料",'
+                '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
+    "inbox": ('默认查工具建议。受托查看标注时用 inbox(kind="question",project="项目名")，按原 rev 核对。',
+              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question"]),
+                          project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"),
+                          status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
+}
+
+
+def read_args(name, args, defaults):
+    if name == "inbox" and "kind" not in args:
+        ensure(set(args) <= {"id", "query", "status"} and args.get("status") not in ("待处理", "已撤下"),
+               "INVALID_FIELD", '查询问题请指定 kind="question"')
+    if name == "show":
+        ensure(not ("image" in args and "file" in args) and
+               ("file" in args or not args.keys() & {"offset", "limit"}), "INVALID_FIELD", "请检查取图或取数参数")
+    props = TOOLS[name][1]["properties"]
+    ensure(set(args) <= props.keys(), "INVALID_FIELD", "存在未开放的查询字段")
+    ensure(set(TOOLS[name][1]["required"]) <= args.keys(), "INVALID_FIELD", "缺少查询字段")
+    for key, val in args.items():
+        spec = props[key]
+        matches = ((isinstance(val, str) and len(val) <= 500) if spec["type"] == "string"
+                   else type(val) is bool if spec["type"] == "boolean"
+                   else type(val) is int and val >= spec["minimum"])
+        ensure(matches and ("enum" not in spec or val in spec["enum"]), "INVALID_FIELD", f"{key} 无效")
+    return SimpleNamespace(**(defaults | args))
+
+
+def dispatch(name, args):
+    ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
+    ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
+    if name in ("submit", "suggest"):
+        if name == "suggest":
+            args = {"op": "suggest"} | args
+        return commit(name, args, source=f"mcp.{name}")
+    box, _, _ = load()
+    if name == "describe":
+        read_args(name, args, {})
+        return describe(box)
+    if name == "list":
+        return list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0,
+                                                              limit=50, deleted=False)))
+    if name == "show":
+        query = read_args(name, args, dict(rev=None, markdown=False))
+        if args.keys() & {"image", "file", "item"}:
+            return read_document(box, query)
+        return parse_json(show(box, query, legacy=False))
+    if args.get("kind") == "question":
+        return questions.inbox(box, vars(read_args("inbox", args, {})))
+    return {"suggestions": inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}

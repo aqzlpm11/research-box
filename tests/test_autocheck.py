@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from src.research_box import autocheck as ac
 import rb
+from src.research_box import commands
 import service
 from .service_fixture import ServiceFixture
 
@@ -420,8 +421,9 @@ class AutoCheckTests(ServiceFixture):
         req = dict(op="run", target="E001", rev=1, state="待执行", inputs=[planned],
                    markdown="# 旧计划", request_id="old-run")
         # Generate a format-2 event using the previous admission rules.
-        with patch.object(rb, "check_run_state", return_value=False):
+        with patch.object(commands, "check_run_state", return_value=False) as legacy:
             receipt = self.submit(request=req)
+            legacy.assert_called_once()
         self.send("report", target="E001/R1", title="旧报告", markdown="保留这段", rev=2)
         self.assertEqual(receipt, self.submit(request=req))
         def show(**kw):

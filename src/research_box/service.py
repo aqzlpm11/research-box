@@ -3,8 +3,7 @@ from datetime import datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
@@ -13,28 +12,28 @@ import base64
 import io
 import re
 import secrets
-import subprocess
 import sys
 import webbrowser
 import zipfile
 
-from . import autocheck, questions, rb
-from .admission import KINDS, WRITABLE_STATES
+from . import VERSION, autocheck, questions, settings
 from .catalogue import attachments
+from .commands import commit, set_pin
+from .environment import check_binding, run_check, web_checks
+from .history import load
+from .projections import markdown
+from .reader import read_document, reader, reader_data, show, starter_records
 from .report_files import MIB, installed
-from .validation import (
-    CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LOCATION_GUIDE, LOCATION_STATES, ROLES, Rejected,
-    SCHEMAS, SUBMIT_TYPES, ensure
-)
+from .storage import SAMPLES_DISMISSED, SKILL_FILES, atomic, data_dir, dump, locked, read
+from .tools import TOOLS, dispatch, read_args
+from .validation import Rejected, ensure, parse_json
 
 
-PORT = rb.settings.DEFAULT_PORT
+PORT = settings.DEFAULT_PORT
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
-TEXT = {"type": "string"}
-POSITIVE = {"type": "integer", "minimum": 1}
 CONNECT_FILES = {
     "/connect": ("connect.html", "text/html", None),
     "/connect.md": ("connect.md", "text/plain", None),
@@ -42,215 +41,6 @@ CONNECT_FILES = {
     "/connect/research-box.stdio.cordis.yml": (
         "research-box.stdio.cordis.yml", "text/yaml", "research-box.stdio.cordis.yml"),
 }
-
-
-def schema(properties, required=()):
-    return dict(type="object", properties=properties, required=list(required), additionalProperties=False)
-
-
-def location_schema(editing=False):
-    address = dict(type="string", minLength=1, maxLength=1000, pattern=r"^[^\r\n]+$")
-    metadata = ["string", "null"] if editing else "string"
-    item = schema(dict(location=address, name=dict(type=metadata, maxLength=80),
-                       description=dict(type=metadata, maxLength=500)), ["location"])
-    hint = "完整列表，按地址保留历史，省略备注保留原值，null 清空。" if editing else ""
-    return dict(type="array", items={"oneOf": [item, address]}, description=hint + LOCATION_GUIDE)
-
-
-def action_schema(channel):
-    branches = []
-    inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
-                  ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(parent_rev=POSITIVE, parent=dict(type="string", pattern="^E[0-9]{3,}$"), item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
-                 files=dict(type="object", minProperties=1, additionalProperties=TEXT,
-                            description="正文相对 图名.插件名.json到本机绝对路径的映射"),
-                 images=dict(type="object", minProperties=1, additionalProperties=TEXT,
-                             description="仅新增或替换的正文图片，键为相对图名，值为获准导入的本机绝对路径"),
-                 markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
-                 body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
-                 type=dict(type="string", enum=SUBMIT_TYPES),
-                 state=dict(type="string", enum=WRITABLE_STATES), status=dict(type="string", enum=LOCATION_STATES))
-    changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
-    changes["locations"] = location_schema(editing=True)
-    for field in CLEARABLE:
-        changes[field] = {"type": ["string", "null"]}
-    exclusive = {"required": ["location", "locations"]}
-    typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": exclusive}
-    combined = {}
-    for op, (need, may) in SCHEMAS[channel].items():
-        props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
-        props["op"] = dict(type="string", const=op)
-        required = ["request_id", *need.split()]
-        if channel == "submit":
-            required.append("op")
-            props["skip_autocheck"] = dict(type="boolean", description="仅建议档明确返回 can_skip=true 后原样续交")
-        branches.append(schema(props, required))
-        if op in CREATIONS:
-            branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
-        if op == "run":
-            branches[-1]["required"].append("inputs")
-            props["inputs"] = dict(inputs, description="至少登记一个本项目环境资产，其他输入可选",
-                                   contains={"required": ["role", "ref"], "properties": {"role": {"const": "环境"}}})
-        if op == "report":
-            branches[-1]["not"] = {"required": ["location", "markdown"]}
-            branches[-1]["if"] = {"required": ["save"], "properties": {"save": {"const": True}}}
-            branches[-1]["then"] = {"required": ["location"], "not": {"anyOf": [{"required": ["images"]}, {"required": ["files"]}]}}
-            branches[-1].update(description="新建需要 title 和 location 或 markdown，修订按 item 指定。默认仅登记位置。",
-                                anyOf=[{"required": ["item"]}, {"required": ["title", "location"]},
-                                       {"required": ["title", "markdown"]}])
-        if op == "asset":
-            props["project"] = dict(type="string", description="资产所属项目，只有一个开放项目时才可省略")
-            props["locations"] = location_schema()
-            props["location"] = dict(type="string", description="单地址简写，不能与 locations 同传")
-            branches[-1].update({"not": exclusive,
-                                 "if": {"properties": {"kind": {"const": "环境"}}},
-                                 "else": {"anyOf": [{"required": ["location"]}, {"required": ["locations"]}],
-                                          "properties": {"locations": {"minItems": 1}}}})
-        if op == "location":
-            branches[-1]["description"] = "按完整地址追加或更新，省略状态保留历史。非默认状态须附 basis，不能单传 basis。"
-        combined.update(props)
-    if len(branches) > 1:
-        combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}
-        return dict(type="object", properties=combined, oneOf=branches)
-    return branches[0]
-
-
-TOOLS = {
-    "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
-    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。',
-             schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
-                         input=dict(type="string", pattern=r"^(A[0-9]{3,}|E[0-9]{3,}/R[1-9][0-9]*)$", description="单个实际输入，隐含 R"),
-                         parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
-                         query=dict(type="string", description="编号或原文片段，不区分大小写"),
-                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}',
-             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
-                         offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
-    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
-               '实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
-               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
-    "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
-                '"example":"归档时每次都要展开运行详情才能找到材料",'
-                '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
-    "inbox": ('默认查工具建议。受托查看标注时用 inbox(kind="question",project="项目名")，按原 rev 核对。',
-              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question"]),
-                          project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"),
-                          status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
-}
-
-
-def read_args(name, args, defaults):
-    if name == "inbox" and "kind" not in args:
-        ensure(set(args) <= {"id", "query", "status"} and args.get("status") not in ("待处理", "已撤下"),
-               "INVALID_FIELD", '查询问题请指定 kind="question"')
-    if name == "show":
-        ensure(not ("image" in args and "file" in args) and
-               ("file" in args or not args.keys() & {"offset", "limit"}), "INVALID_FIELD", "请检查取图或取数参数")
-    props = TOOLS[name][1]["properties"]
-    ensure(set(args) <= props.keys(), "INVALID_FIELD", "存在未开放的查询字段")
-    ensure(set(TOOLS[name][1]["required"]) <= args.keys(), "INVALID_FIELD", "缺少查询字段")
-    for key, val in args.items():
-        spec = props[key]
-        matches = ((isinstance(val, str) and len(val) <= 500) if spec["type"] == "string"
-                   else type(val) is bool if spec["type"] == "boolean"
-                   else type(val) is int and val >= spec["minimum"])
-        ensure(matches and ("enum" not in spec or val in spec["enum"]), "INVALID_FIELD", f"{key} 无效")
-    return SimpleNamespace(**(defaults | args))
-
-
-CHECK_TIMEOUT = 30
-CHECK_LIMIT = 64 * 1024
-
-
-def local_checks():
-    path = rb.data_dir() / "environment-checks.local.json"
-    try:
-        if path.is_symlink():
-            raise ValueError
-        if not path.exists():
-            return {}
-        if not path.is_file() or path.stat().st_size > BODY_LIMIT:
-            raise ValueError
-        config = rb.parse_json(rb.read(path))
-        if not isinstance(config, dict) or not all(re.fullmatch(r"A[0-9]{3,}", k) for k in config):
-            raise ValueError
-        return config
-    except (OSError, ValueError, RecursionError):
-        raise Rejected("INVALID_FIELD", "本机环境检查配置无法读取，请库主核对") from None
-
-
-def web_checks():
-    try:
-        return set(local_checks())
-    except Rejected:
-        # A damaged file must not break browsing or silently choose another method.
-        return None
-
-
-def check_binding(box, req):
-    ensure(set(req) == {"op", "target", "rev"} and isinstance(req["target"], str)
-           and type(req["rev"]) is int, "INVALID_FIELD", "仅接受环境编号和修订号")
-    row = box.target(req, r"A[0-9]{3,}")
-    ensure(rb.value(row["sections"][0], "类型") == "环境", "INVALID_FIELD", "只能检查正式环境")
-    config = local_checks()
-    ensure(req["target"] in config, "INVALID_STATE", "该环境未绑定本机检查")
-    item = config[req["target"]]
-    message = "本机绑定无效，请库主核对范围和固定程序"
-    ensure(isinstance(item, dict) and set(item) == {"scope", "argv"}, "INVALID_FIELD", message)
-    scope, argv = item["scope"], item["argv"]
-    ensure(isinstance(scope, str) and scope.strip() and isinstance(argv, list) and argv
-           and all(isinstance(v, str) and "\x00" not in v for v in argv), "INVALID_FIELD", message)
-    for part in [scope, *argv]:
-        rb.check_location(part)
-        ensure(not re.search(r"(?i)(?:^|[\s-])(?:password|token|api[_-]?key|secret|authorization)(?:\s|[:=]|$)",
-                             part), "INVALID_FIELD", message)
-    program = Path(argv[0])
-    ensure(program.is_absolute() and not argv[0].replace("\\", "/").startswith("//")
-           and program.suffix.lower() not in (".cmd", ".bat"), "INVALID_FIELD", message)
-    return row["title"], scope, tuple(argv)
-
-
-def run_check(argv):
-    """Read only bounded stdout. Never put the command or stderr in diagnostics."""
-    failure = "本机检查程序不可用或执行失败，任务状态未确认"
-    try:
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, shell=False, bufsize=0,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, ValueError):
-        raise Rejected("INVALID_STATE", failure) from None
-    output = bytearray()
-    finished = Event()
-
-    def collect():
-        try:
-            with process.stdout as stream:
-                while len(output) <= CHECK_LIMIT:
-                    chunk = stream.read(min(8192, CHECK_LIMIT + 1 - len(output)))
-                    if not chunk:
-                        process.wait()
-                        break
-                    output.extend(chunk)
-        except OSError:
-            output.clear()
-        finally:
-            finished.set()
-
-    try:
-        Thread(target=collect, daemon=True).start()
-        ensure(finished.wait(CHECK_TIMEOUT), "INVALID_STATE", "本次检查超时，任务状态未确认")
-        ensure(len(output) <= CHECK_LIMIT, "INVALID_STATE", "检查摘要超过 64 KiB")
-        ensure(process.returncode == 0, "INVALID_STATE", failure)
-        try:
-            text = output.decode("utf-8").strip()
-        except UnicodeDecodeError:
-            raise Rejected("INVALID_STATE", "检查结果需要 UTF-8 文本") from None
-        ensure(text, "INVALID_STATE", "检查未返回摘要，任务状态未确认")
-        return text
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
 
 
 class App:
@@ -261,33 +51,13 @@ class App:
         self.lock = Lock()
 
     def tool(self, name, args):
-        ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
-        ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
-        if name in ("submit", "suggest"):
-            if name == "suggest":
-                args = {"op": "suggest"} | args
-            return rb.commit(name, args, source=f"mcp.{name}")
-        box, _, _ = rb.load()
-        if name == "describe":
-            read_args(name, args, {})
-            return rb.describe(box)
-        if name == "list":
-            return rb.list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0,
-                                                                  limit=50, deleted=False)))
-        if name == "show":
-            query = read_args(name, args, dict(rev=None, markdown=False))
-            if args.keys() & {"image", "file", "item"}:
-                return rb.read_document(box, query)
-            return rb.parse_json(rb.show(box, query, legacy=False))
-        if args.get("kind") == "question":
-            return questions.inbox(box, vars(read_args("inbox", args, {})))
-        return {"suggestions": rb.inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}
+        return dispatch(name, args)
 
     def preview(self, raw):
         ensure(isinstance(raw, dict) and "actor" not in raw and "request_id" not in raw,
                "INVALID_FIELD", "页面操作只接受业务字段")
         req = dict(raw)
-        box, _, _ = rb.load()
+        box, _, _ = load()
         if req.get("op") == "check_environment":
             binding = check_binding(box, req)
             title, scope, _ = binding
@@ -297,7 +67,7 @@ class App:
             route = "check"
             req = (req, binding)
         elif req.get("op") == "dismiss_samples":
-            ensure(set(req) == {"op"} and rb.starter_records(box), "INVALID_STATE", "当前没有示例数据")
+            ensure(set(req) == {"op"} and starter_records(box), "INVALID_STATE", "当前没有示例数据")
             label = "清除示例数据"
             summary = {}
             route = "samples"
@@ -343,8 +113,8 @@ class App:
             ensure(type(skip) is bool and (not skip or route == "owner"),
                    "INVALID_FIELD", "确认参数无效")
             if route == "samples":
-                ensure(rb.starter_records(rb.load()[0]), "INVALID_STATE", "当前没有示例数据")
-                rb.atomic(rb.data_dir() / rb.SAMPLES_DISMISSED, "dismissed\n")
+                ensure(starter_records(load()[0]), "INVALID_STATE", "当前没有示例数据")
+                atomic(data_dir() / SAMPLES_DISMISSED, "dismissed\n")
                 del self.pending[token]
                 return dict(ok=True)
             if route == "check":
@@ -355,7 +125,7 @@ class App:
                 self.checking.add(target)
         if route == "owner":
             try:
-                return rb.commit("owner", dict(req, skip_autocheck=skip), lambda: True, source="web.owner")
+                return commit("owner", dict(req, skip_autocheck=skip), lambda: True, source="web.owner")
             except autocheck.Blocked as exc:
                 # A review retry never extends the owner's preview authorization.
                 info = exc.response["autocheck"]
@@ -365,7 +135,7 @@ class App:
                                 retry=f"本次确认剩余 {remaining} 秒，过期后请重新预览。")
                 raise
         try:
-            current = check_binding(rb.load()[0], req)
+            current = check_binding(load()[0], req)
             ensure(current == binding, "INVALID_STATE", "绑定已改变，请重新预览")
             _, scope, argv = current
             text = run_check(argv)
@@ -389,7 +159,7 @@ def rpc(app, msg):
     if method == "initialize":
         version = params.get("protocolVersion")
         return dict(reply, result=dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[0],
-                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version=rb.VERSION)))
+                    capabilities={"tools": {}}, serverInfo=dict(name="research-box", version=VERSION)))
     if method == "ping":
         return dict(reply, result={})
     if method == "tools/list":
@@ -407,18 +177,18 @@ def rpc(app, msg):
     if isinstance(result, tuple):
         result, image = result
         blocks.append(dict(type="image", mimeType=result["mime"], data=base64.b64encode(image).decode("ascii")))
-    return dict(reply, result=dict(content=[dict(type="text", text=rb.dump(result)), *blocks],
+    return dict(reply, result=dict(content=[dict(type="text", text=dump(result)), *blocks],
                 structuredContent=result, isError=result.get("ok") is False))
 
 
 def parse_message(raw, path):
     if len(raw) <= BODY_LIMIT:
-        return rb.parse_json(raw.decode("utf-8"))
+        return parse_json(raw.decode("utf-8"))
     error = Rejected("INVALID_FIELD", "一般请求及报告正文以外的字段限制为 128 KiB")
     if path not in ("/mcp", "/api/submit") or len(raw) > WIRE_LIMIT:
         raise error
     try:
-        message = rb.parse_json(raw.decode("utf-8"))
+        message = parse_json(raw.decode("utf-8"))
         request = message
         if path == "/mcp":
             params = message["params"]
@@ -428,7 +198,7 @@ def parse_message(raw, path):
         if request["op"] != "report" or not isinstance(request["markdown"], str):
             raise error
         text = request.pop("markdown")
-        envelope_size = len(rb.dump(message).encode("utf-8"))
+        envelope_size = len(dump(message).encode("utf-8"))
         request["markdown"] = text
         size = len(text.encode("utf-8"))
     except (KeyError, TypeError, ValueError, RecursionError):
@@ -455,17 +225,17 @@ def serve_stdio():
             response = rpc(app, message)
         if response is not None:
             try:
-                stdout.write((rb.dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
+                stdout.write((dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
                 stdout.flush()
             except BrokenPipeError:
                 return
 
 
 def skill_archive():
-    root = rb.settings.ROOT / "skills/research-box"
+    root = settings.ROOT / "skills/research-box"
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name in rb.SKILL_FILES:
+        for name in SKILL_FILES:
             path = root / name
             ensure(path.resolve() == path and path.is_file(), "STORE_CONFLICT", "官方 Skill 文件缺失或被重定向")
             archive.write(path, "research-box/" + name)
@@ -473,8 +243,8 @@ def skill_archive():
 
 
 def connection_document(name, port):
-    template = rb.read(rb.settings.ROOT / "src/web" / name)
-    return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}").replace("@@VERSION@@", rb.VERSION)
+    template = read(settings.ROOT / "src/web" / name)
+    return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}").replace("@@VERSION@@", VERSION)
 
 
 def failure(exc):
@@ -500,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def emit(self, status, content=b"", content_type="application/json; charset=utf-8", cookie=False, filename=None):
         if isinstance(content, (dict, list)):
-            content = rb.dump(content).encode()
+            content = dump(content).encode()
         elif isinstance(content, str):
             content = content.encode()
         self.send_response(status)
@@ -567,31 +337,31 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/health":
                 self.emit(200, {"service": "research-box"})
             elif path == "/connect/skill.zip":
-                self.emit(200, skill_archive(), "application/zip", filename=f"research-box-skill-v{rb.VERSION}.zip")
+                self.emit(200, skill_archive(), "application/zip", filename=f"research-box-skill-v{VERSION}.zip")
             elif path in CONNECT_FILES:
                 name, media, download = CONNECT_FILES[path]
                 content = connection_document(name, self.server.server_port)
                 self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
-                self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
+                self.emit(200, reader(load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/echarts.min.js":
-                library = rb.settings.ROOT / "src/web/vendor/echarts.min.js"
+                library = settings.ROOT / "src/web/vendor/echarts.min.js"
                 if not library.is_file():
                     self.emit(404, "ECharts unavailable", "text/plain")
                     return
                 self.emit(200, library.read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/ui.js":
-                web = rb.settings.ROOT / "src/web"
-                script = rb.read(web / "web.js")
+                web = settings.ROOT / "src/web"
+                script = read(web / "web.js")
                 for module in ("editor", "autocheck", "questions"):
-                    script = script.replace(f"/*{module.upper()}*/", rb.read(web / (module + ".js")))
+                    script = script.replace(f"/*{module.upper()}*/", read(web / (module + ".js")))
                 charts = [web / (name + ".js") for name in installed(web)]
                 if (web / "charts.js").is_file():
                     charts.insert(0, web / "charts.js")
-                script = script.replace("/*CHARTS*/", "\n".join(rb.read(p) for p in charts))
+                script = script.replace("/*CHARTS*/", "\n".join(read(p) for p in charts))
                 self.emit(200, script, "text/javascript; charset=utf-8")
             elif path == "/api/data":
-                self.emit(200, rb.reader_data(rb.load()[0], web=True, checks=web_checks()))
+                self.emit(200, reader_data(load()[0], web=True, checks=web_checks()))
             elif path in ("/api/document", "/api/image", "/api/file"):
                 args = parse_qs(target.query, keep_blank_values=True)
                 ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
@@ -603,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
                 ensure("rev" in fields and ("image" in fields) == (path == "/api/image") and
                        ("file" in fields) == (path == "/api/file"),
                        "INVALID_FIELD", "请提供修订及对应的图片名")
-                result = rb.read_document(rb.load()[0], read_args("show", fields, {}), raw=path == "/api/file",
+                result = read_document(load()[0], read_args("show", fields, {}), raw=path == "/api/file",
                                           include_attachment=path == "/api/document")
                 if path == "/api/file":
                     self.emit(200, result, "application/json", filename=quote(fields["file"].split("/")[-1]))
@@ -615,20 +385,20 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/markdown":
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
-                box, _, _ = rb.load()
+                box, _, _ = load()
                 if "rev" in args:
                     rev = args["rev"][0]
                     ensure(rev.isascii() and rev.isdigit() and len(rev) <= 12, "INVALID_FIELD", "修订号无效")
                     document = args.get("document") == ["1"]
-                    content = rb.show(box, SimpleNamespace(id=ident, rev=int(rev), markdown=not document))
+                    content = show(box, SimpleNamespace(id=ident, rev=int(rev), markdown=not document))
                     if document:
-                        content = rb.parse_json(content)["markdown"]
+                        content = parse_json(content)["markdown"]
                     self.emit(200, content, "text/plain; charset=utf-8")
                     return
-                record = (next((r for r in rb.starter_records(box) if r["id"] == ident), None)
+                record = (next((r for r in starter_records(box) if r["id"] == ident), None)
                           if args.get("scope") == ["starter"] else box.records.get(ident))
                 ensure(record is not None, "UNKNOWN_REF", "记录不存在")
-                self.emit(200, rb.markdown({"rev": 1} | record), "text/plain; charset=utf-8")
+                self.emit(200, markdown({"rev": 1} | record), "text/plain; charset=utf-8")
             else:
                 self.emit(404, {"ok": False, "error": {"code": "UNKNOWN_REF", "message": "页面不存在"}})
         except (ValueError, OSError) as exc:
@@ -645,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = rpc(self.app, req)
                 self.emit(202 if out is None else 200, b"" if out is None else out)
             elif path == "/api/owner/pin":
-                self.emit(200, rb.set_pin(req))
+                self.emit(200, set_pin(req))
             elif path == "/api/submit":
                 ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run", "report"),
                        "FORBIDDEN", "不支持此操作")
@@ -655,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
                 if req["op"] == "report":
                     ensure("item" in req and "markdown" in req and "location" not in req,
                            "FORBIDDEN", "网页只支持修订报告正文")
-                self.emit(200, rb.commit("submit", req, source="web.submit"))
+                self.emit(200, commit("submit", req, source="web.submit"))
             elif path == "/api/owner/questions/list":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题查询参数")
                 self.emit(200, self.app.tool("inbox", dict(req, kind="question")))
@@ -663,15 +433,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
-                self.emit(200, autocheck.settings(rb.data_dir()))
+                self.emit(200, autocheck.settings(data_dir()))
             elif path == "/api/owner/autocheck/models/add":
-                with rb.locked():
-                    saved = autocheck.add_model(rb.data_dir(), req, rb.atomic)
+                with locked():
+                    saved = autocheck.add_model(data_dir(), req, atomic)
                 self.emit(200, saved)
             elif path == "/api/owner/autocheck/save":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要设置对象")
-                with rb.locked():
-                    saved = autocheck.settings(rb.data_dir(), req, rb.atomic)
+                with locked():
+                    saved = autocheck.settings(data_dir(), req, atomic)
                 self.emit(200, saved)
             elif path == "/api/owner/preview":
                 self.emit(200, self.app.preview(req))
@@ -695,7 +465,7 @@ class Server(ThreadingHTTPServer):
 
 def make_server(port=None):
     if port is None:
-        port = rb.settings.current(rb.settings.ROOT).port
+        port = settings.current(settings.ROOT).port
     server = Server(("127.0.0.1", port), Handler)
     server.app = App()
     return server
@@ -708,7 +478,7 @@ def main(open_browser=False):
     mode.add_argument("--stdio", action="store_true", help="run MCP on stdin/stdout for a local Harness")
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
-    rb.data_dir()
+    data_dir()
     if args.stdio:
         if args.open or open_browser:
             parser.error("--open requires HTTP mode")
