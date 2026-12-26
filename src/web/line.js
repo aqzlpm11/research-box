@@ -56,23 +56,35 @@
     return state;
   }
 
-  function lineSeries(groups,state,zoom,opacity) {
+  function lineRange(groups,zoom) {
+    if(zoom)return zoom.x;
+    if(!groups.length)return [0,1];
+    const min=Math.min(...groups.map(s=>s.values[0][0]));
+    const max=Math.max(...groups.map(s=>s.values.at(-1)[0]));
+    return min===max ? [min-1,max+1] : [min,max];
+  }
+
+  function lineSeries(groups,state,range,opacity,width) {
     const steps=new Set(), output=[];
     for (const s of groups) {
+      let visible=0;
       for (const [x,y] of s.values) {
-        if(y!==null && (!zoom || (x>=zoom.x[0]&&x<=zoom.x[1])))steps.add(x);
+        if(y!==null && x>=range[0] && x<=range[1]){
+          steps.add(x);
+          visible++;
+        }
       }
-      const long=s.values.length>1500;
+      const dense=visible*14>width || s.values.length>1500;
       function curve(points,raw) {
         const alpha=opacity(s)*(raw ? .3 : 1);
         output.push({type:'line',name:s.name,data:points,connectNulls:false,smooth:false,
-          showSymbol:!long,symbol:'circle',symbolSize:5,clip:true,
-          lineStyle:{width:raw?1:2,color:s.color,opacity:alpha},
+          showSymbol:!dense,symbol:'circle',symbolSize:3,clip:true,
+          lineStyle:{width:raw?1:dense?1.5:2,color:s.color,opacity:alpha},
           itemStyle:{color:s.color,opacity:alpha}});
-        if (long) {
+        if (dense) {
           const alone=points.filter((p,i)=>p[1]!==null && points[i-1]?.[1]==null && points[i+1]?.[1]==null);
           if(alone.length)output.push({type:'scatter',name:s.name,data:alone,
-            symbolSize:5,itemStyle:{color:s.color,opacity:alpha}});
+            symbolSize:3,itemStyle:{color:s.color,opacity:alpha}});
         }
       }
       curve(s.values,!!state.weight);

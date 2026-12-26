@@ -146,8 +146,8 @@
     plot.append(selection,cursor);
     function hide(){tip.hidden=cursor.hidden=true;}
 
-    function makeSeries(){
-      if(line)return lineSeries(groups,state,zoom,opacity);
+    function makeSeries(range,span){
+      if(line)return lineSeries(groups,state,range,opacity,span);
       if(heat){
         const cells=[];
         rows.forEach((_,i)=>columns.forEach((_,j)=>{
@@ -196,16 +196,17 @@
       const axis={axisLine:{onZero:false},splitLine:{lineStyle:{color:'#e6eeea'}},
         axisLabel:{hideOverlap:true,overflow:'truncate',color:'#49635f'},nameTextStyle:{color:'#396258'}};
       const value=range=>({type:'value',scale:true,boundaryGap:['4%','4%'],min:range?.[0],max:range?.[1]});
+      const range=line?lineRange(groups,zoom):zoom?.x;
       chart.setOption({animation:false,tooltip:{show:false},
         grid:{left,right:22,top,bottom:height-bottom,outerBoundsMode:'none'},
         xAxis:{...axis,name:x,nameLocation:'middle',nameGap:34,
-          ...(numeric?value(zoom?.x):{type:'category',data:columns}),
+          ...(numeric?value(range):{type:'category',data:columns}),
           axisLabel:{...axis.axisLabel,width:n?dx-3:70}},
         yAxis:{...axis,name:y,nameLocation:heat?'start':'end',nameGap:10,axisLabel:{...axis.axisLabel,width:left-10},
           ...(heat?{type:'category',inverse:true,data:rows}:line||scatter||box?value(zoom?.y):{type:'value'})},
         visualMap:heat?{show:false,min:low,max:high===low?low+1:high,dimension:2,
           inRange:{color:['#e5f5ef','#087361']}}:undefined,
-        series:makeSeries().map(s=>({...s,progressive:0,emphasis:{disabled:true}}))
+        series:makeSeries(range,span).map(s=>({...s,progressive:0,emphasis:{disabled:true}}))
       },{notMerge:true});
       host.dispatchEvent(new Event('chartdraw',{bubbles:true}));
     }
@@ -301,8 +302,17 @@
       const a=px(step);
       cursor.hidden=false;
       cursor.style.left=a+'px';
+      const values=lineValues(groups,state,x,y);
+      cursor.replaceChildren();
+      values.forEach(({anchor},i)=>{
+        if(!anchor)return;
+        const dot=node('span','chart-dot');
+        dot.style.top=(py(anchor.value)-top)+'px';
+        dot.style.background=groups[i].color;
+        cursor.append(dot);
+      });
       show([x+' '+step+' · '+y+(state.weight?' · 原始 / 平滑':''),
-        ...lineValues(groups,state,x,y).map(row=>row.text)],a,b);
+        ...values.map(row=>row.text)],a,b);
     }
     function hover(a,b){
       if(!inside(a,b))return hide();
@@ -341,7 +351,9 @@
       const [a,b]=coords(e);
       if(!start || Math.abs(a-start[0])<6 || (!line && Math.abs(b-start[1])<6))return hover(a,b);
       const sorted=(a,b)=>[Math.min(a,b),Math.max(a,b)];
-      zoom={x:sorted(unX(start[0]),unX(a)),y:line?undefined:sorted(unY(start[1]),unY(b))};
+      const end=clamp(a,left,width-22);
+      if(Math.abs(end-start[0])<6)return;
+      zoom={x:sorted(unX(start[0]),unX(end)),y:line?undefined:sorted(unY(start[1]),unY(b))};
       render();
     };
     viewport.onscroll=render;

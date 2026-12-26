@@ -287,6 +287,7 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .ec-view{display:block;position:sticky;top:0;left:0;height:290px}
 .ec-view:focus-visible{outline:1px solid var(--green);outline-offset:2px}
 .chart-cursor{position:absolute;top:30px;bottom:56px;border-left:1px dashed #48877a;pointer-events:none}
+.chart-dot{position:absolute;left:-1px;transform:translate(-50%,-50%);width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1px white}
 .chart[data-plugin=scatter] canvas{touch-action:none}
 .chart-selection:not([hidden]){position:absolute;background:#14665420;outline:1px solid var(--green);pointer-events:none}
 .chart-values:not([hidden]){white-space:pre-line;text-align:left;display:block;width:max-content}

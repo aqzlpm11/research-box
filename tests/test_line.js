@@ -6,6 +6,23 @@ const source = readFileSync(require.resolve('../src/web/line.js'), 'utf8');
 const chartRenderers = new Map();
 const smooth = runInNewContext(source + '\nsmoothLine', {chartRenderers});
 
+test('line axes fit the observations and dense curves retain every sample without dots', () => {
+  const {lineRange,lineSeries}=runInNewContext(source+'\n({lineRange,lineSeries})',{chartRenderers});
+  const values=Array.from({length:501},(_,i)=>[i,Math.sin(i)]);
+  const groups=[{values,name:'A'}], state={weight:0};
+  const range=lineRange(groups);
+  assert.deepEqual([...range],[0,500]);
+  const [curve]=lineSeries(groups,state,range,()=>1,700);
+  assert.equal(curve.showSymbol,false);
+  assert.equal(curve.data,values);
+  assert.equal(state.steps.length,501);
+  const zoom=lineRange(groups,{x:[40,60]});
+  assert.equal(lineSeries(groups,state,zoom,()=>1,700)[0].symbolSize,3);
+  assert.equal(lineSeries(groups,state,zoom,()=>1,700)[0].showSymbol,true);
+  assert.equal(lineSeries(groups,state,zoom,()=>1,200)[0].showSymbol,false);
+  assert.deepEqual([...lineRange([{values:[[25,1]]}])],[24,26]);
+});
+
 test('line plugin retains raw samples and adjusts initial bias', () => {
   assert.equal(typeof chartRenderers.get('line'), 'function');
   const raw = [[0,2],[5,5],[18,1]];
