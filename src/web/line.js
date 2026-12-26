@@ -89,6 +89,12 @@
     const left = 64, top = 26, bottom = 219;
     let width, right, zoom = null, selection = null, dragging = null, X, Y, invert;
     let steps = [], index = -1, y0, y1;
+    let highlighted = null;
+    function highlight(line) {
+      if (highlighted === line) return;
+      highlighted = line;
+      drawLines();
+    }
     for (const line of series) {
       const item = button(line.name, () => {
         line.visible = !line.visible;
@@ -99,6 +105,15 @@
       sample.style.borderTop = '3px ' + (line.dash.length ? 'dashed ' : 'solid ') + line.color;
       item.prepend(sample);
       item.setAttribute('aria-pressed','true');
+      item.onpointerenter = e => {
+        if (e.pointerType !== 'touch') highlight(line);
+      };
+      item.onfocus = () => {
+        if (item.matches(':focus-visible')) highlight(line);
+      };
+      item.onpointerleave = item.onblur = () => {
+        if (highlighted === line) highlight(null);
+      };
       legend.append(item);
     }
 
@@ -174,9 +189,11 @@
         ctx.textAlign = 'center';
         ctx.fillText(tick(steps[0]),X(steps[0]),bottom+17);
       }
-      function stroke(line,points) {
+      const active = highlighted?.visible ? highlighted : null;
+      function stroke(line,points,alpha) {
+        ctx.globalAlpha = active && line !== active ? alpha * .18 : alpha;
         ctx.strokeStyle = ctx.fillStyle = line.color;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = line === active && alpha === 1 ? 3 : 2;
         ctx.setLineDash(line.dash);
         let last = null, count = 0;
         ctx.beginPath();
@@ -195,12 +212,10 @@
         finish();
         ctx.stroke(); ctx.setLineDash([]);
       }
-      if (weight) {
-        ctx.globalAlpha = .25;
-        for (const line of series) if (line.visible) stroke(line,line.points);
-        ctx.globalAlpha = 1;
-      }
-      for (const line of series) if (line.visible) stroke(line,line.trend);
+      if (weight) for (const line of series) if (line.visible) stroke(line,line.points,.25);
+      for (const line of series) if (line.visible && line !== active) stroke(line,line.trend,1);
+      if (active) stroke(active,active.trend,1);
+      ctx.globalAlpha = 1;
       // Reuse the full-resolution plot. Pointer movement only draws the cursor.
       base.width = canvas.width;
       base.height = canvas.height;
