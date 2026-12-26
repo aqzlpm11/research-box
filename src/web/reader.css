@@ -214,13 +214,20 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 .chart-tip span:first-child{color:var(--green)}
 @media(max-width:600px){.chart-head strong{flex-basis:100%}.chart-controls{margin-right:auto}}
 
-::highlight(questions){background-color:#fdf2d6;text-decoration:underline #bc7918}
-.question-float,.question-mark{z-index:30;color:#fff;background:#845412;border-radius:8px;padding:5px 10px;box-shadow:0 2px 6px #33240024}
-.question-float{position:fixed}
-.question-mark{position:absolute;user-select:none;font:600 11px/20px system-ui;width:20px;height:20px;padding:0;border-radius:50%;border:1px solid #fff}
+::highlight(questions){text-decoration:underline dotted #82978e}
+.question-tools:not([hidden]){display:inline-flex;align-items:center;gap:1px}
+.question-icon,.question-list,.question-mark{color:var(--muted);border-radius:6px}
+.question-icon:not([hidden]){display:inline-grid;place-items:center;width:26px;height:26px;flex:none}
+.question-icon svg{pointer-events:none}
+.question-list{font:12px/24px system-ui;padding:0 4px;white-space:nowrap}
+.question-float,.question-mark{z-index:30;background:var(--paper);border:1px solid #d3ded8}
+.question-float{position:fixed;box-shadow:0 1px 5px #19382914}
+.question-mark{position:absolute;user-select:none;font:500 10px/14px system-ui;min-width:16px;padding:0 3px;border-radius:9px}
+.question-icon[aria-pressed=true],:is(.question-icon,.question-list,.question-mark):is(:hover,:focus-visible){color:var(--green);background:var(--tint)}
+@media(pointer:coarse){.question-icon:not([hidden]){width:32px;height:32px}.question-mark{min-width:21px;line-height:19px}}
 .asking :is(main,header,.asset-drawer) *{cursor:crosshair!important}
-.asking :is(td,p,img,h1,h2,summary,canvas,button,a):is(:hover,:focus-visible){outline:2px dashed #bf8124}
+.asking :is(td,p,img,h1,h2,summary,canvas,button,a):is(:hover,:focus-visible){outline:1px dashed var(--green)}
 .q-changed{margin-top:12px;color:#845412}
 .review{overflow-wrap:anywhere}
-.review button[aria-label^="撤下此"]{margin-left:auto;font-size:18px}
+.review button[aria-label^="撤下此"]{margin-left:auto;font-size:16px;color:var(--muted);border:0;padding:1px 6px}
 @media(max-width:900px){header .bar{flex-wrap:wrap;gap:6px}.chart{padding:6px}.chart-head{gap:5px}}

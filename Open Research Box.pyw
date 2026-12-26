@@ -8,12 +8,15 @@ import service
 
 
 if __name__ == "__main__":
-    origin = f"http://127.0.0.1:{service.PORT}"
     try:
+        port = service.rb.settings.current(service.rb.ROOT).port
+        origin = f"http://127.0.0.1:{port}"
         service.main(open_browser=True)
+    except service.rb.Rejected as exc:
+        ctypes.windll.user32.MessageBoxW(None, str(exc), "Research Box", 0x10)
     except OSError:
         try:
-            conn = HTTPConnection("127.0.0.1", service.PORT, timeout=2)
+            conn = HTTPConnection("127.0.0.1", port, timeout=2)
             try:
                 conn.request("GET", "/api/health")
                 response = conn.getresponse()
@@ -24,5 +27,5 @@ if __name__ == "__main__":
                 raise ValueError("服务标识不符")
             webbrowser.open(origin + "/")
         except (OSError, ValueError):
-            ctypes.windll.user32.MessageBoxW(None, f"无法启动本机 Research Box（端口 {service.PORT}）。",
+            ctypes.windll.user32.MessageBoxW(None, f"无法启动本机 Research Box（端口 {port}）。",
                                              "Research Box", 0x10)

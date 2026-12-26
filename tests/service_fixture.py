@@ -172,11 +172,14 @@ class ServiceFixture(unittest.TestCase):
         # 服务读取 rb.ROOT/src/web 渲染页面，空库需要空账本。
         source_root = rb.ROOT
         shutil.copytree(source_root / "src/web", self.root / "src/web")
-        env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR="")
+        home = base / "home"
+        self.storage = home / ".research_box" / "data"
+        env = patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                         RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR="")
         env.start()
         self.addCleanup(env.stop)
-        (self.root / "data").mkdir()
-        (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
+        self.storage.mkdir(parents=True)
+        (self.storage / "history.jsonl").write_text("", encoding="utf-8")
         self.old_root = rb.ROOT
         rb.ROOT = self.root
         self.start_server()

@@ -284,7 +284,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 ### 6.2 存储与防呆边界
 
-默认数据目录为程序仓库下的 `data/`，Git 忽略整个目录。设置 `RESEARCH_BOX_DATA_DIR` 可改用仓库外独立的本机绝对路径。WebUI、stdio、HTTP 和命令行必须指向同一目录。模板与示例始终来自程序目录。首次从根目录旧库升级的步骤见[记录与恢复](../README.md#记录与恢复)。
+默认数据目录为 `~/.research_box/data/`。在 `~/.research_box/config.json` 设置 `data_dir` 和 `port`，相对目录以配置文件所在目录为基准。环境变量 `RESEARCH_BOX_DATA_DIR` 和启动参数 `--port` 分别优先。用 `python rb.py paths` 核对位置。WebUI、stdio、HTTP 和命令行必须指向同一目录。模板与示例始终来自程序目录。从仓库内旧库升级的步骤见[记录与恢复](../README.md#记录与恢复)。
 
 `history.jsonl` 是正式账本。可重建副本包括 `projects/`、`assets/`、`skills/` 和 `index.html`。无状态变化的删除和恢复只把请求及回执存入 `.noop-receipts.json`，保障后续原样重试。备份整个数据目录可以同时保留回执和示例显示设置。
 

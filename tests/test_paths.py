@@ -30,7 +30,7 @@ class PathGuardTests(unittest.TestCase):
                 self.assertFalse(check(name, pattern + b" " + path.encode()))
 
     def test_portable_examples(self):
-        for value in ("./service.py", "../docs/interface.md", "docs/attachments.md",
+        for value in ("~/.research_box/config.json", "./service.py", "../docs/interface.md", "docs/attachments.md",
                       "lab-a:/work/1", "https://example.invalid/home/abc",
                       "http://127.0.0.1:8765/mcp", "/api/owner/preview", "/connect/file.yml"):
             with self.subTest(value=value):

@@ -3,12 +3,13 @@ import argparse
 from . import autocheck
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-from . import report_files
+from . import report_files, settings
 import shutil
 import sys
 import tempfile
@@ -23,7 +24,7 @@ from .retrieval import experiment_meta, list_records
 from .relations import index, references
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.14"
+VERSION = "0.0.15"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
@@ -47,14 +48,34 @@ def request():
     return req
 
 
+@lru_cache(maxsize=8)
+def _old_checksum(path, size, modified):
+    # Hash once per source revision, not once for each file in a report.
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def repository_checksum(folder):
+    path = folder / LOG
+    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "旧账本不接受重定向")
+    if not path.exists():
+        return "empty"
+    info = path.stat()
+    return _old_checksum(path, info.st_size, info.st_mtime_ns)
+
+
 def data_dir():
-    setting = os.environ.get("RESEARCH_BOX_DATA_DIR")
-    base = Path(setting).expanduser() if setting else ROOT / "data"
-    ensure(base.is_absolute() and not str(base).startswith(("//", "\\\\")),
-           "STORE_CONFLICT", "RESEARCH_BOX_DATA_DIR 需要本机绝对路径")
-    ensure(base.resolve() == base and (base == ROOT / "data" or
-           (not base.is_relative_to(ROOT) and not ROOT.is_relative_to(base))),
-           "STORE_CONFLICT", "数据目录请使用默认 data 或仓库外的独立目录，不接受重定向")
+    config = settings.current(ROOT)
+    base = config.data
+    ensure(base.resolve() == base, "STORE_CONFLICT", "数据目录不接受重定向")
+    if base == config.file.parent / "data":
+        old = ROOT / "data"
+        ensure(not old.is_symlink() and old.resolve() == old, "STORE_CONFLICT", "旧数据目录不接受重定向")
+        if old.exists() and any(old.iterdir()):
+            marker = base / ".migrated-from-repo"
+            ensure(marker.is_file() and not marker.is_symlink() and (base / LOG).is_file(),
+                   "STORE_CONFLICT", "发现仓库内的 data/。请停止所有写入，备份后运行 python rb.py migrate-data。不会自动创建空库或合并两份库。")
+            ensure(read(marker) == repository_checksum(old), "STORE_CONFLICT",
+                   "仓库 data/ 的账本与迁移时不同，请停止旧服务并核对两个库")
     return base
 
 
@@ -127,6 +148,13 @@ def check_project_refs(box, result, previous):
                        f"不能跨项目引用 @{ref}，请在当前项目登记或选择记录", ref=ref)
 
 
+def check_legacy(base):
+    marker = base / ".legacy-checksum"
+    ensure((base / LOG).is_file() and marker.is_file() and not marker.is_symlink() and not (ROOT / LOG).is_symlink()
+           and read(marker) == hashlib.sha256((ROOT / LOG).read_bytes()).hexdigest(),
+           "STORE_CONFLICT", "发现旧版账本或旧账本发生变化。请停止旧服务，核对后运行 python rb.py migrate")
+
+
 def load(until=None, *, storage=None):
     """Replay admitted actions. Checksums detect accidental edits, not identity."""
     box = Box()
@@ -134,11 +162,8 @@ def load(until=None, *, storage=None):
     previous = ""
     base = storage or data_dir()
     log_path = base / LOG
-    if storage is None and base == ROOT / "data" and (ROOT / LOG).exists():
-        marker = base / ".legacy-checksum"
-        ensure(log_path.is_file() and marker.is_file() and not marker.is_symlink() and not (ROOT / LOG).is_symlink()
-               and read(marker) == hashlib.sha256((ROOT / LOG).read_bytes()).hexdigest(),
-               "STORE_CONFLICT", "发现旧版账本或旧账本发生变化。请停止旧服务，核对后运行 python rb.py migrate")
+    if storage is None and base == settings.current(ROOT).file.parent / "data" and (ROOT / LOG).exists():
+        check_legacy(base)
     try:
         require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
         if log_path.exists():
@@ -894,6 +919,40 @@ def inbox(box, args):
                  else bool(args.id or q or args.status) or item["decision"] in {"待审", "暂缓"})]
 
 
+def migrate_data():
+    """Copy the entire repository library, including local preferences and binary files."""
+    source = ROOT / "data"
+    dest = settings.current(ROOT).data
+    ensure(not source.is_symlink() and source.resolve() == source and source.is_dir() and any(source.iterdir()),
+           "STORE_CONFLICT", "没有可迁移的本机 data/ 目录")
+    ensure(not dest.exists() and not dest.is_symlink(), "STORE_CONFLICT", "目标目录已存在，不合并或覆盖，请核对 python rb.py paths")
+
+    def check_entries(folder, names):
+        skipped = {".rb.lock"} if Path(folder) == source else set()
+        for name in set(names) - skipped:
+            path = Path(folder) / name
+            ensure(not path.is_symlink() and path.resolve() == path and (path.is_file() or path.is_dir()),
+                   "STORE_CONFLICT", "旧库含重定向或特殊文件，请先核对")
+        return skipped
+
+    with locked(source):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            stage = Path(tmp) / "data"
+            shutil.copytree(source, stage, ignore=check_entries, copy_function=shutil.copyfile)
+            box, _, _ = load(storage=stage)
+            inspect(views(box, stage), allow_missing=True, storage=stage)
+            inspect_page(box, allow_missing=True, allow_stale=True, storage=stage)
+            if not (stage / LOG).exists():
+                atomic(stage / LOG, "")
+            if (ROOT / LOG).exists():
+                check_legacy(stage)
+            atomic(stage / ".migrated-from-repo", repository_checksum(source))
+            ensure(not dest.exists(), "STORE_CONFLICT", "目标目录已存在，未覆盖")
+            stage.rename(dest)
+    return box.sequence
+
+
 def migrate():
     """Verify the old library before publishing a fresh copy. Leave the originals intact."""
     dest = data_dir()
@@ -926,6 +985,8 @@ def migrate():
 def main():
     parser = Parser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("paths", help="显示配置文件、数据目录和端口")
+    sub.add_parser("migrate-data", help="将仓库 data/ 校验后复制到新的数据目录，保留原件")
     sub.add_parser("migrate", help="校验并复制仓库根目录的旧库，保留原件")
     for name, help_text in [("submit", "标准输入 JSON，提交事实"), ("suggest", "标准输入 JSON，提交工具改进建议"),
                             ("describe", "动作、字段、枚举和项目"),
@@ -949,6 +1010,13 @@ def main():
     ideas.add_argument("--status", choices=["全部", "待审", *DECISIONS])
     sub.add_parser("new", help="旧写入口，已停用").add_argument("old", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.cmd == "paths":
+        config = settings.current(ROOT)
+        print(dump(dict(config=str(config.file), data_dir=str(config.data), port=config.port)))
+        return
+    if args.cmd == "migrate-data":
+        print(f"迁移完成 · {migrate_data()} 条操作，仓库 data/ 保留。请运行 python rb.py check")
+        return
     if args.cmd == "migrate":
         print(f"迁移完成 · {migrate()} 条操作，旧库保留")
         return

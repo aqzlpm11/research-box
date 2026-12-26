@@ -478,13 +478,6 @@
   connect.href = '/connect';
   connect.textContent = '连接 Agent';
   $('stamp').after(connect);
-  $('stamp').after(button('刷新', async () => {
-    try {
-      await refresh();
-    } catch (error) {
-      $('stamp').textContent = error.message;
-    }
-  }));
   /*QUESTIONS*/
   route();
 })();

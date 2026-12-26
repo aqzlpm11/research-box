@@ -26,7 +26,7 @@ from .catalogue import attachments
 from .validation import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
                        Rejected, ensure)
 
-PORT = 8765
+PORT = rb.settings.DEFAULT_PORT
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
@@ -678,7 +678,9 @@ class Server(ThreadingHTTPServer):
         return client, address
 
 
-def make_server(port=PORT):
+def make_server(port=None):
+    if port is None:
+        port = rb.settings.current(rb.ROOT).port
     server = Server(("127.0.0.1", port), Handler)
     server.app = App()
     return server
@@ -687,10 +689,11 @@ def make_server(port=PORT):
 def main(open_browser=False):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--port", type=int, default=PORT)
+    mode.add_argument("--port", type=int)
     mode.add_argument("--stdio", action="store_true", help="run MCP on stdin/stdout for a local Harness")
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
+    rb.data_dir()
     if args.stdio:
         if args.open or open_browser:
             parser.error("--open requires HTTP mode")

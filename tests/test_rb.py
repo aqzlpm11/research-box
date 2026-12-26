@@ -26,14 +26,17 @@ class LegacyLibrary(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        base = Path(temp.name).resolve()
+        self.root = base / "library"
+        home = base / "home"
+        self.storage = home / ".research_box" / "data"
         for name in ("src/web", "examples"):
             shutil.copytree(rb.ROOT / name, self.root / name)
-        env = patch.dict(os.environ, RESEARCH_BOX_DATA_DIR="")
+        env = patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), RESEARCH_BOX_DATA_DIR="")
         env.start()
         self.addCleanup(env.stop)
-        (self.root / "data").mkdir()
-        self.log = self.root / "data" / rb.LOG
+        self.storage.mkdir(parents=True)
+        self.log = self.storage / rb.LOG
         self.log.write_text("", encoding="utf-8")
         self.ctx = patch.object(rb, "ROOT", self.root)
         self.ctx.start()
@@ -86,7 +89,7 @@ class LegacyCompatibilityTests(LegacyLibrary):
     def test_append_sparse_note_after_legacy_replay(self):
         self.write_fixture(self.full_requests())
         self.recover()
-        path = self.root / "data" / "projects" / "音频" / "E001.md"
+        path = self.storage / "projects" / "音频" / "E001.md"
         before = path.read_bytes()
         receipt = rb.commit("submit", dict(op="experiment", request_id="legacy-note",
                                            project="音频", title="新问题", body="补记"))
@@ -177,8 +180,8 @@ class LegacyCompatibilityTests(LegacyLibrary):
         self.recover()
         rb.inspect(expected)
         rb.inspect_page(box)
-        e_path = self.root / "data" / "projects/音频/E001.md"
-        a_path = self.root / "data" / "assets/A001.md"
+        e_path = self.storage / "projects/音频/E001.md"
+        a_path = self.storage / "assets/A001.md"
         self.assertTrue(e_path.exists() and a_path.exists())
 
         e_path.unlink()

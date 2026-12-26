@@ -295,7 +295,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.reject("REQUEST_CONFLICT", **dict(request, body="另一个版本"))
         repeated, _ = self.harness.tool_ok("submit", request)
         self.assertEqual(repeated, receipt)
-        self.assertEqual(len(rb.read(self.root / "data" / rb.LOG).strip().split("\n")), 2)
+        self.assertEqual(len(rb.read(self.storage / rb.LOG).strip().split("\n")), 2)
         edit = dict(op="edit", request_id="stdio-edit", target="E001", rev=1,
                     changes=dict(purpose="补充信息", occurred_at="2025-03-01"))
         delete = dict(op="delete", request_id="stdio-delete", target="E001", rev=2)
@@ -344,11 +344,11 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(h.request("GET", "/api/markdown?id=E001&scope=starter")[0], 200)
 
         h.owner("dismiss_samples")
-        self.assertEqual((self.root / "data" / rb.LOG).read_bytes(), b"")
+        self.assertEqual((self.storage / rb.LOG).read_bytes(), b"")
         _, _, data = h.json_request("GET", "/api/data")
         self.assertFalse(data["starter"])
         self.assertEqual(data["records"], [])
-        self.assertTrue((self.root / "data" / rb.SAMPLES_DISMISSED).is_file())
+        self.assertTrue((self.storage / rb.SAMPLES_DISMISSED).is_file())
         self.assertEqual(h.request("GET", "/api/markdown?id=E001&scope=starter")[0], 404)
 
     def test_first_project_replaces_starter_view(self):
@@ -358,10 +358,10 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertFalse(data["starter"])
         self.assertEqual(data["projects"], [self.project])
         self.assertEqual(data["records"], [])
-        self.assertFalse((self.root / "data" / rb.SAMPLES_DISMISSED).exists())
+        self.assertFalse((self.storage / rb.SAMPLES_DISMISSED).exists())
 
     def test_clean_checkout_initializes_ledger_on_first_write(self):
-        ledger = self.root / "data" / rb.LOG
+        ledger = self.storage / rb.LOG
         ledger.unlink()
         _, _, data = self.harness.json_request("GET", "/api/data")
         self.assertEqual(data["projects"], [])
@@ -1071,7 +1071,7 @@ class ServiceAcceptanceT13(ServiceFixture):
                  "receipt": {"ok": True, "request_id": "legacy-review", "id": "S001", "rev": 1,
                              "decision": "待审"}}
         event["checksum"] = rb.checksum("", event)
-        ledger = self.root / "data" / rb.LOG
+        ledger = self.storage / rb.LOG
         ledger.write_text(rb.dump(event) + "\n", encoding="utf-8")
         previous = ledger.read_bytes()
         h = self.harness

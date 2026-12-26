@@ -2,15 +2,27 @@
   function installQuestions() {
     const endpoint = '/api/owner/questions/';
     const post = (action, body) => api(endpoint + action, body);
+    function questionButton(handler) {
+      const el = button('', handler);
+      el.className = 'question-icon';
+      el.title = '标问题';
+      el.setAttribute('aria-label',el.title);
+      el.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+
+        '<path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/><path d="M7 9h6m-3-3v6"/></svg>';
+      return el;
+    }
     const toolbar = bar();
-    const ask = button('标问题', () => picking(!pickingNow));
+    toolbar.className = 'question-tools';
+    const ask = questionButton(() => picking(!pickingNow));
     const list = button('问题', () => openList());
+    list.className = 'question-list';
     toolbar.append(ask,list);
     $('stamp').before(toolbar);
-    const drawerAsk = button('标问题', () => picking(!pickingNow));
+    const drawerAsk = questionButton(() => picking(!pickingNow));
     $('drawer-close').before(drawerAsk);
-    const floating = button('标问题', () => compose(captured));
-    floating.className = 'question-float';
+    const floating = questionButton(() => compose(captured));
+    floating.classList.add('question-float');
+    floating.title = '标问题 (Alt+Q)';
     floating.onpointerdown = e => e.preventDefault();
     floating.hidden = true;
     let captured, pickingNow = false, active = [], serial = 0, frame;
@@ -84,8 +96,8 @@
       const parent = drawer.open ? drawer : document.body;
       if (floating.parentNode !== parent) parent.append(floating);
       floating.hidden = false;
-      floating.style.left = Math.min(innerWidth-92,Math.max(6,rect.left))+'px';
-      floating.style.top = Math.max(4,Math.min(innerHeight-48,rect.top>48?rect.top-42:rect.bottom+4))+'px';
+      floating.style.left = Math.min(innerWidth-34,Math.max(6,rect.left))+'px';
+      floating.style.top = Math.max(4,Math.min(innerHeight-34,rect.top>36?rect.top-33:rect.bottom+4))+'px';
     });
 
     const fields = '.place-address,td,th,h1,h2,h3,summary,.state,.version,.id,li,p,pre,button,a';
@@ -110,7 +122,8 @@
       document.body.classList.toggle('asking',on);
       for (const b of [ask,drawerAsk]) {
         b.setAttribute('aria-pressed',String(on));
-        b.textContent = on ? '取消点选' : '标问题';
+        b.title = on ? '取消点选' : '标问题';
+        b.setAttribute('aria-label',b.title);
       }
       if (on) {
         document.querySelectorAll('#detail :is(td,th,p,h1,h2,li,img),#drawer-content :is(td,p,img)').forEach(el=>{
@@ -129,7 +142,7 @@
       }
     },true);
     document.addEventListener('click',e=>{
-      if (!pickingNow || [ask,drawerAsk].includes(e.target)) return;
+      if (!pickingNow || ask.contains(e.target) || drawerAsk.contains(e.target)) return;
       e.preventDefault();e.stopImmediatePropagation();
       const el = e.target;
       picking(false);

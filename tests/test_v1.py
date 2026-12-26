@@ -44,7 +44,11 @@ def box(*args):
     with open(os.environ["CALL_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"args": calls[-1]}, ensure_ascii=False) + "\n")
     return int(os.environ["MB_RESULT"])
-ctypes.windll = types.SimpleNamespace(user32=types.SimpleNamespace(MessageBoxW=box))
+# Keep real drive classification while replacing only the confirmation UI.
+if os.name == "nt":
+    ctypes.windll.user32 = types.SimpleNamespace(MessageBoxW=box)
+else:
+    ctypes.windll = types.SimpleNamespace(user32=types.SimpleNamespace(MessageBoxW=box))
 sys.argv = ["owner.py", *sys.argv[1:]]
 import owner
 owner.rb.cli(owner.main)
@@ -60,8 +64,10 @@ class Lab:
         copy_runtime(ROOT, self.root)
         shutil.copytree(ROOT / "src/web", self.root / "src/web")
         shutil.copytree(ROOT / "examples", self.root / "examples")
-        (self.root / "data").mkdir()
-        (self.root / "data" / "history.jsonl").write_text("", encoding="utf-8")
+        self.home = self.root.parent / "home"
+        self.storage = self.home / ".research_box" / "data"
+        self.storage.mkdir(parents=True)
+        (self.storage / "history.jsonl").write_text("", encoding="utf-8")
         (self.root / "_owner_runner.py").write_text(OWNER_CODE, encoding="utf-8")
         (self.root / "_popup_runner.py").write_text(OWNER_POPUP, encoding="utf-8")
         self.seq = 0
@@ -69,7 +75,7 @@ class Lab:
     def env(self, extra=None):
         env = os.environ.copy()
         env.pop("RESEARCH_BOX_DATA_DIR", None)
-        env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
         if extra:
             env.update(extra)
         return env
@@ -194,13 +200,13 @@ class Lab:
         return out
 
     def history_bytes(self):
-        return (self.root / "data" / "history.jsonl").read_bytes()
+        return (self.storage / "history.jsonl").read_bytes()
 
     def tree(self):
         result = {}
-        for path in sorted(self.root.rglob("*")):
+        for path in sorted(self.root.parent.rglob("*")):
             if path.is_file() and path.name != ".rb.lock" and "__pycache__" not in path.parts:
-                result[path.relative_to(self.root).as_posix()] = path.read_bytes()
+                result[path.relative_to(self.root.parent).as_posix()] = path.read_bytes()
         return result
 
     def project(self, name="音频"):
@@ -598,7 +604,7 @@ class WriteSafetyTests(Base):
         self.assertEqual(lab.history_bytes(), history)
         self.assertEqual(lab.tree(), tree)
 
-        index = lab.root / "data" / "index.html"
+        index = lab.storage / "index.html"
         index.unlink()
         stale = lab.send_ok("submit", request)
         self.assertEqual(stale, dict(first, view_status="stale"))
@@ -618,7 +624,7 @@ class WriteSafetyTests(Base):
         self.brief()
         lab.send_ok("submit", {"op": "handoff", "target": "E001", "rev": 1,
                                "handoff": "第二轮交接。"})
-        index = lab.root / "data" / "index.html"
+        index = lab.storage / "index.html"
         old_page = index.read_bytes()
         lab.send_ok("submit", {"op": "handoff", "target": "E001", "rev": 2,
                                "handoff": "第三轮交接。"})
@@ -646,7 +652,7 @@ class WriteSafetyTests(Base):
     def test_handwritten_projection_is_not_overwritten_without_recovery(self):
         lab = self.lab
         self.brief()
-        projection = lab.root / "data" / "projects/音频/E001.md"
+        projection = lab.storage / "projects/音频/E001.md"
         original = projection.read_bytes()
         projection.write_text("手写覆盖内容", encoding="utf-8")
         history = lab.history_bytes()

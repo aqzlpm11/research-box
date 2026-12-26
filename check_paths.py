@@ -13,7 +13,7 @@ LOCAL = re.compile(
     r"|\\{2,}[\w.-]+\\+[^\\/\s]+"
     r"|\bfile:/{1,3}"
     r"|(?<![a-z0-9_./:])//[\w.-]+/[\w.-]+"
-    r"|(?<![a-z0-9_./:])/(?!api/|connect/)(?:[\w.-]+/[\w.-]+"
+    r"|(?<![a-z0-9_./:~])/(?!api/|connect/)(?:[\w.-]+/[\w.-]+"
     r"|(?:home|users|root|tmp|etc|opt|usr|var|mnt|volumes|private|applications|workspace)(?=[/\\\s'\x22]|$))",
     re.IGNORECASE,
 )
