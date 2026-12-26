@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import time
 from urllib.parse import urlsplit
 
@@ -44,6 +45,7 @@ def local(path):
     return parse_json(path.read_text(encoding="utf-8-sig"))
 
 
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 ALIAS = re.compile(r"[\w.-]{1,80}")
 
 
@@ -62,9 +64,11 @@ def key_scope(config):
 
 
 def binding(config, *, validate_only=False):
-    if not isinstance(config, dict) or config.keys() - {"url", "model", "key_env", "timeout", "key_dpapi"}:
+    if not isinstance(config, dict) or config.keys() - {"url", "model", "key_env", "timeout", "key_dpapi", "reasoning_effort"}:
         return None
     try:
+        if "reasoning_effort" in config and config["reasoning_effort"] not in EFFORTS:
+            return None
         raw = config["url"]
         if not isinstance(raw, str) or re.search(r"[\x00-\x20?#\\\x7f]", raw):
             return None
@@ -98,19 +102,23 @@ def binding(config, *, validate_only=False):
                 return None
         if env and not key:
             return None
-        return dict(url=config["url"], model=model, timeout=timeout, key=key)
+        result = dict(url=config["url"], model=model, timeout=timeout, key=key)
+        if "reasoning_effort" in config:
+            result["reasoning_effort"] = config["reasoning_effort"]
+        return result
     except (KeyError, TypeError, ValueError, AttributeError, OSError):
         return None
 
 
-def add_model(base, req, write):
-    """Called under the owner write lock. Never merge using the forgiving display reader."""
-    ensure(isinstance(req, dict) and {"alias", "url", "model"} <= req.keys()
-           and not req.keys() - {"alias", "url", "model", "timeout", "use_token", "api_key"}
-           and isinstance(req["alias"], str) and ALIAS.fullmatch(req["alias"])
-           and type(req.get("use_token", False)) is bool, "INVALID_FIELD", "请核对模型别名和连接字段")
-    alias = req["alias"]
+def draft_model(req):
+    ensure(isinstance(req, dict) and {"url", "model"} <= req.keys()
+           and not req.keys() - {"alias", "url", "model", "timeout", "use_token", "api_key", "reasoning_effort"}
+           and type(req.get("use_token", False)) is bool, "INVALID_FIELD", "请核对模型连接字段")
     config = dict(url=req["url"], model=req["model"], timeout=req.get("timeout", 20))
+    effort = req.get("reasoning_effort", "")
+    ensure(effort in ("", *EFFORTS), "INVALID_FIELD", "请选择有效的推理强度")
+    if effort:
+        config["reasoning_effort"] = effort
     ensure(binding(config) and urlsplit(config["url"]).path != "/", "INVALID_FIELD",
            "请填写完整的 HTTP(S) 接口地址和模型名，超时须大于 0 且不超过 120 秒。地址不能包含凭据、查询参数或片段。")
     key = req.get("api_key", "")
@@ -119,6 +127,27 @@ def add_model(base, req, write):
     if req.get("use_token"):
         config["key_env"] = "RB_REVIEW_TOKEN"
         ensure(binding(config), "INVALID_FIELD", "请设置 RB_REVIEW_TOKEN 并重启 WebUI 和 stdio 服务")
+    return config, key
+
+
+def public_model(alias, config):
+    connection = binding(config)
+    entry = dict(alias=alias, available=bool(connection))
+    if isinstance(config, dict) and config.get("reasoning_effort") in EFFORTS:
+        entry["reasoning_effort"] = config["reasoning_effort"]
+    return entry
+
+
+def add_model(base, req, write, *, update_effort=False):
+    """Only the effort update may change an existing alias. Never redirect stored credentials."""
+    ensure(isinstance(req, dict) and isinstance(req.get("alias"), str) and ALIAS.fullmatch(req["alias"]),
+           "INVALID_FIELD", "请核对模型别名")
+    alias = req["alias"]
+    if update_effort:
+        ensure(set(req) == {"alias", "previous", "reasoning_effort"} and req["reasoning_effort"] in ("", *EFFORTS),
+               "INVALID_FIELD", "请核对推理强度")
+    else:
+        config, key = draft_model(req)
     path = base / MODELS
     failure = "无法安全更新本机模型文件，请检查格式和写入权限"
     try:
@@ -126,13 +155,22 @@ def add_model(base, req, write):
         items = local(path) if path.exists() else {}
         ensure(isinstance(items, dict) and all(ALIAS.fullmatch(k) and binding(v, validate_only=True)
                                                for k, v in items.items()), "AUTOCHECK_CONFIG", failure)
-        if alias in items:
+        if update_effort:
+            config = items.get(alias)
+            ensure(config and config.get("reasoning_effort", "") == req["previous"], "REV_CONFLICT",
+                   "模型设置已变化，请重新打开设置")
+            if req["reasoning_effort"]:
+                config["reasoning_effort"] = req["reasoning_effort"]
+            else:
+                config.pop("reasoning_effort", None)
+        elif alias in items:
             existing = {"timeout": 20, **items[alias]}
             if key and "key_dpapi" in existing:
                 # DPAPI uses randomized ciphertext. Compare the existing binding on retry.
                 if (binding(existing) or {}).get("key") == key:
                     config["key_dpapi"] = existing["key_dpapi"]
             ensure(existing == config, "INVALID_FIELD", "别名已占用，请换别名")
+            return public_model(alias, config)
         else:
             policy = policy_at(base)
             ensure(policy["mode"] == "off" or policy["model"] != alias, "INVALID_STATE", "请先关闭检查再配置同名模型")
@@ -142,14 +180,14 @@ def add_model(base, req, write):
                 except OSError:
                     raise Rejected("AUTOCHECK_CONFIG", "当前账户无法使用 Windows 加密保存，请检查系统或改用环境变量") from None
             items[alias] = config
-            encoded = encode(items)
-            ensure(len(encoded) <= 1024 * 1024, "AUTOCHECK_CONFIG", failure)
-            write(path, encoded)
+        encoded = encode(items)
+        ensure(len(encoded) <= 1024 * 1024, "AUTOCHECK_CONFIG", failure)
+        write(path, encoded)
     except Rejected:
         raise
     except (OSError, ValueError, RecursionError):
         raise Rejected("AUTOCHECK_CONFIG", failure) from None
-    return dict(alias=alias, available=True)
+    return public_model(alias, config)
 
 
 def valid(ok):
@@ -208,7 +246,7 @@ def settings(base, changes=None, write=None):
         error = str(exc)
         policy = dict(policy_rev=0, mode="invalid", model="", rules=[])
     configs = models(base)
-    aliases = [dict(alias=k, available=bool(binding(v))) for k, v in configs.items()]
+    aliases = [public_model(k, v) for k, v in configs.items()]
     if changes is not None:
         valid(isinstance(changes, dict) and type(changes.get("policy_rev")) is int)
         ensure(changes["policy_rev"] == policy["policy_rev"], "REV_CONFLICT", "策略已变化，请重读后比较草稿")
@@ -244,14 +282,17 @@ def chat(connection, context, rules):
         headers["Authorization"] = "Bearer " + connection["key"]
     messages = [dict(role="system", content=PROMPT + encode(rules).decode()),
                 dict(role="user", content=encode(context).decode())]
-    payload = encode(dict(model=connection["model"], messages=messages, stream=False))
+    request = dict(model=connection["model"], messages=messages, stream=False)
+    if "reasoning_effort" in connection:
+        request["reasoning_effort"] = connection["reasoning_effort"]
+    payload = encode(request)
     if len(payload) > MAX_CONTEXT:
         raise ValueError
     try:
         client.request("POST", url.path, body=payload, headers=headers)
         response = client.getresponse()
         if response.status != 200:
-            raise ValueError
+            raise ModelHTTPError(response.status)
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError
@@ -260,37 +301,84 @@ def chat(connection, context, rules):
         client.close()
 
 
+class ModelHTTPError(ValueError):
+    pass
+
+
+def decision(raw, connection, rules):
+    if not isinstance(raw, str) or len(raw) > 65536:
+        return None
+    answer = parse_json(raw)
+    if not isinstance(answer, dict) or set(answer) != {"decision", "issues"}:
+        return None
+    issues = answer["issues"]
+    if answer["decision"] == "allow" and issues == []:
+        return []
+    if answer["decision"] != "reject" or not isinstance(issues, list) or not issues:
+        return None
+    lookup = {r["id"]: r["text"] for r in rules}
+    for issue in issues:
+        if not isinstance(issue, dict) or set(issue) != {"rule_id", "field", "reason", "suggestion"}:
+            return None
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 1000 for v in issue.values()):
+            return None
+        if connection["key"] and any(connection["key"] in v for v in issue.values()):
+            return None
+        if any(connection["url"] in v for v in issue.values()):
+            return None
+        encode(issue)
+        issue["rule"] = lookup[issue["rule_id"]]
+    return sorted(issues, key=lambda issue: list(lookup).index(issue["rule_id"]))
+
+
 def check(connection, context, rules):
     """Return validated issues, [] on allow, None when a decision is unavailable."""
     if not connection:
         return None
     try:
         raw = chat(connection, context, rules)
-        if not isinstance(raw, str) or len(raw) > 65536:
-            return None
-        answer = parse_json(raw)
-        if not isinstance(answer, dict) or set(answer) != {"decision", "issues"}:
-            return None
-        issues = answer["issues"]
-        if answer["decision"] == "allow" and issues == []:
-            return []
-        if answer["decision"] != "reject" or not isinstance(issues, list) or not issues:
-            return None
-        lookup = {r["id"]: r["text"] for r in rules}
-        for issue in issues:
-            if not isinstance(issue, dict) or set(issue) != {"rule_id", "field", "reason", "suggestion"}:
-                return None
-            if not all(isinstance(v, str) and v.strip() and len(v) <= 1000 for v in issue.values()):
-                return None
-            if connection["key"] and any(connection["key"] in v for v in issue.values()):
-                return None
-            if any(connection["url"] in v for v in issue.values()):
-                return None
-            encode(issue)
-            issue["rule"] = lookup[issue["rule_id"]]
-        return sorted(issues, key=lambda issue: list(lookup).index(issue["rule_id"]))
+        return decision(raw, connection, rules)
     except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, RecursionError):
         return None
+
+
+def test_model(base, req):
+    """One explicit owner probe, outside the write lock. No research or policy data."""
+    if isinstance(req, dict) and "alias" in req:
+        ensure(set(req) <= {"alias", "reasoning_effort"} and isinstance(req["alias"], str)
+               and req.get("reasoning_effort", "") in ("", *EFFORTS), "INVALID_FIELD", "请核对模型和推理强度")
+        connection = binding(models(base).get(req["alias"]))
+        if connection and "reasoning_effort" in req:
+            connection.pop("reasoning_effort", None)
+            if req["reasoning_effort"]:
+                connection["reasoning_effort"] = req["reasoning_effort"]
+    else:
+        config, key = draft_model(req)
+        connection = binding(config)
+        if key and connection:
+            connection["key"] = key
+    ensure(connection, "INVALID_FIELD", "连接不可用，请核对模型配置和密钥")
+    rules = [dict(id="AC01", enabled=True, text="测试文字为“连接测试”时放行。")]
+    try:
+        raw = chat(connection, {"text": "连接测试"}, rules)
+        if decision(raw, connection, rules) is None:
+            raise ValueError
+    except ModelHTTPError as exc:
+        status = exc.args[0]
+        hint = {401: "请核对 API Key", 403: "请核对模型权限", 404: "请核对完整接口路径和模型名",
+                429: "请检查配额或稍后重试"}.get(status, "请核对接口、模型名和推理强度")
+        message = f"HTTP {status}，{hint}"
+    except TimeoutError:
+        message = "连接或响应超时，请检查网络或增加超时秒数"
+    except ssl.SSLError:
+        message = "HTTPS 握手失败，请检查证书和域名"
+    except (OSError, http.client.HTTPException):
+        message = "无法连接模型，请检查地址、端口和网络"
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        message = "返回格式不符合 AutoCheck 要求，请检查 Chat Completions 接口和模型的 JSON 输出"
+    else:
+        return {"ok": True}
+    raise Rejected("INVALID_FIELD", message)
 
 
 def snapshot(section):

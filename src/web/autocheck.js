@@ -3,43 +3,6 @@ import { $, api, button, bar, draftFor, resume, dialog, control, choice } from '
 const modes = {off: '不检查', advisory: '建议', required: '强制', invalid: '配置损坏'};
 const readPolicy = () => api('/api/owner/autocheck/read', {});
 
-// The confirmation dialog holds a frozen request. Returning to the editor discards the choice.
-async function reviewedWrite(path, request) {
-  let skip = false;
-  while (true) {
-    try {
-      return await api(path, skip ? {...request, skip_autocheck: true} : request);
-    } catch (error) {
-      const review = error.response?.autocheck;
-      if (!review) throw error;
-      const panel = dialog('AutoCheck · ' + (modes[review.mode] || '检查未完成'));
-      const info = document.createElement('p');
-      info.textContent = '尚未写入。' + error.message;
-      panel.body.append(info);
-      for (const issue of review.issues) {
-        const block = document.createElement('pre');
-        block.textContent = issue.rule_id + ' · ' + issue.rule + '\n' + issue.field + '　' +
-          issue.reason + '\n建议　' + issue.suggestion;
-        panel.body.append(block);
-      }
-      const note = document.createElement('p');
-      note.textContent = review.retry || '';
-      panel.body.append(note);
-      panel.actions.append(button('返回修改', () => panel.el.close()));
-      if (review.retry) panel.actions.append(button('重新检查', () => panel.el.close('retry')));
-      if (review.can_skip) {
-        const override = button('仍按原内容写入', () => panel.el.close('override'));
-        panel.actions.append(override);
-        const timer = setTimeout(() => override.remove(), (review.skip_seconds ?? 1800) * 1000);
-        panel.el.addEventListener('close', () => clearTimeout(timer), {once: true});
-      }
-      await new Promise(resolve => panel.el.addEventListener('close', resolve, {once: true}));
-      if (!panel.el.returnValue) throw error;
-      skip = panel.el.returnValue === 'override';
-    }
-  }
-}
-
 function editPolicy(rule) { settings(2, rule); }
 
 function settings(index = 0, rule) {
@@ -103,12 +66,76 @@ function settings(index = 0, rule) {
     .catch(error => { for (const pane of panes.slice(1)) pane.textContent = error.message; });
 }
 
+function effortChoice(parent, value = '') {
+  const levels = {'':'模型默认', none:'关闭 · none', minimal:'最低 · minimal', low:'低 · low',
+    medium:'中 · medium', high:'高 · high', xhigh:'极高 · xhigh'};
+  const field = choice(parent, '推理强度', 'reasoning_effort', Object.keys(levels), value);
+  for (const option of field.options) option.textContent = levels[option.value];
+  return field;
+}
+
+function testButton(read, status, save) {
+  const test = button('测试连接', async () => {
+    const config = read();
+    if (!config) return;
+    test.disabled = save.disabled = true;
+    status.className = 'muted';
+    status.textContent = '测试中…';
+    try {
+      await api('/api/owner/autocheck/models/test', config);
+      if (status.textContent) status.textContent = '连接成功，返回格式符合 AutoCheck 要求。';
+    } catch (error) {
+      if (status.textContent) {
+        status.className = 'form-error';
+        status.textContent = error.message;
+      }
+    } finally {
+      test.disabled = save.disabled = false;
+    }
+  });
+  status.setAttribute('role', 'status');
+  return test;
+}
+
 function modelForm(pane, models, onAdded) {
-  pane.append('AutoCheck 支持本机和远程模型。启用后，待审内容和规则会发送到所选接口。请使用可信服务，远程连接建议使用 HTTPS。');
+  pane.append('AutoCheck 支持本机和远程模型。启用后，Agent 提交的待审内容和规则会发送到所选接口。请使用可信服务，远程连接建议使用 HTTPS。');
+  const tip = document.createElement('small');
+  tip.textContent = '模型默认不传强度参数。可用档位取决于接口。测试连接会发送一次虚构样本，可能产生费用，不保存设置。';
+  pane.append(tip);
   const aliases = document.createElement('ul');
+  aliases.className = 'model-connections';
   function display(entry) {
     const row = document.createElement('li');
-    row.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用');
+    const title = document.createElement('strong');
+    title.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用');
+    row.append(title);
+    const effort = effortChoice(row, entry.reasoning_effort);
+    const status = document.createElement('small');
+    const request = () => ({alias:entry.alias, reasoning_effort:effort.value});
+    const apply = button('保存强度', async () => {
+      apply.disabled = test.disabled = effort.disabled = true;
+      try {
+        const saved = await api('/api/owner/autocheck/models/effort', {
+          ...request(), previous:entry.reasoning_effort || ''
+        });
+        entry.reasoning_effort = saved.reasoning_effort;
+        apply.hidden = true;
+        status.className = 'muted';
+        status.textContent = '推理强度已保存。';
+      } catch (error) {
+        status.className = 'form-error';
+        status.textContent = error.message;
+      } finally {
+        apply.disabled = test.disabled = effort.disabled = false;
+      }
+    });
+    apply.hidden = true;
+    const test = testButton(request, status, apply);
+    effort.onchange = () => {
+      apply.hidden = effort.value === (entry.reasoning_effort || '');
+      status.textContent = '';
+    };
+    row.append(test, apply, status);
     aliases.append(row);
   }
   models.forEach(display);
@@ -122,6 +149,7 @@ function modelForm(pane, models, onAdded) {
   url.oninput = () => { warning.hidden = !/^http:/i.test(url.value.trim()); };
   form.append(warning);
   const name = control(form, '模型名', {required:true});
+  const effort = effortChoice(form);
   const timeout = control(form, '超时（秒）', {type:'number', value:'20', required:true});
   timeout.step = 'any';
   timeout.max = '120';
@@ -133,7 +161,10 @@ function modelForm(pane, models, onAdded) {
     key.disabled = token.checked;
     if (token.checked) key.value = '';
   };
-  pane.closest('dialog').addEventListener('close', () => { key.value = ''; });
+  pane.closest('dialog').addEventListener('close', () => {
+    key.value = '';
+    error.textContent = '';
+  });
   const save = document.createElement('button');
   save.textContent = '保存连接';
   save.className = 'action-button primary-action';
@@ -141,19 +172,28 @@ function modelForm(pane, models, onAdded) {
   error.className = 'form-error';
   const hint = document.createElement('small');
   hint.textContent = '密钥仅在本机加密保存。WebUI 与 stdio 请使用同一 Windows 账户，或为两个进程配置环境变量。';
-  form.append(hint, save, error);
+  const draft = () => ({
+    url:url.value.trim(), model:name.value.trim(), reasoning_effort:effort.value,
+    timeout:Number(timeout.value), use_token:token.checked,
+    ...(key.value ? {api_key:key.value} : {})
+  });
+  const test = testButton(() => url.reportValidity() && name.reportValidity() &&
+    timeout.reportValidity() && draft(), error, save);
+  const actions = bar();
+  actions.append(test, save);
+  form.append(hint, actions, error);
+  form.oninput = () => { error.textContent = ''; };
   form.hidden = true;
   const expand = () => { add.hidden = true; form.hidden = false; alias.focus(); };
   const add = button('添加模型', expand);
   pane.append(aliases, add, form);
   form.onsubmit = async event => {
     event.preventDefault();
-    save.disabled = true;
+    if (save.disabled) return;
+    save.disabled = test.disabled = true;
     try {
       const entry = await api('/api/owner/autocheck/models/add', {
-        alias:alias.value.trim(), url:url.value.trim(), model:name.value.trim(),
-        timeout:Number(timeout.value), use_token:token.checked,
-        ...(key.value ? {api_key:key.value} : {})
+        alias:alias.value.trim(), ...draft()
       });
       if (!models.some(m => m.alias === entry.alias)) {
         models.push(entry);
@@ -167,8 +207,8 @@ function modelForm(pane, models, onAdded) {
       form.hidden = true;
       error.textContent = '';
       onAdded(entry);
-    } catch (e) { error.textContent = e.message; }
-    finally { save.disabled = false; }
+    } catch (e) { error.className = 'form-error'; error.textContent = e.message; }
+    finally { save.disabled = test.disabled = false; }
   };
   return expand;
 }
@@ -177,7 +217,7 @@ function policyForm(panel, panes, selectPage, policy) {
   const form = document.createElement('form');
   panel.error.before(form);
   const status = document.createElement('p');
-  status.textContent = policy.config_error || '全库共用 · 策略 ' + policy.policy_rev;
+  status.textContent = policy.config_error || '仅检查 Agent 提交，网页人工编辑免检 · 全库策略 ' + policy.policy_rev;
   status.className = 'muted';
   form.append(status);
   const options = document.createElement('div');
@@ -206,7 +246,7 @@ function policyForm(panel, panes, selectPage, policy) {
       model.add(new Option(entry.alias + ' · 已配置', entry.alias));
     model.options[0].textContent = '未选择';
     model.value = entry.alias;
-    status.textContent = '连接配置已保存，尚未测试。保存策略后启用';
+    status.textContent = '连接配置已保存。保存策略后启用。';
     selectPage(2);
   });
   const disclosure = document.createElement('small');
@@ -350,4 +390,4 @@ async function policyBar() {
   } catch (error) { label.textContent = error.message; }
 }
 
-export { reviewedWrite, settings, policyBar };
+export { settings, policyBar };

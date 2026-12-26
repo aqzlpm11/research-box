@@ -65,8 +65,8 @@ def commit(channel, req, confirm=None, *, source=None):
     skip = False
     if "skip_autocheck" in req:
         skip = req.pop("skip_autocheck")
-        ensure(type(skip) is bool and (channel == "submit" or source == "web.owner"),
-               "INVALID_FIELD", "skip_autocheck 仅接受写入入口的布尔值")
+        ensure(type(skip) is bool and channel == "submit" and source != "web.submit",
+               "INVALID_FIELD", "skip_autocheck 仅接受 Agent 提交的布尔值")
     key = (source or channel, short("request_id", req.get("request_id")))
     reviewed = None
     while True:
@@ -138,7 +138,8 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     old_row = box.records.get(target.split("/")[0])
     # Admission only. Historical runs and retries keep their original receipts.
     section = box.sections.get(target, {})
-    prior = autocheck.snapshot(section) if req.get("op") in ("edit", "handoff", "update") else {}
+    review = source not in ("web.submit", "web.owner") and req["op"] not in ("project", "suggest", "decide")
+    prior = autocheck.snapshot(section) if review and req.get("op") in ("edit", "handoff", "update") else {}
     converting = check_run_state(req, section)
     keep_env = "/" in target and has_environment(box, section)
     was_env = target.startswith("A") and section and value(section, "类型") == "环境"
@@ -188,7 +189,8 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     op = req["op"]
     blobs = _prepare_files(box, result, event, previous_text)
     check_project_refs(box, result, previous_refs)
-    if op not in ("project", "suggest", "decide"):
+    # Source is assigned by the authenticated route, never read from request fields.
+    if review:
         record = box.records[result["id"].split("/")[0]]
         decision = autocheck.admit(data_dir(), atomic, key, req, record["project"],
                                    box.sections[result["id"]], prior, event.get("document"), skip, reviewed, box.records)

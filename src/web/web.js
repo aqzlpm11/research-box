@@ -1,6 +1,6 @@
 import { installQuestions } from './ui/questions.js';
 import { notice, moveRecord, editRecord, revisions } from './ui/editor.js';
-import { reviewedWrite, settings, policyBar } from './ui/autocheck.js';
+import { settings, policyBar } from './ui/autocheck.js';
 import './ui/charts/index.js';
 import { $, labels, actionNames, api, button, bar, dialog, control, choice, refresh, resume } from './ui/controls.js';
 const { ids, assetType, field, showList } = rbReader;
@@ -63,7 +63,6 @@ async function preview(panel, request, check) {
   impact.textContent = review.impact;
   const summary = document.createElement('pre');
   summary.textContent = previewSummary(review.change);
-  const draft = panel.body.querySelector("form");
   panel.body.replaceChildren(description, impact, ...(Object.keys(review.change).length?[summary]:[]));
   const cancel = button('取消', () => panel.el.close());
   const confirm = button(check ? '确认并检查一次' : '确认', async () => {
@@ -74,7 +73,7 @@ async function preview(panel, request, check) {
     }
     panel.error.textContent = '';
     try {
-      const result = await reviewedWrite('/api/owner/confirm', {token: review.token});
+      const result = await api('/api/owner/confirm', {token: review.token});
       if (check) {
         if (!panel.el.open) return;
         const text = [review.label, '查询完成时间　' + result.checked_at,
@@ -97,10 +96,6 @@ async function preview(panel, request, check) {
       panel.error.textContent = error.message;
       if (check) {
         if (panel.el.open) panel.actions.replaceChildren(check.close, check.again);
-      } else if (draft && error.response?.autocheck) {
-        panel.body.replaceChildren(draft);
-        panel.actions.hidden = true;
-        draft.querySelector('button:not([type])').disabled = false;
       } else confirm.disabled = false;
     }
   }, true);
@@ -223,7 +218,7 @@ function assignAsset(record) {
     if (!project.value) { panel.error.textContent = '请选择项目'; return; }
     confirm.disabled = true;
     try {
-      await reviewedWrite('/api/submit', {op: 'edit', target: record.id, rev: record.rev,
+      await api('/api/submit', {op: 'edit', target: record.id, rev: record.rev,
         changes: {project: project.value}, request_id: crypto.randomUUID()});
       panel.el.close();
       history.replaceState(null, '', '#records/' + record.id);

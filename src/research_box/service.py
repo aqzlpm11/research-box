@@ -105,14 +105,12 @@ class App:
             self.pending[token] = (now + 180, route, req)
         return dict(ok=True, token=token, label=label, change=summary, impact=impact)
 
-    def confirm(self, token, skip=False):
+    def confirm(self, token):
         ensure(isinstance(token, str), "INVALID_FIELD", "需要确认标记")
         with self.lock:
             pending = self.pending.get(token)
             ensure(pending and pending[0] > monotonic(), "FORBIDDEN", "确认已过期，请重新预览")
             _, route, req = pending
-            ensure(type(skip) is bool and (not skip or route == "owner"),
-                   "INVALID_FIELD", "确认参数无效")
             if route == "samples":
                 ensure(starter_records(load()[0]), "INVALID_STATE", "当前没有示例数据")
                 atomic(data_dir() / SAMPLES_DISMISSED, "dismissed\n")
@@ -125,16 +123,7 @@ class App:
                 ensure(target not in self.checking, "INVALID_STATE", "该环境正在检查，请勿重复启动")
                 self.checking.add(target)
         if route == "owner":
-            try:
-                return commit("owner", dict(req, skip_autocheck=skip), lambda: True, source="web.owner")
-            except autocheck.Blocked as exc:
-                # A review retry never extends the owner's preview authorization.
-                info = exc.response["autocheck"]
-                remaining = max(0, int(pending[0] - monotonic()))
-                if info["can_skip"]:
-                    info.update(can_skip=remaining > 0, skip_seconds=remaining,
-                                retry=f"本次确认剩余 {remaining} 秒，过期后请重新预览。")
-                raise
+            return commit("owner", req, lambda: True, source="web.owner")
         try:
             current = check_binding(load()[0], req)
             ensure(current == binding, "INVALID_STATE", "绑定已改变，请重新预览")
@@ -437,9 +426,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))
-            elif path == "/api/owner/autocheck/models/add":
+            elif path == "/api/owner/autocheck/models/test":
+                self.emit(200, autocheck.test_model(data_dir(), req))
+            elif path in ("/api/owner/autocheck/models/add", "/api/owner/autocheck/models/effort"):
                 with locked():
-                    saved = autocheck.add_model(data_dir(), req, atomic)
+                    saved = autocheck.add_model(data_dir(), req, atomic, update_effort=path.endswith("/effort"))
                 self.emit(200, saved)
             elif path == "/api/owner/autocheck/save":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要设置对象")
@@ -449,8 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/preview":
                 self.emit(200, self.app.preview(req))
             elif path == "/api/owner/confirm":
-                ensure(isinstance(req, dict) and set(req) in ({"token"}, {"token", "skip_autocheck"}), "INVALID_FIELD", "确认参数无效")
-                self.emit(200, self.app.confirm(req["token"], req.get("skip_autocheck", False)))
+                ensure(isinstance(req, dict) and set(req) == {"token"}, "INVALID_FIELD", "确认参数无效")
+                self.emit(200, self.app.confirm(req["token"]))
             else:
                 self.emit(404, {"ok": False, "error": {"code": "UNKNOWN_REF", "message": "操作不存在"}})
         except (OSError, ValueError) as exc:

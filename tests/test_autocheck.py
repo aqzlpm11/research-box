@@ -222,7 +222,7 @@ class AutoCheckTests(ServiceFixture):
         self.post("submit", dict(self.req, skip_autocheck=True), 400)
         receipt = self.submit(skip_autocheck=True)
         self.assertEqual(self.stdio("submit", self.req)["structuredContent"], receipt)
-        self.totals(2, 1)
+        self.totals(1, 1)
         other = self.workspace / "separate"
         other.mkdir()
         for file in (ac.POLICY, ac.MODELS):
@@ -233,7 +233,7 @@ class AutoCheckTests(ServiceFixture):
             rb.commit("submit", dict(op="experiment", request_id="initial", title="另一库", project=self.project))
             self.answer = DENY
             self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
-        self.totals(4, 1)
+        self.totals(3, 1)
 
     def test_t09_races(self):
         self.submit()
@@ -322,20 +322,20 @@ class AutoCheckTests(ServiceFixture):
         req = dict(op="correct", target="A001", rev=1, statement="修正", basis="证据")
         token = self.post("owner/preview", req)["token"]
         self.totals(0, 1)
-        first = self.post("owner/confirm", dict(token=token), 400)
-        self.assertTrue(first["autocheck"]["can_skip"])
-        self.assertTrue(0 < first["autocheck"]["skip_seconds"] <= 180)
-        done = self.post("owner/confirm", dict(token=token, skip_autocheck=True))
-        self.assertEqual(done["request_id"], first["request_id"])
-        self.assertEqual(done["autocheck"]["outcome"], "overridden")
-        self.mode("required")
-        delete = dict(op="delete", target="E001", rev=1, request_id="delete")
-        self.assertFalse(self.post("submit", delete, 400)["autocheck"]["can_skip"])
-        self.mode("off")
-        self.post("submit", delete)
-        self.mode("required")
-        self.assertFalse(self.post("submit", dict(delete, request_id="noop", rev=2))["changed"])
-        self.totals(2, 3)
+        with patch.object(ac, "admit", side_effect=AssertionError), patch.object(ac, "snapshot", side_effect=AssertionError):
+            done = self.post("owner/confirm", dict(token=token))
+            self.assertNotIn("autocheck", done)
+            self.assertEqual(self.post("owner/confirm", dict(token=token)), done)
+            self.mode("required")
+            edit = dict(op="edit", target="E001", rev=1, request_id="web-edit", changes=dict(markdown="# 人工"))
+            self.assertNotIn("autocheck", self.post("submit", edit))
+            self.post("submit", dict(edit, request_id="stale"), 409)
+            delete = dict(op="delete", target="E001", rev=2, request_id="delete")
+            self.assertNotIn("autocheck", self.post("submit", delete))
+            self.assertFalse(self.post("submit", dict(delete, request_id="noop", rev=3))["changed"])
+            rb.atomic(self.base / ac.POLICY, "{")
+            self.post("submit", dict(op="restore", target="E001", rev=3, request_id="restore"))
+        self.totals(0, 5)
 
     def test_t12_recovery(self):
         self.mode("required")
@@ -549,6 +549,64 @@ class AutoCheckTests(ServiceFixture):
             self.assertEqual(error, self.stdio("list", args)["structuredContent"]["error"]["code"])
         self.send("delete", target="E001", rev=9)
         self.assertEqual(find(input="E002/R1", deleted=True)["total"], 1)
+
+    def test_effort_and_connection_probe(self):
+        path = "owner/autocheck/models/"
+        draft = dict(model="demo", url=self.config["url"], api_key="fictitious-local-key",
+                     reasoning_effort="high")
+        before = (self.base/ac.MODELS).read_bytes()
+        self.assertEqual(self.harness.json_request("POST", "/api/"+path+"test", draft)[0], 403)
+        self.post(path+"test", dict(draft, reasoning_effort="invalid"), 400)
+        self.post(path+"test", dict(alias="fake", url=draft["url"]), 400)
+        self.post(path+"test", dict(draft, key_env="HOME"), 400)
+        self.totals(0, 0)
+        result = self.post(path+"test", draft)
+        self.assertTrue(result["ok"])
+        self.assertTrue(self.authorized[0])
+        self.assertNotIn(self.req["markdown"], rb.dump(self.calls))
+        self.assertNotIn(ac.DEFAULTS[0], rb.dump(self.calls))
+        self.assertEqual(self.calls[0]["reasoning_effort"], "high")
+        self.post(path+"test", dict(alias="fake"))
+        self.assertNotIn("reasoning_effort", self.calls[-1])
+        self.assertEqual((self.base/ac.MODELS).read_bytes(), before)
+        self.totals(2, 0)
+        saved = self.post(path+"add", dict(alias="new", model="demo", url=draft["url"], reasoning_effort="low"))
+        self.assertEqual(saved["reasoning_effort"], "low")
+        change = dict(alias="fake", previous="", reasoning_effort="medium")
+        self.post(path+"effort", change)
+        self.post(path+"effort", change, 409)
+        self.post(path+"effort", dict(change, url=draft["url"]), 400)
+        self.assertEqual(ac.models(self.base)["fake"], dict(self.config, reasoning_effort="medium"))
+        self.mode("required")
+        self.submit()
+        self.assertEqual(self.calls[-1]["reasoning_effort"], "medium")
+        self.totals(3, 1)
+        self.post(path+"effort", dict(change, previous="medium", reasoning_effort=""))
+        self.assertEqual(ac.models(self.base)["fake"], self.config)
+
+    def test_effort_change_invalidates_skip(self):
+        self.mode()
+        self.answer = DENY
+        first = self.submit("AUTOCHECK_REJECTED")
+        self.assertTrue(first["autocheck"]["can_skip"])
+        self.post("owner/autocheck/models/effort", dict(alias="fake", previous="", reasoning_effort="high"))
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.totals(2, 0)
+
+    def test_probe_errors_never_echo_private_material(self):
+        path = "owner/autocheck/models/test"
+        self.answer = "private-reply"
+        for failure, hint in [(None, "格式"), (TimeoutError("private"), "超时"),
+                              (ConnectionRefusedError("private"), "连接")]:
+            with patch.object(ac, "chat", side_effect=failure, return_value=self.answer) as call:
+                result = self.post(path, dict(alias="fake"), 400)
+                self.assertIn(hint, result["error"]["message"])
+                self.assertNotIn("private", rb.dump(result))
+                call.assert_called_once()
+        with patch.object(ac.http.client, "HTTPConnection") as client:
+            client.return_value.getresponse.return_value.status = 401
+            with self.assertRaisesRegex(rb.Rejected, "401"):
+                ac.test_model(self.base, dict(alias="fake"))
 
     def test_model_add(self):
         path = "owner/autocheck/models/add"

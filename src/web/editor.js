@@ -1,4 +1,3 @@
-import { reviewedWrite } from './autocheck.js';
 import { $, api, button, bar, resume, dialog, control, choice, refresh } from './controls.js';
 const { field, assetType, renderMarkdown, url } = rbReader;
 
@@ -71,7 +70,7 @@ function notice(message, undo) {
 async function moveRecord(record, op, rev = record.rev) {
   const target = record.id;
   try {
-    const result = await reviewedWrite('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
+    const result = await api('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
     history.pushState(null, '', result.deleted ? '#records' : '#records/' + target);
     await refresh();
     notice((result.deleted ? target + ' 已移入回收站' : target + ' 已恢复') +
@@ -284,7 +283,7 @@ function editRecord(record, section, creating = false, report = null) {
         creating ? {op: 'run', ...next} : {op: 'edit', changes};
       const key = JSON.stringify(request);
       if (!ids.has(key)) ids.set(key, crypto.randomUUID());
-      const result = await reviewedWrite('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
+      const result = await api('/api/submit', {...request, target, rev: record.rev, request_id: ids.get(key)});
       panel.el.close();
       history.replaceState(null, '', url(result.id, {report: report?.item}));
       await refresh();
@@ -302,7 +301,7 @@ function editRecord(record, section, creating = false, report = null) {
 async function undoMove(target,rev,previous,parentRev,panel) {
   try {
     const changes = {parent:previous.split('/')[0],parent_rev:parentRev};
-    const result = await reviewedWrite('/api/submit',
+    const result = await api('/api/submit',
       {op:'edit',target,rev,changes,request_id:crypto.randomUUID()});
     panel?.el.close();
     history.replaceState(null,'',url(result.id));
