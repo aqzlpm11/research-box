@@ -441,7 +441,14 @@ class Handler(BaseHTTPRequestHandler):
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))
             elif path == "/api/owner/autocheck/models/test":
-                self.emit(200, autocheck.test_model(data_dir(), req))
+                with locked():
+                    connection = autocheck.probe_connection(data_dir(), req)
+                self.emit(200, autocheck.test_model(connection))
+            elif path in ("/api/owner/autocheck/models/read", "/api/owner/autocheck/models/update"):
+                with locked():
+                    result = (autocheck.read_model(data_dir(), req) if path.endswith("/read")
+                              else autocheck.update_model(data_dir(), req, atomic))
+                self.emit(200, result)
             elif path in ("/api/owner/autocheck/models/add", "/api/owner/autocheck/models/effort"):
                 with locked():
                     saved = autocheck.add_model(data_dir(), req, atomic, update_effort=path.endswith("/effort"))

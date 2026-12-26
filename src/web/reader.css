@@ -254,12 +254,10 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .settings-pane h3{margin:0 0 8px;font-size:17px}
 .settings-pane small:not([hidden]){display:block;margin:6px 0}
 .settings-pane textarea{width:100%}
-.settings-pane form[hidden],.settings-pane button[hidden]{display:none}
+.settings-pane .owner-field[hidden],.settings-pane form[hidden],.settings-pane button[hidden]{display:none}
 .model-connections{padding:0;margin:12px 0}
 .model-connections li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}
 .model-connections strong{margin-right:auto;font-size:13px}
-.model-connections .owner-field{display:flex;align-items:center;margin:0;font-size:13px;gap:6px}
-.model-connections .owner-field select{padding:5px 7px}
 .model-connections small{flex-basis:100%}
 .model-connections small:empty:not([hidden]){display:none}
 .settings-pane .owner-field input:focus{outline:2px solid var(--green);outline-offset:1px}

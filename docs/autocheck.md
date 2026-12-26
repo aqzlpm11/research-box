@@ -121,7 +121,11 @@
 
 点左上角 Research Box，进入「模型配置」或「AutoCheck 规则」。建议页也可直接打开规则。整个本机库先共用一份配置。涉及不同动作的要求直接写在规则文字里。
 
-库主可通过 `POST /api/owner/autocheck/models/add` 添加别名、本机或远程 HTTP(S) Chat Completions 完整地址、模型名和超时（默认 20 秒，最多 120 秒）。Windows 可填写可选的 `api_key`，由服务用当前用户 DPAPI 加密保存，绑定接口地址和模型名。只在同一电脑、同一 Windows 账户下使用。关闭设置会清空尚未保存的密钥。加密失败时拒绝保存，解密失败时连接标为不可用。也可选择 `use_token`，由 WebUI 与 stdio 继承 `RB_REVIEW_TOKEN`。两种认证方式互斥。旧文件中的自定义 key_env 继续有效。连接写入数据目录的 `autocheck-models.local.json`，不探测、不启用。换连接使用新别名，选定模型并保存策略后生效。
+库主可通过 `POST /api/owner/autocheck/models/add` 添加别名、本机或远程 HTTP(S) Chat Completions 完整地址、模型名和超时（默认 20 秒，最多 120 秒）。Windows 可填写可选的 `api_key`，由服务用当前用户 DPAPI 加密保存，绑定接口地址和模型名。只在同一电脑、同一 Windows 账户下使用。关闭设置会清空尚未保存的密钥。加密失败时拒绝保存，解密失败时连接标为不可用。也可选择 `use_token`，由 WebUI 与 stdio 继承 `RB_REVIEW_TOKEN`。两种认证方式互斥。旧文件中的自定义 key_env 继续有效。连接写入数据目录的 `autocheck-models.local.json`，不探测、不启用。新增连接需选定模型并保存策略后启用。编辑现有连接保留原别名，已启用的连接从下次检查起使用新配置。
+
+库主点击编辑才通过 `POST /api/owner/autocheck/models/read` 按 alias 读取单条连接，只返回别名、地址、模型名、超时、推理强度、认证类型 auth 和文件版本 revision。编辑草稿交给同路径的 `test` 或 `update`，带原 alias、revision 和完整可编辑字段。过期时须重新打开。api_key 为空或省略时保留原认证，填写新值时替换为本机加密密钥。旧密钥、密文和环境变量名不回传。改地址并复用凭据必须先核对目标再传 confirm_reuse=true。测试不保存，不改变生效策略。只改推理强度的旧接口继续可用。
+
+规则计数与保存共用同一组表格行。待删除行不计入，停用行只计入总数。草稿编辑不增加策略版本。详情见[模型编辑与规则数量](autocheck-model-edit-task.md)。
 
 每个连接可选填 `reasoning_effort`，取值为 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`，具体支持范围由模型决定。默认和旧配置均省略该参数。库主可通过 `POST /api/owner/autocheck/models/effort` 提交 `alias`、原值 `previous` 和新值 `reasoning_effort`，默认值用空字符串表示。变更保留原地址、模型名与认证配置，旧的跳过许可失效。
 

@@ -39,6 +39,7 @@ class AutoCheckTests(ServiceFixture):
         self.open_project()
         self.calls = []
         self.authorized = []
+        self.replacement_used = []
         self.answer = ALLOW
         self.hold = Event()
         self.release = Event()
@@ -50,6 +51,7 @@ class AutoCheckTests(ServiceFixture):
 
             def do_POST(self):
                 case.authorized.append(self.headers.get("Authorization") == "Bearer fictitious-local-key")
+                case.replacement_used.append(self.headers.get("Authorization") == "Bearer other-fictitious-token")
                 case.calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 answer = case.answer(case.calls[-1]) if callable(case.answer) else case.answer
                 if case.hold.is_set():
@@ -661,7 +663,7 @@ class AutoCheckTests(ServiceFixture):
         with patch.object(ac.http.client, "HTTPConnection") as client:
             client.return_value.getresponse.return_value.status = 401
             with self.assertRaisesRegex(rb.Rejected, "401"):
-                ac.test_model(self.base, dict(alias="fake"))
+                ac.test_model(ac.probe_connection(self.base, dict(alias="fake")))
 
     def test_model_add(self):
         path = "owner/autocheck/models/add"
@@ -751,6 +753,96 @@ class AutoCheckTests(ServiceFixture):
                            rb.read(self.base / "index.html")])
         for private in (key, encrypted):
             self.assertNotIn(private, visible)
+
+    def test_edit_env_and_plain_model(self):
+        path = "owner/autocheck/models/"
+        query = dict(alias="fake")
+        for action in ("read", "update"):
+            self.assertEqual(self.harness.json_request("POST", "/api/"+path+action, query)[0], 403)
+        info = self.post(path+"read", query)
+        self.assertEqual(set(info), {"alias","revision","auth","url","model","timeout","reasoning_effort"})
+        self.assertEqual(info.pop("auth"), "env")
+        self.assertNotIn("RB_FAKE_TOKEN", rb.dump(info))
+        self.mode()
+        self.answer = content_review
+        self.submit("AUTOCHECK_REJECTED")
+        for extra in (dict(api_key=" "), dict(api_key=None), dict(key_env="unsafe"), dict(key_dpapi="unsafe"),
+                      dict(url=info["url"]+"2"),dict(confirm_reuse=1)):
+            for action in ("update","test"):
+                self.post(path+action, info | extra, 400)
+        self.totals(1, 0)
+        change = dict(info, api_key="", url=info["url"]+"2", confirm_reuse=True)
+        self.post(path+"test", change)
+        self.assertEqual(ac.models(self.base)["fake"], self.config)
+        self.post(path+"update", change)
+        self.assertEqual(ac.models(self.base)["fake"]["key_env"], "RB_FAKE_TOKEN")
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.totals(3, 0)
+        self.post(path+"add", dict(alias="plain", url=self.config["url"], model="local"))
+        plain = self.post(path+"read", dict(alias="plain"))
+        self.assertEqual(plain.pop("auth"), "none")
+        self.post(path+"update", dict(plain, url=plain["url"]+"2"))
+        self.assertIsNone(ac.binding(ac.models(self.base)["plain"])["key"])
+
+    @skipUnless(sys.platform == "win32", "Requires Windows DPAPI")
+    def test_edit_stored_credentials(self):
+        path = "owner/autocheck/models/"
+        old, new = "fictitious-local-key", "other-fictitious-token"
+        query = dict(alias="fake")
+        exposed = []
+        def read():
+            info = self.post(path+"read", query)
+            exposed.append(dict(info))
+            self.assertEqual(info.pop("auth"), "stored")
+            return info
+        def cipher():
+            return ac.models(self.base)["fake"]["key_dpapi"]
+        info = self.post(path+"read", query)
+        info.pop("auth")
+        exposed.append(self.post(path+"update", dict(info, api_key=old)))
+        self.assertEqual(os.environ["RB_FAKE_TOKEN"], "fictitious-test-only")
+        original = cipher()
+        stale = read()
+        exposed.append(self.post(path+"update", dict(stale, timeout=10, reasoning_effort="high", api_key="")))
+        self.assertEqual(cipher(), original)
+        self.post(path+"test", query)
+        draft = dict(read(), model="changed")
+        exposed.append(self.post(path+"update", draft))
+        self.assertNotEqual(cipher(), original)
+        self.post(path+"test", query)
+        draft = read()
+        changed = dict(draft, url=draft["url"]+"-new")
+        for action in ("test","update"):
+            exposed.append(self.post(path+action, changed, 400))
+        self.totals(2, 0)
+        changed["confirm_reuse"] = True
+        exposed.append(self.post(path+"test", changed))
+        self.assertEqual(read(), draft)
+        exposed.append(self.post(path+"update", changed))
+        self.post(path+"test", query)
+        self.assertEqual(self.authorized, [True]*4)
+        draft = dict(read(), api_key=new)
+        self.post(path+"test", draft)
+        self.post(path+"test", query)
+        self.assertEqual(self.authorized[-2:], [False, True])
+        before = (self.base/ac.MODELS).read_bytes()
+        with patch.object(ac.local_key, "protect", side_effect=OSError(new)):
+            exposed.append(self.post(path+"update", draft, 400))
+        self.assertEqual((self.base/ac.MODELS).read_bytes(), before)
+        with patch.object(ac.local_key, "reveal", side_effect=OSError(old)):
+            exposed.append(self.post(path+"update", dict(draft, api_key="", model="again"), 400))
+        exposed.append(self.post(path+"update", draft))
+        for action in ("test","update"):
+            exposed.append(self.post(path+action, draft, 409))
+        self.assertEqual(ac.binding(ac.models(self.base)["fake"])["key"], new)
+        self.mode("required")
+        self.assertTrue(self.stdio("submit", self.req)["structuredContent"]["ok"])
+        self.assertEqual(self.replacement_used, [False]*4+[True, False, True])
+        self.totals(7, 1)
+        exposed.extend([self.post("owner/autocheck/read", {}), rb.read(self.base / rb.LOG),
+                        rb.read(self.base/"index.html"), self.harness.tool_ok("describe", {})[0]])
+        for secret in (old, new, original, cipher(), "Authorization", "key_dpapi"):
+            self.assertNotIn(secret, rb.dump(exposed))
 
     def test_api_key_failure_is_closed(self):
         path = "owner/autocheck/models/add"

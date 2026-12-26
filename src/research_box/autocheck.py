@@ -139,8 +139,38 @@ def public_model(alias, config):
     return entry
 
 
+MODEL_ERROR = "无法安全更新本机模型文件，请检查格式和写入权限"
+
+
+def model_items(path):
+    try:
+        ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", MODEL_ERROR)
+        items = local(path) if path.exists() else {}
+        ensure(isinstance(items, dict) and all(ALIAS.fullmatch(k) and binding(v, validate_only=True)
+                                               for k, v in items.items()), "AUTOCHECK_CONFIG", MODEL_ERROR)
+        return items, str(path.stat().st_mtime_ns) if items else ""
+    except (OSError, ValueError, RecursionError):
+        raise Rejected("AUTOCHECK_CONFIG", MODEL_ERROR) from None
+
+
+def save_models(path, items, write):
+    try:
+        encoded = encode(items)
+        ensure(len(encoded) <= 1024 * 1024, "AUTOCHECK_CONFIG", MODEL_ERROR)
+        write(path, encoded)
+    except (OSError, ValueError, RecursionError):
+        raise Rejected("AUTOCHECK_CONFIG", MODEL_ERROR) from None
+
+
+def protect_key(config, key):
+    try:
+        config["key_dpapi"] = local_key.protect(key, key_scope(config))
+    except (OSError, ValueError):
+        raise Rejected("AUTOCHECK_CONFIG", "当前账户无法使用 Windows 加密保存，请检查系统或改用环境变量") from None
+
+
 def add_model(base, req, write, *, update_effort=False):
-    """Only the effort update may change an existing alias. Never redirect stored credentials."""
+    """Add a connection or handle the legacy effort-only update."""
     ensure(isinstance(req, dict) and isinstance(req.get("alias"), str) and ALIAS.fullmatch(req["alias"]),
            "INVALID_FIELD", "请核对模型别名")
     alias = req["alias"]
@@ -150,45 +180,75 @@ def add_model(base, req, write, *, update_effort=False):
     else:
         config, key = draft_model(req)
     path = base / MODELS
-    failure = "无法安全更新本机模型文件，请检查格式和写入权限"
-    try:
-        ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", failure)
-        items = local(path) if path.exists() else {}
-        ensure(isinstance(items, dict) and all(ALIAS.fullmatch(k) and binding(v, validate_only=True)
-                                               for k, v in items.items()), "AUTOCHECK_CONFIG", failure)
-        if update_effort:
-            config = items.get(alias)
-            ensure(config and config.get("reasoning_effort", "") == req["previous"], "REV_CONFLICT",
-                   "模型设置已变化，请重新打开设置")
-            if req["reasoning_effort"]:
-                config["reasoning_effort"] = req["reasoning_effort"]
-            else:
-                config.pop("reasoning_effort", None)
-        elif alias in items:
-            existing = {"timeout": 20, **items[alias]}
-            if key and "key_dpapi" in existing:
-                # DPAPI uses randomized ciphertext. Compare the existing binding on retry.
-                if (binding(existing) or {}).get("key") == key:
-                    config["key_dpapi"] = existing["key_dpapi"]
-            ensure(existing == config, "INVALID_FIELD", "别名已占用，请换别名")
-            return public_model(alias, config)
+    items, _ = model_items(path)
+    if update_effort:
+        config = items.get(alias)
+        ensure(config and config.get("reasoning_effort", "") == req["previous"], "REV_CONFLICT",
+               "模型设置已变化，请重新打开设置")
+        if req["reasoning_effort"]:
+            config["reasoning_effort"] = req["reasoning_effort"]
         else:
-            policy = policy_at(base)
-            ensure(policy["mode"] == "off" or policy["model"] != alias, "INVALID_STATE", "请先关闭检查再配置同名模型")
-            if key:
-                try:
-                    config["key_dpapi"] = local_key.protect(key, key_scope(config))
-                except OSError:
-                    raise Rejected("AUTOCHECK_CONFIG", "当前账户无法使用 Windows 加密保存，请检查系统或改用环境变量") from None
-            items[alias] = config
-        encoded = encode(items)
-        ensure(len(encoded) <= 1024 * 1024, "AUTOCHECK_CONFIG", failure)
-        write(path, encoded)
-    except Rejected:
-        raise
-    except (OSError, ValueError, RecursionError):
-        raise Rejected("AUTOCHECK_CONFIG", failure) from None
+            config.pop("reasoning_effort", None)
+    elif alias in items:
+        existing = {"timeout": 20, **items[alias]}
+        if key and "key_dpapi" in existing:
+            # DPAPI uses randomized ciphertext. Compare the existing binding on retry.
+            if (binding(existing) or {}).get("key") == key:
+                config["key_dpapi"] = existing["key_dpapi"]
+        ensure(existing == config, "INVALID_FIELD", "别名已占用，请换别名")
+        return public_model(alias, config)
+    else:
+        policy = policy_at(base)
+        ensure(policy["mode"] == "off" or policy["model"] != alias, "INVALID_STATE", "请先关闭检查再配置同名模型")
+        if key:
+            protect_key(config, key)
+        items[alias] = config
+    save_models(path, items, write)
     return public_model(alias, config)
+
+
+def read_model(base, req):
+    ensure(isinstance(req, dict) and set(req) == {"alias"} and isinstance(req["alias"], str),
+           "INVALID_FIELD", "请指定模型别名")
+    items, revision = model_items(base / MODELS)
+    old = items.get(req["alias"])
+    ensure(old, "UNKNOWN_REF", "未找到该模型")
+    auth = "stored" if "key_dpapi" in old else "env" if old.get("key_env") else "none"
+    return dict(alias=req["alias"], revision=revision, auth=auth, url=old["url"], model=old["model"],
+                timeout=old.get("timeout", 20), reasoning_effort=old.get("reasoning_effort", ""))
+
+
+def edited_model(base, req):
+    """Resolve a complete draft under lock. The result is private to save/test."""
+    required = {"alias", "revision", "url", "model", "timeout", "reasoning_effort"}
+    ensure(isinstance(req, dict) and required <= req.keys() <= required | {"api_key", "confirm_reuse"}
+           and isinstance(req["alias"], str) and type(req.get("confirm_reuse", False)) is bool,
+           "INVALID_FIELD", "请核对模型编辑字段")
+    items, revision = model_items(base / MODELS)
+    old = items.get(req["alias"])
+    ensure(old and req["revision"] == revision, "REV_CONFLICT", "模型设置已变化，请重新打开编辑")
+    config, key = draft_model({k: v for k, v in req.items() if k not in ("revision", "confirm_reuse")})
+    if not key and (old.get("key_env") or "key_dpapi" in old):
+        ensure(old["url"] == config["url"] or req.get("confirm_reuse"), "INVALID_FIELD",
+               "变更接口地址时请确认是否沿用原凭据")
+        if old.get("key_env"):
+            config["key_env"] = old["key_env"]
+        elif key_scope(old) == key_scope(config):
+            config["key_dpapi"] = old["key_dpapi"]
+        else:
+            key = (binding(old) or {}).get("key")
+            ensure(key, "AUTOCHECK_CONFIG", "无法读取原密钥，请使用原账户或填写新密钥")
+    return items, config, key
+
+
+def update_model(base, req, write):
+    items, config, key = edited_model(base, req)
+    if key:
+        protect_key(config, key)
+    ensure(binding(config), "AUTOCHECK_CONFIG", "连接认证不可用，请核对环境变量或填写新密钥")
+    items[req["alias"]] = config
+    save_models(base / MODELS, items, write)
+    return public_model(req["alias"], config)
 
 
 def valid(ok):
@@ -384,9 +444,10 @@ def check(connection, context, rules):
         return None
 
 
-def test_model(base, req):
-    """One explicit owner probe, outside the write lock. No research or policy data."""
-    if isinstance(req, dict) and "alias" in req:
+def probe_connection(base, req):
+    if isinstance(req, dict) and "revision" in req:
+        _, config, key = edited_model(base, req)
+    elif isinstance(req, dict) and "alias" in req:
         ensure(set(req) <= {"alias", "reasoning_effort"} and isinstance(req["alias"], str)
                and req.get("reasoning_effort", "") in ("", *EFFORTS), "INVALID_FIELD", "请核对模型和推理强度")
         connection = binding(models(base).get(req["alias"]))
@@ -394,11 +455,17 @@ def test_model(base, req):
             connection.pop("reasoning_effort", None)
             if req["reasoning_effort"]:
                 connection["reasoning_effort"] = req["reasoning_effort"]
+        return connection
     else:
         config, key = draft_model(req)
-        connection = binding(config)
-        if key and connection:
-            connection["key"] = key
+    connection = binding(config)
+    if key and connection:
+        connection["key"] = key
+    return connection
+
+
+def test_model(connection):
+    """One explicit owner probe, outside the write lock. No research or policy data."""
     ensure(connection, "INVALID_FIELD", "连接不可用，请核对模型配置和密钥")
     rules = [dict(id="AC01", enabled=True, text="测试文字为“连接测试”时放行。")]
     try:

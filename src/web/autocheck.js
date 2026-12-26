@@ -46,6 +46,7 @@ function settings(index = 0, rule) {
   });
   panes[2].append(panel.error);
   function selectPage(page, id) {
+    if (page!==1) panes[1].clearKey?.();
     panes.forEach((pane, i) => {
       pane.hidden = i !== page;
       tabs.children[i].setAttribute('aria-pressed', String(i === page));
@@ -115,46 +116,37 @@ function testButton(read, status, save) {
   return test;
 }
 
-function modelForm(pane, models, onAdded) {
+function modelForm(pane, models, onSaved) {
   pane.append('AutoCheck 支持本机和远程模型。启用后，Agent 提交的待审内容和规则会发送到所选接口。请使用可信服务，远程连接建议使用 HTTPS。');
   const tip = document.createElement('small');
   tip.textContent = '模型默认不传强度参数。可用档位取决于接口。测试连接会发送一次虚构样本，可能产生费用，不保存设置。';
   pane.append(tip);
   const aliases = document.createElement('ul');
   aliases.className = 'model-connections';
+  const rows = new Map();
+  let editing, generation = 0;
   function display(entry) {
-    const row = document.createElement('li');
+    const row = rows.get(entry.alias) || document.createElement('li');
+    if (!rows.has(entry.alias)) {
+      aliases.append(row);
+      rows.set(entry.alias,row);
+    }
     const title = document.createElement('strong');
-    title.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用');
-    row.append(title);
-    const effort = effortChoice(row, entry.reasoning_effort);
+    title.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用') +
+      (entry.reasoning_effort ? ' · '+entry.reasoning_effort : '');
     const status = document.createElement('small');
-    const request = () => ({alias:entry.alias, reasoning_effort:effort.value});
-    const apply = button('保存强度', async () => {
-      apply.disabled = test.disabled = effort.disabled = true;
+    const edit = button('编辑', async () => {
+      reset();
+      const token = generation;
       try {
-        const saved = await api('/api/owner/autocheck/models/effort', {
-          ...request(), previous:entry.reasoning_effort || ''
-        });
-        entry.reasoning_effort = saved.reasoning_effort;
-        apply.hidden = true;
-        status.className = 'muted';
-        status.textContent = '推理强度已保存。';
-      } catch (error) {
-        status.className = 'form-error';
-        status.textContent = error.message;
-      } finally {
-        apply.disabled = test.disabled = effort.disabled = false;
+        const draft = await api('/api/owner/autocheck/models/read',{alias:entry.alias});
+        if (token === generation) show(draft);
+      } catch (e) {
+        status.className='form-error';
+        status.textContent=e.message;
       }
     });
-    apply.hidden = true;
-    const test = testButton(request, status, apply);
-    effort.onchange = () => {
-      apply.hidden = effort.value === (entry.reasoning_effort || '');
-      status.textContent = '';
-    };
-    row.append(test, apply, status);
-    aliases.append(row);
+    row.replaceChildren(title,edit,testButton(()=>({alias:entry.alias}),status,edit),status);
   }
   models.forEach(display);
   const form = document.createElement('form');
@@ -171,18 +163,18 @@ function modelForm(pane, models, onAdded) {
   const timeout = control(form, '超时（秒）', {type:'number', value:'20', required:true});
   timeout.step = 'any';
   timeout.max = '120';
-  const key = control(form, 'API Key（可选）', {type:'password', limit:4096});
+  const key = control(form, 'API Key', {type:'password', limit:4096});
   key.autocomplete = 'new-password';
   key.placeholder = '使用当前 Windows 账户加密保存';
+  const auth = document.createElement('small');
+  form.append(auth);
   const token = control(form, '使用环境变量 RB_REVIEW_TOKEN', {type:'checkbox'});
   token.onchange = () => {
     key.disabled = token.checked;
     if (token.checked) key.value = '';
   };
-  pane.closest('dialog').addEventListener('close', () => {
-    key.value = '';
-    error.textContent = '';
-  });
+  pane.closest('dialog').addEventListener('close',reset);
+  pane.clearKey = () => { key.value=''; error.textContent=''; };
   const save = document.createElement('button');
   save.textContent = '保存连接';
   save.className = 'action-button primary-action';
@@ -190,43 +182,73 @@ function modelForm(pane, models, onAdded) {
   error.className = 'form-error';
   const hint = document.createElement('small');
   hint.textContent = '密钥仅在本机加密保存。WebUI 与 stdio 请使用同一 Windows 账户，或为两个进程配置环境变量。';
-  const draft = () => ({
-    url:url.value.trim(), model:name.value.trim(), reasoning_effort:effort.value,
-    timeout:Number(timeout.value), use_token:token.checked,
-    ...(key.value ? {api_key:key.value} : {})
-  });
+  function draft() {
+    const fields = {url:url.value.trim(), model:name.value.trim(), reasoning_effort:effort.value,
+      timeout:Number(timeout.value), ...(key.value ? {api_key:key.value} : {})};
+    if (!editing) return {...fields,use_token:token.checked};
+    if (!key.value && editing.auth !== 'none' && fields.url !== editing.url) {
+      if (!window.confirm('将沿用原凭据访问新地址，请确认你信任该服务。\n原地址 '+editing.url+'\n新地址 '+fields.url)) return;
+      fields.confirm_reuse = true;
+    }
+    return {...fields,alias:editing.alias,revision:editing.revision};
+  }
   const test = testButton(() => url.reportValidity() && name.reportValidity() &&
     timeout.reportValidity() && draft(), error, save);
   const actions = bar();
-  actions.append(test, save);
+  actions.append(button('取消',reset),test,save);
   form.append(hint, actions, error);
   form.oninput = () => { error.textContent = ''; };
   form.hidden = true;
-  const expand = () => { add.hidden = true; form.hidden = false; alias.focus(); };
+  function reset() {
+    generation++;
+    editing = null;
+    form.reset();
+    pane.clearKey();
+    key.disabled = false;
+    form.hidden = true;
+    add.hidden = false;
+  }
+  function show(entry) {
+    editing = entry;
+    alias.value = entry?.alias || '';
+    alias.readOnly = !!entry;
+    url.value = entry?.url || '';
+    url.oninput();
+    name.value = entry?.model || '';
+    effort.value = entry?.reasoning_effort || '';
+    timeout.value = entry?.timeout ?? 20;
+    key.value = '';
+    key.placeholder = entry ? '' : '使用当前 Windows 账户加密保存';
+    token.parentElement.hidden = !!entry;
+    hint.hidden = !!entry;
+    auth.hidden = !entry;
+    auth.textContent = entry ? ({stored:'已保存密钥',env:'使用环境变量',none:'未配置密钥'}[entry.auth] +
+      (entry.auth==='env' ? ' · 留空继续使用环境变量，填写将改用本机密钥' : ' · 留空保留原密钥，填写新密钥后保存即可替换')) : '';
+    save.textContent = entry ? '保存修改' : '保存连接';
+    add.hidden = !entry;
+    form.hidden = false;
+    (entry ? url : alias).focus();
+  }
+  const expand = () => { reset(); show(null); };
   const add = button('添加模型', expand);
   pane.append(aliases, add, form);
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
+    const config = draft();
+    if (!config) return;
+    const update = !!editing, token = generation;
     save.disabled = test.disabled = true;
     try {
-      const entry = await api('/api/owner/autocheck/models/add', {
-        alias:alias.value.trim(), ...draft()
-      });
-      if (!models.some(m => m.alias === entry.alias)) {
-        models.push(entry);
-        display(entry);
-      }
-      form.reset();
-      warning.hidden = true;
-      key.disabled = false;
-      timeout.value = '20';
-      add.hidden = false;
-      form.hidden = true;
-      error.textContent = '';
-      onAdded(entry);
-    } catch (e) { error.className = 'form-error'; error.textContent = e.message; }
-    finally { save.disabled = test.disabled = false; }
+      const entry = await api('/api/owner/autocheck/models/'+(update?'update':'add'),
+        {alias:alias.value.trim(), ...config});
+      display(entry);
+      const active = token === generation;
+      if (active) reset();
+      onSaved(entry,update || !active);
+    } catch (e) {
+      if (token===generation) {error.className='form-error';error.textContent=e.message;}
+    } finally { save.disabled = test.disabled = false; }
   };
   return expand;
 }
@@ -235,7 +257,9 @@ function policyForm(panel, panes, selectPage, policy) {
   const form = document.createElement('form');
   panel.error.before(form);
   const status = document.createElement('p');
-  status.textContent = policy.config_error || '仅检查 Agent 提交，网页人工编辑免检 · 全库策略 ' + policy.policy_rev;
+  const version = document.createElement('small');
+  form.append(version);
+  status.textContent = policy.config_error;
   status.className = 'muted';
   if (policy.config_error) status.className='form-error';
   form.append(status);
@@ -274,11 +298,14 @@ function policyForm(panel, panes, selectPage, policy) {
   for (const entry of policy.models)
     model.add(new Option(entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用'), entry.alias));
   model.value = policy.model;
-  const expand = modelForm(panes[1], policy.models, entry => {
-    if (![...model.options].some(o => o.value === entry.alias))
-      model.add(new Option(entry.alias + ' · 已配置', entry.alias));
+  const expand = modelForm(panes[1], policy.models, (entry,update) => {
+    const option = [...model.options].find(o=>o.value===entry.alias) || new Option('',entry.alias);
+    option.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用');
+    if (!option.parentElement) model.add(option);
     model.options[0].textContent = '未选择';
+    if (update) return;
     model.value = entry.alias;
+    recount();
     status.textContent = '连接配置已保存。保存策略后启用。';
     selectPage(2);
   });
@@ -290,7 +317,22 @@ function policyForm(panel, panes, selectPage, policy) {
   table.className = 'compact policy-rules';
   table.innerHTML = '<thead><tr><th>启用</th><th>编号</th><th>规则内容</th><th>操作</th></tr></thead>';
   const list = table.createTBody();
-  form.append(table);
+  const count = document.createElement('strong');
+  count.setAttribute('aria-live','polite');
+  form.append(count,table);
+  const rules = () => [...list.rows].filter(row => !row.classList.contains('pending-delete'))
+    .map(row => row.readRule());
+  function recount() {
+    const rows = rules();
+    const changed = mode.value !== policy.mode || model.value !== policy.model ||
+      rows.length !== policy.rules.length || rows.some((row,i) => {
+        const saved = policy.rules[i];
+        return row.id !== saved.id || row.enabled !== saved.enabled || row.text !== saved.text;
+      });
+    count.textContent = '规则 '+rows.length+' 条 · 已启用 '+rows.filter(r=>r.enabled).length+' 条'+(changed?' · 草稿':'');
+    version.textContent = '全库策略 · 版本 '+policy.policy_rev+' · 仅检查 Agent 提交，网页人工编辑免检';
+  }
+  form.addEventListener('input',recount);
   // Collapse after click so leaving a long rule cannot move a button under the pointer.
   function foldRules() {
     for (const input of list.querySelectorAll('.expanded')) {
@@ -322,9 +364,11 @@ function policyForm(panel, panes, selectPage, policy) {
     text.onfocus = () => text.classList.add('expanded');
     row.insertCell().append(text);
     const remove = button('删除', () => {
-      if (!rule.id) return row.remove();
+      if (!rule.id) {row.remove();recount();return;}
       const pending = row.classList.toggle('pending-delete');
       enabled.disabled = text.disabled = pending;
+      id.textContent = pending ? label+' · 待删除' : label;
+      recount();
       remove.textContent = pending ? '撤销' : '删除';
       remove.setAttribute('aria-label', label + ' · ' + remove.textContent);
     });
@@ -332,11 +376,13 @@ function policyForm(panel, panes, selectPage, policy) {
     row.insertCell().append(remove);
     row.readRule = () => ({id: rule.id, enabled: enabled.checked, text: text.value});
     if (!rule.id) {
+      recount();
       text.focus();
       row.scrollIntoView({block:'nearest'});
     }
   }
   policy.rules.forEach(add);
+  recount();
   panel.el.focusRule = id => {
     const row = [...list.children].find(r => r.readRule().id === id);
     if (row) row.querySelector('textarea').focus();
@@ -355,8 +401,7 @@ function policyForm(panel, panes, selectPage, policy) {
     save.disabled = true;
     try {
       const saved = await api('/api/owner/autocheck/save', {policy_rev: policy.policy_rev, mode: mode.value,
-        model: model.value, rules: [...list.rows].filter(row => !row.classList.contains('pending-delete'))
-          .map(row => row.readRule())});
+        model: model.value, rules: rules()});
       panel.el.close();
       $('policy-mode')?.refresh?.(saved);
       refreshWarning();
@@ -370,10 +415,11 @@ function policyForm(panel, panes, selectPage, policy) {
           ' · ' + current.model + '\n' + current.rules.map(r =>
             r.id + (r.enabled ? ' ' : '（停用）') + r.text).join('\n');
         panel.error.append(comparison, button('保留草稿，按此版本继续编辑', () => {
-          policy.policy_rev = current.policy_rev;
+          Object.assign(policy,current);
           status.textContent = '正在合并策略 ' + current.policy_rev;
           for (const rule of current.rules)
             if (![...list.children].some(row => row.readRule().id === rule.id)) add(rule);
+          recount();
           panel.error.replaceChildren();
           save.disabled = false;
         }));

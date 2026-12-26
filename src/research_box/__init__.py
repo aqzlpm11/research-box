@@ -1,3 +1,3 @@
 """Research Box application modules."""
 
-VERSION = "0.0.25"
+VERSION = "0.0.26"
