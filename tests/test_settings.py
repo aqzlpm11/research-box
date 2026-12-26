@@ -33,7 +33,7 @@ class SettingsTests(ServiceFixture):
             page = Path(paths["data_dir"]) / "index.html"
             self.assertTrue(page.is_file())
             self.assertFalse((self.root / "data").exists())
-            with patch.object(rb, "ROOT", self.root.parent / "other-checkout"):
+            with patch.object(rb.settings, "ROOT", self.root.parent / "other-checkout"):
                 self.assertEqual(rb.data_dir(), page.parent)
 
     def test_shared_settings(self):

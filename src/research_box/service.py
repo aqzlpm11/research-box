@@ -1,30 +1,32 @@
-"""Research Box WebUI and MCP over loopback HTTP or stdio."""
+"""Local HTTP and stdio boundaries, owner sessions and confirmations."""
 from datetime import datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Lock, Thread
 from pathlib import Path
-import re
-import subprocess
+from threading import Event, Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
-import base64
 import argparse
+import base64
 import io
-import zipfile
+import re
 import secrets
+import subprocess
 import sys
 import webbrowser
+import zipfile
 
-from . import rb
-from . import autocheck, questions
-from .report_files import MIB, installed
+from . import autocheck, questions, rb
 from .admission import KINDS, WRITABLE_STATES
 from .catalogue import attachments
-from .validation import (CREATIONS, CLEARABLE, EDIT_FIELDS, SUBMIT_TYPES, DECISIONS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
-                       Rejected, ensure)
+from .report_files import MIB, installed
+from .validation import (
+    CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LOCATION_GUIDE, LOCATION_STATES, ROLES, Rejected,
+    SCHEMAS, SUBMIT_TYPES, ensure
+)
+
 
 PORT = rb.settings.DEFAULT_PORT
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -460,7 +462,7 @@ def serve_stdio():
 
 
 def skill_archive():
-    root = rb.ROOT / "skills/research-box"
+    root = rb.settings.ROOT / "skills/research-box"
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name in rb.SKILL_FILES:
@@ -471,7 +473,7 @@ def skill_archive():
 
 
 def connection_document(name, port):
-    template = rb.read(rb.ROOT / "src/web" / name)
+    template = rb.read(rb.settings.ROOT / "src/web" / name)
     return template.replace("@@ORIGIN@@", f"http://127.0.0.1:{port}").replace("@@VERSION@@", rb.VERSION)
 
 
@@ -573,13 +575,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/":
                 self.emit(200, rb.reader(rb.load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/echarts.min.js":
-                library = rb.ROOT / "src/web/vendor/echarts.min.js"
+                library = rb.settings.ROOT / "src/web/vendor/echarts.min.js"
                 if not library.is_file():
                     self.emit(404, "ECharts unavailable", "text/plain")
                     return
                 self.emit(200, library.read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/ui.js":
-                web = rb.ROOT / "src/web"
+                web = rb.settings.ROOT / "src/web"
                 script = rb.read(web / "web.js")
                 for module in ("editor", "autocheck", "questions"):
                     script = script.replace(f"/*{module.upper()}*/", rb.read(web / (module + ".js")))
@@ -693,7 +695,7 @@ class Server(ThreadingHTTPServer):
 
 def make_server(port=None):
     if port is None:
-        port = rb.settings.current(rb.ROOT).port
+        port = rb.settings.current(rb.settings.ROOT).port
     server = Server(("127.0.0.1", port), Handler)
     server.app = App()
     return server

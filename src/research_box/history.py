@@ -1,0 +1,178 @@
+"""Read-only ledger replay and revision lookup."""
+from . import settings
+from .admission import require
+from .catalogue import Box, report_at
+from .projections import inspect_page, projection
+from .relations import references
+from .storage import FOLDERS, FORMAT, LOG, check_legacy, checksum, data_dir, read
+from .validation import Rejected, ensure, parse_json
+
+
+def scope_assets(rows, projects):
+    """Resolve the pre-project asset catalogue once, before replaying scoped events."""
+    assets = {r["id"]: set() for r in rows if r["id"].startswith("A") and not r["project"]}
+    if not assets:
+        return
+    owners = {r["id"]: r["project"] for r in rows}
+    for row in rows:
+        for _, ref, _ in references(row):
+            target = ref.split("/")[0]
+            if target in assets and row["project"]:
+                assets[target].add(row["project"])
+            if row["id"] in assets and owners.get(target):
+                assets[row["id"]].add(owners[target])
+    for row in rows:
+        if row["id"] in assets:
+            candidates = assets[row["id"]] or projects
+            if len(candidates) == 1:
+                row["project"] = next(iter(candidates))
+
+
+def load(until=None, *, storage=None):
+    """Replay admitted actions. Checksums detect accidental edits, not identity."""
+    box = Box()
+    box.scoped = False
+    previous = ""
+    base = storage or data_dir()
+    log_path = base / LOG
+    if storage is None and base == settings.current(settings.ROOT).file.parent / "data" and (settings.ROOT / LOG).exists():
+        check_legacy(base)
+    try:
+        require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
+        if log_path.exists():
+            log = read(log_path)
+        else:
+            for name in FOLDERS:
+                folder = base / name
+                require(not folder.is_symlink() and folder.resolve() == folder
+                        and (not folder.exists() or not any(folder.iterdir())),
+                        "正式记录目录已有内容，请从备份恢复账本")
+            inspect_page(box, allow_missing=True, storage=base)
+            log = ""
+    except (OSError, ValueError) as exc:
+        raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
+    format_seen = 1
+    for i, line in enumerate(log.removesuffix("\n").split("\n") if log else (), 1):
+        if until is not None and i > until:
+            break
+        try:
+            event = parse_json(line)
+            digest = event.pop("checksum")
+            require(digest == checksum(previous, event), "校验不匹配")
+            ver, channel, req, at = (event[k] for k in ("v", "channel", "request", "at"))
+            require(type(ver) is int and format_seen <= ver <= FORMAT, "未知版本或历史版本倒退")
+            format_seen = ver
+            if event.get("scoped") and not box.scoped:
+                scope_assets(box.records.values(), box.projects)
+                box.scoped = True
+            target = req.get("target", "").split("/")[0]
+            old = box.records.get(target)
+            old_view = projection(old) if old else None
+            if req["op"] == "edit" and "parent" in req["changes"]:
+                box.previous_views[target] = old_view
+                old_view = projection(box.records[req["changes"]["parent"]])
+            if ver == 1:
+                result = box.apply(channel, req, at)
+                if req["op"] in {"suggest", "decide"}:
+                    item = box.suggestions[result["id"]]
+                    item["rev"] = item.get("rev", 0) + 1
+                    if req["op"] == "decide":
+                        item.setdefault("decisions", []).append(
+                            dict(decision=req["decision"], reason=req["reason"], reviewed=at))
+                    result["rev"] = item["rev"]
+            else:
+                require(event["seq"] == i, "操作顺序不连续")
+                key = (event.get("source", channel), req["request_id"])
+                require(key not in box.requests, "重复请求号")
+                result = dict(box.apply_current(channel, req, at, finding=event.get("finding"),
+                                                tool_only=event.get("tool_only", False)),
+                              ok=True, request_id=key[1])
+                if "document" in event:
+                    apply_document(box, result, event)
+                require(result == event["receipt"], "回执不匹配")
+                receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
+                box.requests[key] = (req, receipt)
+                attach_source(box, event, result)
+            record_revision(box, result, i, event, old_view)
+            previous = digest
+            box.checkpoint = digest
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise Rejected("STORE_CONFLICT", f"{LOG} 第 {i} 条异常：{exc}") from None
+    if not box.scoped:
+        scope_assets(box.records.values(), box.projects)
+        box.scoped = True
+    return box, log, previous
+
+
+def record_revision(box, result, seq, event, old_view=None):
+    box.sequence = seq
+    if "id" not in result:
+        return
+    key = result["id"].split("/")[0]
+    box.revisions[key, result["rev"]] = seq
+    if key in box.records:
+        row = box.records[key]
+        at, req = event["at"], event["request"]
+        row.setdefault("created_at", at)
+        row["updated_at"] = at
+        section = box.sections[result["id"]]
+        section.setdefault("created_at", at)
+        section["updated_at"] = at
+        if req["op"] in ("edit", "delete", "restore"):
+            row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
+                op=req["op"], at=at, source=event.get("source", event["channel"]),
+                actor=req.get("actor", "未署名"), fields=list(req.get("changes", {}))))
+        if "previous_id" in result:
+            old = result["previous_id"]
+            source = box.records[old.split("/")[0]]
+            source_rev = result["previous_parent_rev"]
+            box.revisions[source["id"], source_rev] = seq
+            source["updated_at"] = at
+            section["moves"][-1]["source"] = event.get("source", event["channel"])
+            row["history"][-1]["previous_id"] = old
+            source.setdefault("history", []).append(dict(row["history"][-1], target=old,
+                rev=source_rev, moved_to=result["id"]))
+        if old_view is not None:
+            box.previous_views[key] = old_view
+
+
+def attach_source(box, event, result):
+    if event["channel"] == "suggest" and "source" in event:
+        item = box.suggestions[result["id"]]
+        item["source"] = event["source"]
+        if "finding" in event:
+            item["finding"] = event["finding"]
+
+
+def document_target(box, receipt, op):
+    section = box.sections[receipt["id"]]
+    return report_at(section, receipt["item"]) if op == "report" else section
+
+
+def apply_document(box, receipt, event):
+    payload = event["document"]
+    document_target(box, receipt, event["request"]["op"]).update(payload)
+    files = sum(bool(entry.get("type")) for entry in payload["figures"])
+    receipt["saved_images"] = len(payload["figures"]) - files
+    if files:
+        receipt["saved_files"] = files
+
+
+def at_revision(box, args):
+    if args.rev is None:
+        args.id = box.moved.get(args.id, args.id)
+    key = args.id.split("/")[0]
+    ensure(args.id in box.sections or args.id in box.moved, "UNKNOWN_REF", "找不到正式编号 " + args.id, ref=args.id)
+    if args.rev is not None:
+        seq = box.revisions.get((key, args.rev))
+        ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
+        current = box
+        box, _, _ = load(until=seq)
+        # A legacy asset can be assigned by a later reference or owner decision.
+        for asset, row in box.records.items():
+            if asset.startswith("A"):
+                row["project"] = current.records[asset]["project"]
+        ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
+    if getattr(args, "project", None) is not None:
+        ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")
+    return box

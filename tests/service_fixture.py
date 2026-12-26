@@ -169,8 +169,8 @@ class ServiceFixture(unittest.TestCase):
         self.workspace = base / "workspace"
         self.root.mkdir()
         self.workspace.mkdir()
-        # 服务读取 rb.ROOT/src/web 渲染页面，空库需要空账本。
-        source_root = rb.ROOT
+        # 服务读取 rb.settings.ROOT/src/web 渲染页面，空库需要空账本。
+        source_root = rb.settings.ROOT
         shutil.copytree(source_root / "src/web", self.root / "src/web")
         home = base / "home"
         self.storage = home / ".research_box" / "data"
@@ -180,15 +180,15 @@ class ServiceFixture(unittest.TestCase):
         self.addCleanup(env.stop)
         self.storage.mkdir(parents=True)
         (self.storage / "history.jsonl").write_text("", encoding="utf-8")
-        self.old_root = rb.ROOT
-        rb.ROOT = self.root
+        self.old_root = rb.settings.ROOT
+        rb.settings.ROOT = self.root
         self.start_server()
 
     def start_server(self):
         try:
             made = service.make_server(port=0)
         except Exception:
-            rb.ROOT = self.old_root
+            rb.settings.ROOT = self.old_root
             self.temp.cleanup()
             raise
         if isinstance(made, tuple):
@@ -211,7 +211,7 @@ class ServiceFixture(unittest.TestCase):
             self.harness.close()
             self.thread.join(timeout=3)
         finally:
-            rb.ROOT = self.old_root
+            rb.settings.ROOT = self.old_root
             self.temp.cleanup()
 
     def copy_runtime(self):

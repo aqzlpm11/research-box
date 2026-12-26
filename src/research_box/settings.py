@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .validation import Rejected, ensure, parse_json
 
+ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PORT = 8765
 DEFAULTS = {"data_dir": "data", "port": DEFAULT_PORT}
 

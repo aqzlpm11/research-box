@@ -1,141 +1,42 @@
-"""Research Box. Run without arguments to check and refresh the local reader."""
-import argparse
-from . import autocheck
-from contextlib import contextmanager, nullcontext
+"""Maintenance CLI and compatibility exports."""
+from contextlib import nullcontext
 from datetime import datetime
-from functools import lru_cache
+from pathlib import Path
+import argparse
 import hashlib
 import json
-import os
-from pathlib import Path
 import re
-from . import report_files, settings
 import shutil
 import sys
 import tempfile
-import time
 
-from .admission import KINDS, NEXT, WRITABLE_STATES, REF as LEGACY_REF, require
+from . import VERSION, autocheck, report_files, settings
+from .admission import KINDS, REF as LEGACY_REF, NEXT, WRITABLE_STATES, require
 from .catalogue import Box, attachments, is_tool_suggestion, numbered_reports, report_at, value
-from .validation import (CREATIONS, ATTACHMENT_TYPES, EDIT_FIELDS, SKILL_ACTIONS, DECISIONS, LIMITS, LOCATION_GUIDE, LOCATION_STATES, ROLES, SCHEMAS,
-                       SUBMIT_TYPES, check_location,
-                       Rejected, ensure, parse_json, short)
-from .retrieval import experiment_meta, list_records
+from .history import (
+    apply_document, at_revision, attach_source, document_target, load, record_revision, scope_assets
+)
+from .projections import (
+    PAGE_SEAL, inspect, inspect_page, literal, markdown, projection, publish, sealed_page,
+    view_status, views
+)
 from .relations import index, references
-
-ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.21"
-PIN_FILE = "pinned-experiments.local.json"
-LOG = "history.jsonl"
-SAMPLES_DISMISSED = ".starter-samples-dismissed"
-FOLDERS = ("projects", "assets", "skills")
-FORMAT = 2
-SKILL_FILES = ("SKILL.md", "templates/experiment.md", "templates/run.md", "templates/asset.md")
-PAGE_SEAL = "\n<!-- Research Box snapshot "
-
-
-def dump(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def read(path):
-    return path.read_text(encoding="utf-8-sig")
+from .retrieval import experiment_meta, list_records
+from .settings import ROOT
+from .storage import (
+    FOLDERS, FORMAT, LOG, PIN_FILE, SAMPLES_DISMISSED, SKILL_FILES, atomic, check_legacy, checksum,
+    data_dir, dump, locked, read, repository_checksum
+)
+from .validation import (
+    ATTACHMENT_TYPES, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE, LOCATION_STATES,
+    ROLES, Rejected, SCHEMAS, SKILL_ACTIONS, SUBMIT_TYPES, check_location, ensure, parse_json, short
+)
 
 
 def request():
     req = parse_json(sys.stdin.buffer.read().decode("utf-8-sig"))
     require(isinstance(req, dict), "需要一个 JSON 对象")
     return req
-
-
-@lru_cache(maxsize=8)
-def _old_checksum(path, size, modified):
-    # Hash once per source revision, not once for each file in a report.
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def repository_checksum(folder):
-    path = folder / LOG
-    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "旧账本不接受重定向")
-    if not path.exists():
-        return "empty"
-    info = path.stat()
-    return _old_checksum(path, info.st_size, info.st_mtime_ns)
-
-
-def data_dir():
-    config = settings.current(ROOT)
-    base = config.data
-    ensure(base.resolve() == base, "STORE_CONFLICT", "数据目录不接受重定向")
-    if base == config.file.parent / "data":
-        old = ROOT / "data"
-        ensure(not old.is_symlink() and old.resolve() == old, "STORE_CONFLICT", "旧数据目录不接受重定向")
-        if old.exists() and any(old.iterdir()):
-            marker = base / ".migrated-from-repo"
-            ensure(marker.is_file() and not marker.is_symlink() and (base / LOG).is_file(),
-                   "STORE_CONFLICT", "发现仓库内的 data/。请停止所有写入，备份后运行 python rb.py migrate-data。不会自动创建空库或合并两份库。")
-            ensure(read(marker) == repository_checksum(old), "STORE_CONFLICT",
-                   "仓库 data/ 的账本与迁移时不同，请停止旧服务并核对两个库")
-    return base
-
-
-@contextmanager
-def locked(base=None):
-    base = base or data_dir()
-    base.mkdir(parents=True, exist_ok=True)
-    lock = base / ".rb.lock"
-    deadline = time.monotonic() + 3
-    while True:
-        try:
-            lock.touch(exist_ok=False)
-            break
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise Rejected("STORE_CONFLICT", "库正在使用，请稍后重试。异常退出后请确认写入者状态。") from None
-            time.sleep(0.05)
-    try:
-        yield
-    finally:
-        lock.unlink()
-
-
-def atomic(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-            tmp = Path(f.name)
-            f.write(content if isinstance(content, bytes) else content.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-
-
-def checksum(previous, body):
-    return hashlib.sha256((previous + dump(body)).encode("utf-8")).hexdigest()
-
-
-def scope_assets(rows, projects):
-    """Resolve the pre-project asset catalogue once, before replaying scoped events."""
-    assets = {r["id"]: set() for r in rows if r["id"].startswith("A") and not r["project"]}
-    if not assets:
-        return
-    owners = {r["id"]: r["project"] for r in rows}
-    for row in rows:
-        for _, ref, _ in references(row):
-            target = ref.split("/")[0]
-            if target in assets and row["project"]:
-                assets[target].add(row["project"])
-            if row["id"] in assets and owners.get(target):
-                assets[row["id"]].add(owners[target])
-    for row in rows:
-        if row["id"] in assets:
-            candidates = assets[row["id"]] or projects
-            if len(candidates) == 1:
-                row["project"] = next(iter(candidates))
 
 
 def check_project_refs(box, result, previous):
@@ -148,258 +49,13 @@ def check_project_refs(box, result, previous):
                        f"不能跨项目引用 @{ref}，请在当前项目登记或选择记录", ref=ref)
 
 
-def check_legacy(base):
-    marker = base / ".legacy-checksum"
-    ensure((base / LOG).is_file() and marker.is_file() and not marker.is_symlink() and not (ROOT / LOG).is_symlink()
-           and read(marker) == hashlib.sha256((ROOT / LOG).read_bytes()).hexdigest(),
-           "STORE_CONFLICT", "发现旧版账本或旧账本发生变化。请停止旧服务，核对后运行 python rb.py migrate")
-
-
-def load(until=None, *, storage=None):
-    """Replay admitted actions. Checksums detect accidental edits, not identity."""
-    box = Box()
-    box.scoped = False
-    previous = ""
-    base = storage or data_dir()
-    log_path = base / LOG
-    if storage is None and base == settings.current(ROOT).file.parent / "data" and (ROOT / LOG).exists():
-        check_legacy(base)
-    try:
-        require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
-        if log_path.exists():
-            log = read(log_path)
-        else:
-            for name in FOLDERS:
-                folder = base / name
-                require(not folder.is_symlink() and folder.resolve() == folder
-                        and (not folder.exists() or not any(folder.iterdir())),
-                        "正式记录目录已有内容，请从备份恢复账本")
-            inspect_page(box, allow_missing=True, storage=base)
-            log = ""
-    except (OSError, ValueError) as exc:
-        raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
-    format_seen = 1
-    for i, line in enumerate(log.removesuffix("\n").split("\n") if log else (), 1):
-        if until is not None and i > until:
-            break
-        try:
-            event = parse_json(line)
-            digest = event.pop("checksum")
-            require(digest == checksum(previous, event), "校验不匹配")
-            ver, channel, req, at = (event[k] for k in ("v", "channel", "request", "at"))
-            require(type(ver) is int and format_seen <= ver <= FORMAT, "未知版本或历史版本倒退")
-            format_seen = ver
-            if event.get("scoped") and not box.scoped:
-                scope_assets(box.records.values(), box.projects)
-                box.scoped = True
-            target = req.get("target", "").split("/")[0]
-            old = box.records.get(target)
-            old_view = projection(old) if old else None
-            if req["op"] == "edit" and "parent" in req["changes"]:
-                box.previous_views[target] = old_view
-                old_view = projection(box.records[req["changes"]["parent"]])
-            if ver == 1:
-                result = box.apply(channel, req, at)
-                if req["op"] in {"suggest", "decide"}:
-                    item = box.suggestions[result["id"]]
-                    item["rev"] = item.get("rev", 0) + 1
-                    if req["op"] == "decide":
-                        item.setdefault("decisions", []).append(
-                            dict(decision=req["decision"], reason=req["reason"], reviewed=at))
-                    result["rev"] = item["rev"]
-            else:
-                require(event["seq"] == i, "操作顺序不连续")
-                key = (event.get("source", channel), req["request_id"])
-                require(key not in box.requests, "重复请求号")
-                result = dict(box.apply_current(channel, req, at, finding=event.get("finding"),
-                                                tool_only=event.get("tool_only", False)),
-                              ok=True, request_id=key[1])
-                if "document" in event:
-                    apply_document(box, result, event)
-                require(result == event["receipt"], "回执不匹配")
-                receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
-                box.requests[key] = (req, receipt)
-                attach_source(box, event, result)
-            record_revision(box, result, i, event, old_view)
-            previous = digest
-            box.checkpoint = digest
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise Rejected("STORE_CONFLICT", f"{LOG} 第 {i} 条异常：{exc}") from None
-    if not box.scoped:
-        scope_assets(box.records.values(), box.projects)
-        box.scoped = True
-    return box, log, previous
-
-
-def record_revision(box, result, seq, event, old_view=None):
-    box.sequence = seq
-    if "id" not in result:
-        return
-    key = result["id"].split("/")[0]
-    box.revisions[key, result["rev"]] = seq
-    if key in box.records:
-        row = box.records[key]
-        at, req = event["at"], event["request"]
-        row.setdefault("created_at", at)
-        row["updated_at"] = at
-        section = box.sections[result["id"]]
-        section.setdefault("created_at", at)
-        section["updated_at"] = at
-        if req["op"] in ("edit", "delete", "restore"):
-            row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
-                op=req["op"], at=at, source=event.get("source", event["channel"]),
-                actor=req.get("actor", "未署名"), fields=list(req.get("changes", {}))))
-        if "previous_id" in result:
-            old = result["previous_id"]
-            source = box.records[old.split("/")[0]]
-            source_rev = result["previous_parent_rev"]
-            box.revisions[source["id"], source_rev] = seq
-            source["updated_at"] = at
-            section["moves"][-1]["source"] = event.get("source", event["channel"])
-            row["history"][-1]["previous_id"] = old
-            source.setdefault("history", []).append(dict(row["history"][-1], target=old,
-                rev=source_rev, moved_to=result["id"]))
-        if old_view is not None:
-            box.previous_views[key] = old_view
-
-
-def attach_source(box, event, result):
-    if event["channel"] == "suggest" and "source" in event:
-        item = box.suggestions[result["id"]]
-        item["source"] = event["source"]
-        if "finding" in event:
-            item["finding"] = event["finding"]
-
-
 def tool_suggestions(box):
     return [item for item in box.suggestions.values() if is_tool_suggestion(item)]
 
 
-def markdown(row, focus=None):
-    lines = [f"# {row['id']} {row['title']}", "", f"> 只读 · rev {row['rev']} · 通过 rb.py 提交"]
-    if row.get("deleted"):
-        lines.append("> 已移入回收站 · " + row["deleted_at"])
-    for s in row["sections"]:
-        if focus and s["key"] != focus:
-            continue
-        if s["label"]:
-            lines.extend(("", "## " + s["label"]))
-        for move in s.get("moves", []):
-            lines.append(f"> 归属变更 · {move['previous_id']} → {move['id']} · {move['at']}")
-        lines.extend(("", s["body"]))
-        if "markdown" in s:
-            lines.extend(("", s["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
-        if "body_text" in s:
-            text = s["body_text"].replace("\r\n", "\n").replace("\r", "\n")
-            fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
-            lines.extend(("", "### 正文", "", fence, text, fence))
-        if s.get("occurred_at"):
-            lines.append("- 实际时间：" + s["occurred_at"])
-        if s.get("origin"):
-            lines.append("- 产自：@" + s["origin"])
-        if s.get("source"):
-            lines.append("- 来源：" + literal(s["source"]))
-        places = s.get("locations", [])
-        annotated = any("name" in item or "description" in item for item in places)
-        for i, item in enumerate(places):
-            status = item["history"][-1]["status"]
-            if annotated:
-                role = "访问入口" if value(s, "类型") == "环境" else ("副本" if i else "主位置")
-                parts = [literal(item[k]) for k in ("name", "location", "description") if k in item]
-                lines.append(f"- {role}：" + " · ".join(parts))
-            else:
-                # Preserve the byte representation of existing generated files.
-                lines.append(f"- 位置：{literal(item['location'])} · {status}")
-            for check in item["history"]:
-                if check.get("at"):
-                    evidence = check.get("basis") or "初次登记"
-                    lines.append(f"  - {check['at']} · {check['status']} · {evidence}")
-        for guide in s.get("guides", []):
-            status = "当前" if s.get("guide_rev") == guide["rev"] else "历史版本"
-            if "withdrawn" in guide:
-                status = "已撤下 · " + guide["withdrawn"]["reason"]
-            lines.extend(("", f"### 操作说明 rev {guide['rev']} · {status}", "",
-                          "- 适用：" + guide["applies"], "- 验收：" + guide["verify"]))
-            if guide.get("source"):
-                lines.append("- 来源：" + literal(guide["source"]))
-            if guide.get("text"):
-                lines.extend(("", guide["text"]))
-            else:
-                lines.append("- 说明正文在外部材料，原文按所载版本查阅。")
-        for correction in s.get("corrections", []):
-            lines.extend(("", "### 更正 · " + correction["at"], "",
-                          "- 更正：" + correction["statement"], "- 依据：" + correction["basis"]))
-        for r in s.get("reports", []):
-            lines.extend(("", "### " + r["title"], "", *(["- 摘要：" + r["summary"]] if r.get("summary") else []),
-                          *(["- 位置：" + (literal(r["location"]) if r.get("format") == FORMAT
-                                       else r["location"])] if r.get("location") else []), "- 经手：" + r["who"]))
-            if "markdown" in r:
-                lines.extend(("", r["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
-        for item in s.get("attachments", []):
-            lines.extend(("", "### " + literal(item["name"]) + " · " + item["type"], ""))
-            for key, label in (("description", "说明"), ("location", "位置"), ("path", "子目录")):
-                if key in item:
-                    lines.append(f"- {label}：" + literal(item[key]))
-    return ("\n".join(lines) + "\n").replace("<", "&lt;").replace("![", r"\![")
-
-
-def literal(text):
-    fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
-    return f"{fence} {text} {fence}"
-
-
-def projection(row):
-    if row.get("deleted"):
-        return f"# {row['id']} 已移入回收站\n\n> rev {row['rev']} · {row['deleted_at']} · 在工作台恢复\n"
-    return markdown(row)
-
-
-def views(box, storage=None):
-    base = storage or data_dir()
-    return {base / row["path"]: projection(row) for row in box.records.values()}
-
-
-def inspect(expected, allow_missing=False, previous=None, storage=None):
-    """A handwritten file is never an input, even if its format is valid."""
-    errors = []
-    managed = {path.parent for path in expected}
-    root = storage or data_dir()
-    for name in FOLDERS:
-        base = root / name
-        todo = [base]
-        while todo:
-            path = todo.pop()
-            ensure(not path.is_symlink() and path.resolve() == path,
-                   "STORE_CONFLICT", f"记录目录不接受重定向：{path}")
-            if root == ROOT and path == ROOT / "skills/research-box" and path.is_dir():
-                # Only the bundled skill is source code beside the old K projections.
-                allowed = {"templates", *SKILL_FILES}
-                ensure(all(p.relative_to(path).as_posix() in allowed and p.resolve() == p
-                           for p in path.rglob("*")), "STORE_CONFLICT", "官方 Skill 目录有未登记文件")
-                continue
-            if path.is_dir() and (path == base or path in managed):
-                todo.extend(path.iterdir())
-            elif path.exists() and path not in expected:
-                errors.append(f"未登记文件或目录 {path.relative_to(root)}")
-    for path, content in expected.items():
-        if not path.exists() and allow_missing:
-            continue
-        if not path.is_file():
-            errors.append(f"副本缺失或被改写 {path.relative_to(root)}")
-            continue
-        try:
-            actual = read(path)
-        except (OSError, UnicodeError):
-            errors.append(f"副本无法读取 {path.relative_to(root)}")
-            continue
-        if actual != content and actual != (previous or {}).get(path):
-            errors.append(f"副本缺失或被改写 {path.relative_to(root)}")
-    ensure(not errors, "STORE_CONFLICT", "，".join(errors) + "。请先核对、移出冲突文件，再用 python rb.py 重建。")
-
-
 def examples():
     rows = []
-    base = ROOT / "examples"
+    base = settings.ROOT / "examples"
     for folder in FOLDERS:
         for path in sorted((base / folder).rglob("*.md")):
             heading, _, text = read(path).partition("\n")
@@ -461,7 +117,7 @@ def public_section(section, legacy=False, reading=False):
     result.pop("figures", None)
     if section.get("figures"):
         result["images"] = report_files.manifest(data_dir(), section)
-        result["files"] = report_files.manifest(data_dir(), section, files=True, web=ROOT / "src/web")
+        result["files"] = report_files.manifest(data_dir(), section, files=True, web=settings.ROOT / "src/web")
     if not legacy:
         result.pop("reports", None)
     elif "reports" in result:
@@ -473,7 +129,7 @@ def public_section(section, legacy=False, reading=False):
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
                 entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
-                             files=report_files.manifest(data_dir(), report, files=True, web=ROOT / "src/web"))
+                             files=report_files.manifest(data_dir(), report, files=True, web=settings.ROOT / "src/web"))
     return result
 
 
@@ -560,64 +216,14 @@ def reader_data(box, web=False, checks=()):
 
 def reader(box, web=False, checks=()):
     data = reader_data(box, web, checks)
-    template = read(ROOT / "src/web/reader.html").replace("@@VERSION@@", VERSION)
-    template = template.replace("/*STYLE*/", read(ROOT / "src/web/reader.css"))
-    template = template.replace("/*MARKDOWN*/", read(ROOT / "src/web/markdown.js"))
-    parser = read(ROOT / "src/web/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
+    template = read(settings.ROOT / "src/web/reader.html").replace("@@VERSION@@", VERSION)
+    template = template.replace("/*STYLE*/", read(settings.ROOT / "src/web/reader.css"))
+    template = template.replace("/*MARKDOWN*/", read(settings.ROOT / "src/web/markdown.js"))
+    parser = read(settings.ROOT / "src/web/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
     template = template.replace("/*MARKED*/", parser)
     page = template.replace("/*RECORDS*/", dump(data).replace("<", r"\u003c"))
     page = page.replace("<!-- WEB -->", '<script src="/ui.js"></script>' if web else "")
     return sealed_page(page)
-
-
-def sealed_page(page):
-    return page + PAGE_SEAL + checksum("", page) + " -->\n"
-
-
-def inspect_page(box, allow_missing=False, allow_stale=False, storage=None):
-    path = (storage or data_dir()) / "index.html"
-    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "阅读页不接受重定向")
-    if allow_missing and not path.exists():
-        return
-    try:
-        content = read(path)
-    except (OSError, UnicodeError) as exc:
-        raise Rejected("STORE_CONFLICT", f"阅读页无法读取：{exc}") from None
-    page, delimiter, seal = content.rpartition(PAGE_SEAL)
-    ensure(delimiter and seal == checksum("", page) + " -->\n", "STORE_CONFLICT",
-           "阅读页无有效生成校验。请先核对并移出该文件，再运行 python rb.py 重建。")
-    marker = f"const data={{\"sequence\":{box.sequence},\"checkpoint\":\"{box.checkpoint}\","
-    ensure(allow_stale or marker in page, "STORE_CONFLICT", "阅读页落后于账本。请运行 python rb.py 刷新。")
-
-
-def publish(box, before, page, *, changed_only=False):
-    for path, content in views(box).items():
-        if before.get(path) != content or (not changed_only and not path.exists()):
-            atomic(path, content)
-    if page is not None:
-        atomic(data_dir() / "index.html", page)
-
-
-def view_status(box, receipt):
-    try:
-        inspect_page(box)
-    except Rejected:
-        return dict(receipt, view_status="stale")
-    return receipt
-
-
-def document_target(box, receipt, op):
-    section = box.sections[receipt["id"]]
-    return report_at(section, receipt["item"]) if op == "report" else section
-
-
-def apply_document(box, receipt, event):
-    payload = event["document"]
-    document_target(box, receipt, event["request"]["op"]).update(payload)
-    files = sum(bool(entry.get("type")) for entry in payload["figures"])
-    receipt["saved_images"] = len(payload["figures"]) - files
-    if files:
-        receipt["saved_files"] = files
 
 
 def has_environment(box, section):
@@ -832,7 +438,7 @@ def describe(box):
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
-                plugins={name: module.INFO for name, module in report_files.installed(ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
+                plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="question", project="项目名")，按原 rev 核对。',
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
                 listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
                              input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
@@ -850,26 +456,6 @@ def describe(box):
                 location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
                 submit_attachment_types=SUBMIT_TYPES),
                 inputs=dict(ref_rev="只读，登记时资产修订。现场版本写 detail，替换输入时移除 ref_rev。", required=["role"], optional=["ref", "detail", "guide_rev"]))
-
-
-def at_revision(box, args):
-    if args.rev is None:
-        args.id = box.moved.get(args.id, args.id)
-    key = args.id.split("/")[0]
-    ensure(args.id in box.sections or args.id in box.moved, "UNKNOWN_REF", "找不到正式编号 " + args.id, ref=args.id)
-    if args.rev is not None:
-        seq = box.revisions.get((key, args.rev))
-        ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
-        current = box
-        box, _, _ = load(until=seq)
-        # A legacy asset can be assigned by a later reference or owner decision.
-        for asset, row in box.records.items():
-            if asset.startswith("A"):
-                row["project"] = current.records[asset]["project"]
-        ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
-    if getattr(args, "project", None) is not None:
-        ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")
-    return box
 
 
 def read_document(box, args, *, raw=False, include_attachment=False):
@@ -910,7 +496,7 @@ def read_document(box, args, *, raw=False, include_attachment=False):
         return details, content
     if entry is section or "markdown" in entry:
         details.update(markdown=document(row, entry), images=report_files.manifest(data_dir(), entry),
-                       files=report_files.manifest(data_dir(), entry, files=True, web=ROOT / "src/web"))
+                       files=report_files.manifest(data_dir(), entry, files=True, web=settings.ROOT / "src/web"))
     return details
 
 
@@ -962,8 +548,8 @@ def inbox(box, args):
 
 def migrate_data():
     """Copy the entire repository library, including local preferences and binary files."""
-    source = ROOT / "data"
-    dest = settings.current(ROOT).data
+    source = settings.ROOT / "data"
+    dest = settings.current(settings.ROOT).data
     ensure(not source.is_symlink() and source.resolve() == source and source.is_dir() and any(source.iterdir()),
            "STORE_CONFLICT", "没有可迁移的本机 data/ 目录")
     ensure(not dest.exists() and not dest.is_symlink(), "STORE_CONFLICT", "目标目录已存在，不合并或覆盖，请核对 python rb.py paths")
@@ -986,7 +572,7 @@ def migrate_data():
             inspect_page(box, allow_missing=True, allow_stale=True, storage=stage)
             if not (stage / LOG).exists():
                 atomic(stage / LOG, "")
-            if (ROOT / LOG).exists():
+            if (settings.ROOT / LOG).exists():
                 check_legacy(stage)
             atomic(stage / ".migrated-from-repo", repository_checksum(source))
             ensure(not dest.exists(), "STORE_CONFLICT", "目标目录已存在，未覆盖")
@@ -997,18 +583,18 @@ def migrate_data():
 def migrate():
     """Verify the old library before publishing a fresh copy. Leave the originals intact."""
     dest = data_dir()
-    with locked(ROOT), locked(dest):
-        ensure((ROOT / LOG).is_file() and not (ROOT / LOG).is_symlink(),
+    with locked(settings.ROOT), locked(dest):
+        ensure((settings.ROOT / LOG).is_file() and not (settings.ROOT / LOG).is_symlink(),
                "STORE_CONFLICT", "没有可迁移的旧账本")
         ensure(not any(p.name != ".rb.lock" for p in dest.iterdir()),
                "STORE_CONFLICT", "目标目录非空，未合并或覆盖任何记录")
-        box, _, _ = load(storage=ROOT)
-        inspect(views(box, ROOT), allow_missing=True, storage=ROOT)
-        inspect_page(box, allow_missing=True, allow_stale=True, storage=ROOT)
+        box, _, _ = load(storage=settings.ROOT)
+        inspect(views(box, settings.ROOT), allow_missing=True, storage=settings.ROOT)
+        inspect_page(box, allow_missing=True, allow_stale=True, storage=settings.ROOT)
         with tempfile.TemporaryDirectory(dir=dest) as folder:
             stage = Path(folder)
-            shutil.copyfile(ROOT / LOG, stage / LOG)
-            if (ROOT / SAMPLES_DISMISSED).exists():
+            shutil.copyfile(settings.ROOT / LOG, stage / LOG)
+            if (settings.ROOT / SAMPLES_DISMISSED).exists():
                 atomic(stage / SAMPLES_DISMISSED, "dismissed\n")
             for path, content in views(box, stage).items():
                 atomic(path, content)
@@ -1053,7 +639,7 @@ def main():
     sub.add_parser("new", help="旧写入口，已停用").add_argument("old", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.cmd == "paths":
-        config = settings.current(ROOT)
+        config = settings.current(settings.ROOT)
         print(dump(dict(config=str(config.file), data_dir=str(config.data), port=config.port)))
         return
     if args.cmd == "migrate-data":

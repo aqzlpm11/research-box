@@ -31,14 +31,14 @@ class LegacyLibrary(unittest.TestCase):
         home = base / "home"
         self.storage = home / ".research_box" / "data"
         for name in ("src/web", "examples"):
-            shutil.copytree(rb.ROOT / name, self.root / name)
+            shutil.copytree(rb.settings.ROOT / name, self.root / name)
         env = patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), RESEARCH_BOX_DATA_DIR="")
         env.start()
         self.addCleanup(env.stop)
         self.storage.mkdir(parents=True)
         self.log = self.storage / rb.LOG
         self.log.write_text("", encoding="utf-8")
-        self.ctx = patch.object(rb, "ROOT", self.root)
+        self.ctx = patch.object(rb.settings, "ROOT", self.root)
         self.ctx.start()
         self.addCleanup(self.ctx.stop)
 
