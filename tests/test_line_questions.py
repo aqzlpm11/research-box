@@ -138,7 +138,7 @@ class LineQuestions(ServiceFixture):
         file = "figs/errors.heatmap.json"
         doc = self.tool(**where)["markdown"]
         self.send("report", target=self.run_id, item=3, rev=5, markdown=doc+"补充")
-        script = self.root/"src/web/heatmap.js"
+        script = self.root/"src/web/charts/heatmap.js"
         script.rename(script.with_suffix(".disabled"))
         self.assertNotIn("heatmap", self.tool("describe")["plugins"])
         self.assertFalse(next(f for f in self.tool(**where)["files"] if f["path"]==file)["supported"])
@@ -326,7 +326,7 @@ class LineQuestions(ServiceFixture):
         anchor = dict(kind="line", path=key, axis="温度", metric="准确率", series="模型", x=1, value=0.3)
         self.post(**dict(self.req, rev=4, item=2, anchor=anchor))
         self.post(status=400, **dict(self.req, request_id="smooth", rev=4, item=2, anchor=dict(anchor, value=0.2625)))
-        script = self.root / "src/web/line.js"
+        script = self.root / "src/web/charts/line.js"
         script.rename(script.with_suffix(".disabled"))
         self.assertNotIn("line", self.tool("describe")["plugins"])
         self.assertNotIn("line", self.stdio("describe")["plugins"])

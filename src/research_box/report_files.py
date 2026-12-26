@@ -15,8 +15,9 @@ PLUGINS = {"line": line, **charts.PLUGINS}
 
 
 def supported(web, name):
-    return (name in PLUGINS and (web / (name + ".js")).is_file()
-            and (web / "charts.js").is_file())
+    folder = web / "charts"
+    return name in PLUGINS and all((folder / (script + ".js")).is_file()
+                                   for script in (name, "index", "engine"))
 
 
 def installed(web):

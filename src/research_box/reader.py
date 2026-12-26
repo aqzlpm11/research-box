@@ -152,7 +152,7 @@ def reader_data(box, web=False, checks=()):
             if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
                 row["check_bound"] = checks is None or row["id"] in checks
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
-                records=records,
+                records=records, plugins=list(report_files.installed(settings.ROOT / "src/web")) if web else [],
                 trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
                 deleted_ids=[r["id"] for r in rows if r.get("deleted")],
                 enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),
@@ -164,11 +164,12 @@ def reader(box, web=False, checks=()):
     data = reader_data(box, web, checks)
     template = read(settings.ROOT / "src/web/reader.html").replace("@@VERSION@@", VERSION)
     template = template.replace("/*STYLE*/", read(settings.ROOT / "src/web/reader.css"))
+    template = template.replace("/*READER*/", read(settings.ROOT / "src/web/reader.js"))
     template = template.replace("/*MARKDOWN*/", read(settings.ROOT / "src/web/markdown.js"))
     parser = read(settings.ROOT / "src/web/vendor/marked.umd.js").split("//# sourceMappingURL=")[0]
     template = template.replace("/*MARKED*/", parser)
     page = template.replace("/*RECORDS*/", dump(data).replace("<", r"\u003c"))
-    page = page.replace("<!-- WEB -->", '<script src="/ui.js"></script>' if web else "")
+    page = page.replace("<!-- WEB -->", '<script type="module" src="/ui.js"></script>' if web else "")
     return sealed_page(page)
 
 

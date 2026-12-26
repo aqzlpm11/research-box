@@ -1,13 +1,9 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {readFileSync} = require('node:fs');
-const {runInNewContext} = require('node:vm');
-const source = readFileSync(require.resolve('../src/web/line.js'), 'utf8');
-const chartRenderers = new Map();
-const smooth = runInNewContext(source + '\nsmoothLine', {chartRenderers});
+const line = import('../src/web/charts/line.js');
 
-test('line axes fit the observations and dense curves retain every sample without dots', () => {
-  const {lineRange,lineSeries}=runInNewContext(source+'\n({lineRange,lineSeries})',{chartRenderers});
+test('line axes fit the observations and dense curves retain every sample without dots', async () => {
+  const {lineRange,lineSeries}=await line;
   const values=Array.from({length:501},(_,i)=>[i,Math.sin(i)]);
   const groups=[{values,name:'A'}], state={weight:0};
   const range=lineRange(groups);
@@ -23,8 +19,8 @@ test('line axes fit the observations and dense curves retain every sample withou
   assert.deepEqual([...lineRange([{values:[[25,1]]}])],[24,26]);
 });
 
-test('line plugin retains raw samples and adjusts initial bias', () => {
-  assert.equal(typeof chartRenderers.get('line'), 'function');
+test('line plugin retains raw samples and adjusts initial bias', async () => {
+  const {smoothLine:smooth}=await line;
   const raw = [[0,2],[5,5],[18,1]];
   assert.equal(smooth(raw,0), raw);
   const trend = smooth(raw,.5);
@@ -34,19 +30,17 @@ test('line plugin retains raw samples and adjusts initial bias', () => {
   assert.deepEqual(raw, [[0,2],[5,5],[18,1]]);
 });
 
-test('missing samples break the trend, including at high smoothing', () => {
+test('missing samples break the trend, including at high smoothing', async () => {
+  const {smoothLine:smooth}=await line;
   const result = smooth([[0,100],[1,null],[2,-4],[3,-4]],.99);
   assert.equal(result[1][1], null);
   assert.equal(result[2][1], -4);
   assert.equal(result[3][1], -4);
 });
 
-test('shared chart code and bundled registration scripts load alongside line', () => {
-  const names = ['bar','scatter','heatmap','histogram','boxplot'];
-  const modules = ['charts',...names].map(name =>
-    readFileSync(require.resolve('../src/web/'+name+'.js'), 'utf8'));
-  const registry = new Map();
-  runInNewContext([source,...modules].join('\n'), {chartRenderers:registry});
-  assert.deepEqual([...registry.keys()], ['line',...names]);
-  for (const draw of registry.values()) assert.equal(typeof draw, 'function');
+test('all six chart modules load independently', async () => {
+  for (const name of ['line','bar','scatter','heatmap','histogram','boxplot']) {
+    const plugin = await import('../src/web/charts/'+name+'.js');
+    assert.equal(typeof plugin.draw, 'function');
+  }
 });

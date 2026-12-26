@@ -222,6 +222,18 @@ class ServiceAcceptanceT13(ServiceFixture):
         with self.assertRaises(rb.Rejected):
             rb.load()
 
+    def test_module_boundary(self):
+        h = self.harness
+        for asset in ("ui.js", "ui/editor.js", "ui/controls.js", "ui/autocheck.js", "ui/questions.js",
+                      "ui/charts/index.js", "ui/charts/engine.js", "ui/charts/heatmap.js"):
+            status, headers, content = h.request("GET", "/" + asset)
+            self.assertEqual(status, 200, asset)
+            self.assertIn("javascript", dict(headers)["Content-Type"])
+            self.assertTrue(content.strip())
+        for asset in ("ui/reader.js", "ui/../reader.html", "ui/%2e%2e/config.json",
+                      "ui/charts/../web.js", "ui/private.js", "ui/charts/missing.js"):
+            self.assertEqual(h.request("GET", "/" + asset)[0], 404, asset)
+
     def test_connection_guide_matches_mcp_on_selected_port(self):
         h = self.harness
         origin = f"http://127.0.0.1:{h.port}"

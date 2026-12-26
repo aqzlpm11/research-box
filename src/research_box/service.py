@@ -34,6 +34,7 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
+UI_FILES = ("controls.js", "editor.js", "autocheck.js", "questions.js", "charts/index.js", "charts/engine.js")
 CONNECT_FILES = {
     "/connect": ("connect.html", "text/html", None),
     "/connect.md": ("connect.md", "text/plain", None),
@@ -350,16 +351,18 @@ class Handler(BaseHTTPRequestHandler):
                     self.emit(404, "ECharts unavailable", "text/plain")
                     return
                 self.emit(200, library.read_bytes(), "text/javascript; charset=utf-8")
-            elif path == "/ui.js":
+            elif path == "/ui.js" or path.startswith("/ui/"):
                 web = settings.ROOT / "src/web"
-                script = read(web / "web.js")
-                for module in ("editor", "autocheck", "questions"):
-                    script = script.replace(f"/*{module.upper()}*/", read(web / (module + ".js")))
-                charts = [web / (name + ".js") for name in installed(web)]
-                if (web / "charts.js").is_file():
-                    charts.insert(0, web / "charts.js")
-                script = script.replace("/*CHARTS*/", "\n".join(read(p) for p in charts))
-                self.emit(200, script, "text/javascript; charset=utf-8")
+                modules = {"/ui.js": "web.js"}
+                modules.update({"/ui/" + file: file for file in UI_FILES})
+                for name in installed(web):
+                    file = f"charts/{name}.js"
+                    modules["/ui/" + file] = file
+                file = modules.get(path)
+                if not file or not (web / file).is_file():
+                    self.emit(404, "Module unavailable", "text/plain")
+                    return
+                self.emit(200, read(web / file), "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, reader_data(load()[0], web=True, checks=web_checks()))
             elif path in ("/api/document", "/api/image", "/api/file"):
