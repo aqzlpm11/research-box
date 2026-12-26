@@ -423,6 +423,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, self.app.tool("inbox", {"kind": "question"} | req))
             elif path in ("/api/owner/questions/add", "/api/owner/questions/remove", "/api/owner/questions/reply"):
                 self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
+            elif path == "/api/owner/autocheck/fallback":
+                with locked():
+                    saved = autocheck.set_fallback(data_dir(), req, atomic)
+                self.emit(200, saved)
+            elif path == "/api/owner/autocheck/warning":
+                ensure(req == {}, "INVALID_FIELD", "读取提醒不需要参数")
+                self.emit(200, dict(warning=autocheck.warning(data_dir(), load()[0].requests)))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))

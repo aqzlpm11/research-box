@@ -3,6 +3,24 @@ import { $, api, button, bar, draftFor, resume, dialog, control, choice } from '
 const modes = {off: '不检查', advisory: '建议', required: '强制', invalid: '配置损坏'};
 const readPolicy = () => api('/api/owner/autocheck/read', {});
 
+const warning = button('',()=>settings(2));
+warning.className='autocheck-warning';
+warning.hidden=true;
+document.querySelector('header').after(warning);
+let warningRequest=0;
+async function refreshWarning() {
+  const token=++warningRequest;
+  let message;
+  try {
+    message=(await api('/api/owner/autocheck/warning',{})).warning;
+  } catch { message='无法读取 AutoCheck 状态，请检查本机服务。'; }
+  if (token!==warningRequest) return;
+  warning.textContent=message;
+  warning.hidden=!message;
+}
+window.addEventListener('focus',refreshWarning);
+refreshWarning();
+
 function editPolicy(rule) { settings(2, rule); }
 
 function settings(index = 0, rule) {
@@ -219,7 +237,22 @@ function policyForm(panel, panes, selectPage, policy) {
   const status = document.createElement('p');
   status.textContent = policy.config_error || '仅检查 Agent 提交，网页人工编辑免检 · 全库策略 ' + policy.policy_rev;
   status.className = 'muted';
+  if (policy.config_error) status.className='form-error';
   form.append(status);
+  const fallback=control(form,'故障时允许未经审查写入（立即生效）',{type:'checkbox',value:policy.fallback_enabled});
+  const explanation=document.createElement('small');
+  explanation.textContent='适用于策略损坏、模型不可用或返回格式错误，包括强制档。明确拒绝仍按原档位处理。';
+  form.append(explanation);
+  fallback.onchange=async()=>{
+    fallback.disabled=true;
+    try {
+      await api('/api/owner/autocheck/fallback',{enabled:fallback.checked});
+      await refreshWarning();
+    } catch(error) {
+      fallback.checked=!fallback.checked;
+      panel.error.textContent=error.message;
+    } finally { fallback.disabled=false; }
+  };
   const options = document.createElement('div');
   options.className = 'policy-options';
   form.append(options);
@@ -230,8 +263,8 @@ function policyForm(panel, panes, selectPage, policy) {
   mode.onchange = () => {
     hint.textContent = {
       off: '不调用模型。程序校验仍然生效。',
-      advisory: '拒绝或故障时不写入。30 分钟内可以明确坚持原内容。',
-      required: '每次都要模型通过。拒绝或故障时不能跳过。'
+      advisory: '退回后，Agent 可在 30 分钟内明确坚持原内容。',
+      required: '每次检查，模型明确拒绝时不能跳过。'
     }[mode.value];
   };
   mode.onchange();
@@ -326,6 +359,7 @@ function policyForm(panel, panes, selectPage, policy) {
           .map(row => row.readRule())});
       panel.el.close();
       $('policy-mode')?.refresh?.(saved);
+      refreshWarning();
     } catch (error) {
       panel.error.textContent = error.message;
       panel.error.scrollIntoView({block:'nearest'});

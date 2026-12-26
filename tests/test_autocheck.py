@@ -20,6 +20,19 @@ DENY = rb.dump(dict(decision="reject", issues=[
     dict(rule_id="AC03", field="markdown", reason="只覆盖部分样本", suggestion="限定样本范围")]))
 
 
+def content_review(request):
+    system, user = request["messages"]
+    context = json.loads(user["content"])
+    if context == {"text": "连接测试"}:
+        return ALLOW
+    markdown = context["changes"]["markdown"]
+    if "模拟异常" in markdown:
+        return "not-json"
+    if "AC03" in system["content"] and "仅部分样本" in markdown:
+        return DENY
+    return ALLOW
+
+
 class AutoCheckTests(ServiceFixture):
     def setUp(self):
         super().setUp()
@@ -38,7 +51,7 @@ class AutoCheckTests(ServiceFixture):
             def do_POST(self):
                 case.authorized.append(self.headers.get("Authorization") == "Bearer fictitious-local-key")
                 case.calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                answer = case.answer
+                answer = case.answer(case.calls[-1]) if callable(case.answer) else case.answer
                 if case.hold.is_set():
                     case.hold.clear()
                     case.release.wait(10)
@@ -336,6 +349,48 @@ class AutoCheckTests(ServiceFixture):
             rb.atomic(self.base / ac.POLICY, "{")
             self.post("submit", dict(op="restore", target="E001", rev=3, request_id="restore"))
         self.totals(0, 5)
+
+    def test_content_driven_model(self):
+        self.answer = content_review
+        self.mode("required")
+        self.post("owner/autocheck/models/test", dict(alias="fake"))
+        self.submit("AUTOCHECK_REJECTED")
+        rejected = self.stdio("submit", dict(self.req, skip_autocheck=True))["structuredContent"]
+        self.assertFalse(rejected["autocheck"]["can_skip"])
+        self.submit("AUTOCHECK_UNAVAILABLE", request_id="broken", markdown="# 模拟异常")
+        self.totals(4, 0)
+        fixed = dict(self.req, request_id="fixed", markdown="# 已限定样本")
+        result = self.stdio("submit", fixed)["structuredContent"]
+        self.assertEqual(result["autocheck"]["outcome"], "passed")
+        self.assertEqual(self.submit(request=fixed), result)
+        self.totals(5, 1)
+
+    def test_explicit_fault_fallback(self):
+        path = "owner/autocheck/fallback"
+        warning = "owner/autocheck/warning"
+        self.mode("required")
+        self.answer = content_review
+        self.post(path, dict(enabled=1), 400)
+        self.assertFalse(self.post("owner/autocheck/read", {})["fallback_enabled"])
+        self.post(path, dict(enabled=True))
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        bad = dict(self.req, markdown="# 模拟异常")
+        receipt = self.submit(request=bad)
+        self.assertEqual(receipt["autocheck"]["outcome"], "fallback")
+        self.assertIn("E001", self.post(warning, {})["warning"])
+        self.assertEqual(self.stdio("submit", bad)["structuredContent"], receipt)
+        self.totals(2, 1)
+        rb.atomic(self.base / ac.POLICY, "{")
+        self.assertIn("策略文件", self.post(warning, {})["warning"])
+        self.assertTrue(self.harness.tool_ok("describe", {})[0]["autocheck"]["fallback_enabled"])
+        self.submit("INVALID_FIELD", request_id="invalid", source="web.submit")
+        second = self.submit(request_id="second")
+        self.assertEqual(second["autocheck"]["mode"], "invalid")
+        self.post(path, dict(enabled=False))
+        self.submit("AUTOCHECK_CONFIG", request_id="third", markdown="# 新的问题")
+        rb.atomic(self.base / ac.FALLBACK, '{"enabled":1}')
+        self.submit("AUTOCHECK_CONFIG", request_id="third", markdown="# 新的问题")
+        self.totals(2, 2)
 
     def test_t12_recovery(self):
         self.mode("required")

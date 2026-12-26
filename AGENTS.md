@@ -24,7 +24,7 @@
 {"op":"experiment","request_id":"ex-01","project":"虚构听评","markdown":"# 长静音会影响识别吗？"}
 ```
 
-AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
 
 ## 做实验
 

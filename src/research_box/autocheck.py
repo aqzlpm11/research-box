@@ -13,6 +13,7 @@ from . import local_key
 from .validation import Rejected, ensure, parse_json
 
 POLICY = "autocheck-policy.json"
+FALLBACK = "autocheck-fallback.local.json"
 MODELS = "autocheck-models.local.json"
 RETRIES = ".autocheck-retries.json"
 TTL = 1800
@@ -234,8 +235,48 @@ def policy_at(base):
     except FileNotFoundError:
         return dict(policy_rev=1, mode="off", model="", rules=[
             dict(id=f"AC{i:02d}", enabled=True, text=text) for i, text in enumerate(DEFAULTS, 1)])
-    except (OSError, ValueError, RecursionError):
-        raise Rejected("AUTOCHECK_CONFIG", "AutoCheck 配置损坏，暂停写入。请库主在工具改进建议页修复设置。") from None
+    except (OSError, ValueError, RecursionError) as exc:
+        reason = "无法读取" if isinstance(exc, OSError) else "内容或格式无效"
+        if isinstance(exc, json.JSONDecodeError):
+            reason = f"第 {exc.lineno} 行第 {exc.colno} 列 JSON 格式无效"
+        elif isinstance(exc, Rejected):
+            reason = f"校验失败。{exc}"
+        raise Rejected("AUTOCHECK_CONFIG", f"AutoCheck 策略文件 {POLICY} {reason}，请在设置 → AutoCheck 规则中修复。") from None
+
+
+def fallback_enabled(base):
+    # Independent of the policy so a broken policy cannot enable or erase this choice.
+    try:
+        opt = local(base / FALLBACK)
+        return isinstance(opt, dict) and set(opt) == {"enabled"} and opt["enabled"] is True
+    except (ValueError, OSError, RecursionError):
+        return False
+
+
+def set_fallback(base, req, write):
+    ensure(isinstance(req, dict) and set(req) == {"enabled"} and type(req["enabled"]) is bool,
+           "INVALID_FIELD", "请选择是否允许故障放行")
+    path = base / FALLBACK
+    ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", "故障设置文件不接受重定向")
+    write(path, encode(req).decode())
+    return req
+
+
+def warning(base, requests):
+    enabled = fallback_enabled(base)
+    try:
+        policy = policy_at(base)
+    except Rejected as exc:
+        return str(exc) + (" 当前将跳过检查直接写入。" if enabled else " 当前拦截 Agent 科研写入。")
+    if enabled and policy["mode"] != "off":
+        for _, receipt in reversed(requests.values()):
+            decision = receipt.get("autocheck")
+            if decision and decision.get("policy_rev") == policy["policy_rev"]:
+                if decision["outcome"] == "fallback":
+                    return f"AutoCheck 故障放行：{receipt['id']} 未经审查已写入。请检查模型配置并复核记录。"
+                break
+        return "AutoCheck 故障放行已开启。检查失败时，Agent 的记录将未经审查直接写入。"
+    return ""
 
 
 def settings(base, changes=None, write=None):
@@ -259,15 +300,16 @@ def settings(base, changes=None, write=None):
         ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", "设置文件不接受重定向")
         write(path, encode(new).decode())
         policy, error = new, ""
-    return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error)
+    return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error,
+                fallback_enabled=fallback_enabled(base))
 
 
 def describe(base):
     try:
         policy = policy_at(base)
     except Rejected as exc:
-        return dict(mode="invalid", error=exc.error)
-    return dict(mode=policy["mode"], policy_rev=policy["policy_rev"],
+        return dict(mode="invalid", error=exc.error, fallback_enabled=fallback_enabled(base))
+    return dict(mode=policy["mode"], policy_rev=policy["policy_rev"], fallback_enabled=fallback_enabled(base),
                 rules=[r for r in policy["rules"] if r["enabled"]],
                 skip="仅建议档返回 can_skip=true 后，30 分钟内用原请求仅加 skip_autocheck=true。",
                 feedback="先 inbox(query=规则号) 查重，再用独立 request_id 调用 suggest，附 rule_id 和 policy_rev。")
@@ -458,7 +500,13 @@ class Review:
 
 def admit(base, write, key, req, project, section, prior, document, skip, reviewed, records):
     """Under the library lock, either return work for the caller or settle a decision."""
-    policy = policy_at(base)
+    try:
+        policy = policy_at(base)
+    except Rejected:
+        if reviewed is not None or not fallback_enabled(base):
+            raise
+        return dict(mode="invalid", policy_rev=0, outcome="fallback", rule_ids=[],
+                    warning="AutoCheck 策略不可用，已按故障放行设置写入，未审查。")
     mode, rev = policy["mode"], policy["policy_rev"]
     summary = dict(mode=mode, policy_rev=rev, outcome="off", rule_ids=[])
     if mode == "off" and reviewed is None:
@@ -492,6 +540,8 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
     issues = reviewed.issues
     if issues == []:
         return dict(summary, outcome="passed")
+    if issues is None and fallback_enabled(base):
+        return dict(summary, outcome="fallback", warning="AutoCheck 检查失败，已按故障放行设置写入，未审查。")
     if issues:
         code = "AUTOCHECK_REJECTED"
         message = "；".join(f"{i['rule_id']} {i['reason']}" for i in issues)

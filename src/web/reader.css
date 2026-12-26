@@ -217,6 +217,7 @@ dialog.editor{width:850px;max-width:95vw;max-height:92dvh}
 @media(max-width:600px){.chart-head strong{flex-basis:100%}.chart-controls{margin-right:auto}}
 
 ::highlight(questions){text-decoration:underline dotted #82978e}
+.autocheck-warning:not([hidden]){display:block;width:100%;padding:8px 14px;background:#fff0cd;color:#842d08;border-bottom:1px solid #e7b05a;font-weight:600;text-align:center}
 .question-tools:not([hidden]){display:inline-flex;align-items:center;gap:1px}
 .question-icon,.question-list,.question-mark{color:var(--muted);border-radius:6px}
 .question-icon:not([hidden]){display:inline-grid;place-items:center;width:26px;height:26px;flex:none}

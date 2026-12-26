@@ -27,5 +27,6 @@ environment-checks.local.json
 pinned-experiments.local.json
 autocheck-policy.json
 autocheck-models.local.json
+autocheck-fallback.local.json
 .autocheck-retries.json
 questions.jsonl
