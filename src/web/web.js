@@ -303,18 +303,36 @@
         host.textContent = host.dataset.title + ' · 缺少可视化插件 ' + host.dataset.plugin;
         return;
       }
-      fetch(host.dataset.src).then(response=>{
+      const abort=new AbortController();
+      host.disposeChart=()=>abort.abort();
+      fetch(host.dataset.src,{signal:abort.signal}).then(response=>{
         if (!response.ok) throw Error();
         return response.json();
       }).then(data=>{if (host.isConnected) draw(host,data);})
-        .catch(()=>{host.textContent = host.dataset.title + ' · 图表数据不可用';});
+        .catch(()=>{
+          if (abort.signal.aborted) return;
+          host.textContent = host.dataset.title + ' · 图表数据不可用';
+        });
     }
   });
   new MutationObserver(records=>{
-    for (const record of records) for (const node of record.addedNodes) {
-      if (node.nodeType !== 1) continue;
-      if (node.matches('.chart') && !node.dataset.loaded) loadChart.observe(node);
-      node.querySelectorAll('.chart').forEach(el=>{if (!el.dataset.loaded) loadChart.observe(el);});
+    function visit(nodes, handle) {
+      for (const node of nodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches('.chart')) handle(node);
+        node.querySelectorAll('.chart').forEach(handle);
+      }
+    }
+    for (const record of records) {
+      visit(record.removedNodes, host=>{
+        if (host.isConnected) return;
+        loadChart.unobserve(host);
+        host.disposeChart?.();
+        delete host.dataset.loaded;
+      });
+      visit(record.addedNodes, host=>{
+        if (host.isConnected && !host.dataset.loaded) loadChart.observe(host);
+      });
     }
   }).observe(document.body,{childList:true,subtree:true});
 

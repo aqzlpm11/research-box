@@ -10,6 +10,6 @@
 
 ## 结果与观察
 
-<!-- 可删：有实测序列时查 describe.plugins，用 .line.json 引用随文数据，说明来源和可比范围。 -->
+<!-- 可删：先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。用 Markdown 引用独立的 图名.插件名.json。 -->
 
 ## 证据与产物

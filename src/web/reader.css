@@ -281,3 +281,16 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .owner-field:has(input[type=checkbox]):not([hidden]){display:flex;align-items:center;gap:8px}
 .owner-field input[type=checkbox]{order:-1;accent-color:var(--green)}
 .owner-field[hidden]{display:none}
+
+.chart-scroll{display:block;overflow:auto;max-width:100%;overscroll-behavior:contain}
+.chart-surface{display:block}
+.chart-scroll canvas{position:sticky;top:0;left:0;max-width:none}
+.chart[data-plugin=scatter] canvas{touch-action:none}
+.chart-selection:not([hidden]){position:absolute;background:#14665420;outline:1px solid var(--green);pointer-events:none}
+.chart-values:not([hidden]){white-space:pre-line;text-align:left;display:block;width:max-content}
+.chart-data{margin:4px 0;font-size:13px;overflow:auto}
+.chart-data>summary{color:var(--green);cursor:pointer}
+.chart-data .compact{table-layout:fixed;width:100%;margin:0}
+.heat-scale{height:9px;width:78px;border-radius:3px;background:linear-gradient(90deg,hsl(166 53% 95%),hsl(166 53% 30%))}
+.chart-legend input{border:1px solid var(--line);padding:3px 5px;border-radius:5px;width:86px;font-size:12px}
+.chart-legend input:focus-visible{outline:1px solid var(--green)}

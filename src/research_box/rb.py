@@ -461,7 +461,7 @@ def public_section(section, legacy=False, reading=False):
     result.pop("figures", None)
     if section.get("figures"):
         result["images"] = report_files.manifest(data_dir(), section)
-        result["files"] = report_files.manifest(data_dir(), section, files=True)
+        result["files"] = report_files.manifest(data_dir(), section, files=True, web=ROOT / "src/web")
     if not legacy:
         result.pop("reports", None)
     elif "reports" in result:
@@ -473,7 +473,7 @@ def public_section(section, legacy=False, reading=False):
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
                 entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
-                             files=report_files.manifest(data_dir(), report, files=True))
+                             files=report_files.manifest(data_dir(), report, files=True, web=ROOT / "src/web"))
     return result
 
 
@@ -910,7 +910,7 @@ def read_document(box, args, *, raw=False, include_attachment=False):
         return details, content
     if entry is section or "markdown" in entry:
         details.update(markdown=document(row, entry), images=report_files.manifest(data_dir(), entry),
-                       files=report_files.manifest(data_dir(), entry, files=True))
+                       files=report_files.manifest(data_dir(), entry, files=True, web=ROOT / "src/web"))
     return details
 
 

@@ -151,10 +151,11 @@
       if (media && draft.target) {
         const path = media.dataset.path;
         if (media.matches('.chart')) {
-          const hits = el.matches('canvas') ? media.hits?.(e) || [] : [];
-          draft.anchor = {kind:'line',path,title:media.dataset.title};
+          const chart=media.dataset.plugin!=='line';
+          const hits = chart || el.matches('canvas') ? media.hits?.(e) || [] : [];
+          draft.anchor = {kind:chart?'chart':'line',path,title:media.dataset.title.slice(0,500)};
           if (hits.length===1) Object.assign(draft.anchor,hits[0]);
-          return compose(draft,hits.length>1 ? hits : []);
+          return compose(draft,hits.length>1 ? hits : [],media.describeHit);
         }
         const img = media.querySelector('img');
         draft.anchor = {kind:'image',path,title:img?.alt||path};
@@ -176,20 +177,21 @@
     function description(q) {
       const a=q.anchor;
       return [q.target || q.page, q.current_target && '现为 '+q.current_target, q.item && '附件 '+q.item, q.rev && 'rev '+q.rev,
-        a.title || a.label, a.quote, a.series && (a.series+' · '+a.axis+' '+a.x+' · '+(a.metric||'值')+' '+a.value)]
+        a.title || a.label, a.quote, q.chart_value, a.kind==='line' && a.series && (a.series+' · '+a.axis+' '+a.x+' · '+(a.metric||'值')+' '+a.value)]
         .filter(Boolean).join(' · ');
     }
     function paragraph(parent,text) {
       const p=document.createElement('p');p.textContent=text;parent.append(p);return p;
     }
-    function compose(draft,hits=[]) {
+    function compose(draft,hits=[],describeHit) {
       if (!draft || data.starter) return;
       floating.hidden=true;
       const panel=dialog('标问题');
       paragraph(panel.body,description(draft));
+      if (describeHit && draft.anchor.index!==undefined) paragraph(panel.body,describeHit(draft.anchor));
       const form=document.createElement('form');
       panel.body.append(form);
-      const series = hits.length && choice(form,'选择采样点','point',['整图',...hits.map(p=>p.series+' · '+p.value)]);
+      const series = hits.length && choice(form,'选择采样点','point',['整图',...hits.map(describeHit || (p=>p.series+' · '+p.value))]);
       const input=control(form,'问题',{type:'textarea',required:true,limit:2000});
       const actions=bar();
       const save=document.createElement('button');
@@ -256,7 +258,7 @@
       if (!media.length) return;
       const el=media[0];
       return {el,position:()=>{
-        if (a.kind==='line') return el.locate?.(a);
+        if (a.kind==='line' || a.kind==='chart') return el.locate?.(a);
         const rect=el.querySelector('img')?.getBoundingClientRect();
         if (rect) return {right:rect.left+rect.width*(a.x??1),top:rect.top+rect.height*(a.y??0)};
       }};

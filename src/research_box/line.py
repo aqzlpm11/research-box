@@ -21,14 +21,18 @@ def number(v):
         return False
 
 
+def decode(content, path):
+    try:
+        return parse_json(content.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Rejected("INVALID_FIELD", f"{path} 需要 UTF-8 严格 JSON，不能有重复键或非有限数", field="files." + path) from None
+
+
 def parse(content, path):
     def valid(condition, message):
         ensure(condition, "INVALID_FIELD", f"{path} · {message}", field="files." + path)
 
-    try:
-        data = parse_json(content.decode("utf-8"))
-    except (ValueError, RecursionError):
-        raise Rejected("INVALID_FIELD", f"{path} 需要 UTF-8 严格 JSON，不能有重复键或非有限数", field="files") from None
+    data = decode(content, path)
     valid(isinstance(data, dict) and not data.keys() - {"x", "y", "smooth", "series"}, "只接受 x、y、smooth、series")
     axis = data.get("x", "step")
     metric = data.get("y", "值")

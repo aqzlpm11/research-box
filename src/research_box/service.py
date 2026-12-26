@@ -121,10 +121,10 @@ TOOLS = {
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，折线图分页取原始点。示例 {"id":"E001/R1"}',
+    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}',
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
-    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，如 ![趋势](a.line.json)，用 files 交原始数据。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
+    "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
@@ -578,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 for module in ("editor", "autocheck", "questions"):
                     script = script.replace(f"/*{module.upper()}*/", rb.read(web / (module + ".js")))
                 charts = [web / (name + ".js") for name in installed(web)]
+                if (web / "charts.js").is_file():
+                    charts.insert(0, web / "charts.js")
                 script = script.replace("/*CHARTS*/", "\n".join(rb.read(p) for p in charts))
                 self.emit(200, script, "text/javascript; charset=utf-8")
             elif path == "/api/data":

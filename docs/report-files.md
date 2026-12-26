@@ -211,6 +211,6 @@
 
 ## 可视化数据随文交接
 
-先查 `describe.plugins`。扩展名为 `.插件名.json`，当前支持 `line` 折线图。参见[图表格式与平滑](loss-curves.md)。
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。扩展名为 `.插件名.json`，参见[六图混排示例](../examples/charts/report.md)。参见[图表格式与平滑](loss-curves.md)。
 
 在原文中写 `![验证集 Loss](figs/valid.line.json)`。数据单独写入 UTF-8 JSON，例如 `{"y":"Loss","smooth":0.6,"series":{"基线":[[0,2.4],[500,1.25]]}}`。随本机报告导入时按相对名读取，直接提交则给 `files` 映射。图片仍用 `images`。更换数据只需重交该文件，修改文字保留同名文件。历史下载只读对应修订。取数与标注见[接口](interface.md)。

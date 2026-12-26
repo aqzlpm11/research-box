@@ -341,6 +341,7 @@
       return {right:rect.left+X(a.x),top:rect.top+Y(a.value),height:0};
     };
     const observer = new ResizeObserver(()=>{if (!canvas.isConnected) observer.disconnect();else render();});
+    host.disposeChart=()=>observer.disconnect();
     observer.observe(canvas);
     render();
   });

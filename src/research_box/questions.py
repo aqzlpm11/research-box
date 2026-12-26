@@ -4,13 +4,14 @@ import hashlib
 import json
 from types import SimpleNamespace
 
-from . import line, rb, report_files
+from . import charts, line, rb, report_files
 from .catalogue import attachments, report_at
 from .validation import Rejected, ensure, positive, short
 
 HISTORY = "questions.jsonl"
 KINDS = {"text": {"quote", "prefix", "suffix", "repeated"}, "field": {"label", "quote", "row"},
          "page": {"label", "quote"}, "image": {"path", "x", "y", "title"},
+         "chart": {"path", "title", "series", "index", "column"},
          "line": {"path", "title", "series", "axis", "metric", "x", "value"}}
 
 
@@ -40,7 +41,42 @@ def media(section, item, path):
     return next((e for e in doc.get("figures", []) if e["path"] == path), None)
 
 
-def validate_anchor(anchor, section, item):
+def chart_value(figure, anchor):
+    kind = figure["type"]
+    coords = anchor.keys() & {"series", "index", "column"}
+    if not coords:
+        return None
+    expected = {"index", "column"} if kind == "heatmap" else {"series", "index"}
+    ensure(coords == expected, "INVALID_FIELD", "图表元素定位字段不完整")
+    data = report_files.plugin_for(figure["path"]).parse(report_files.stored(rb.data_dir(), figure), figure["path"])
+    i = anchor["index"]
+    if kind == "heatmap":
+        j = anchor["column"]
+        ensure(i < len(data["rows"]) and j < len(data["columns"]), "INVALID_FIELD", "行列越界")
+        name = f"{data['y']} {data['rows'][i]} · {data['x']} {data['columns'][j]}"
+        value = data["values"][i][j]
+        metric = data["metric"]
+    else:
+        series = anchor["series"]
+        items = data["series"].get(series, [])
+        ensure(i < len(items), "INVALID_FIELD", "系列或下标无效")
+        value = items[i]
+        metric = data["y"]
+        if kind == "scatter":
+            label = value[2] if len(value) == 3 else f"#{i+1}"
+            return f"{series} · {label} · {data['x']} {value[0]} · {metric} {value[1]}"
+        if kind == "histogram":
+            end = "]" if i == len(items)-1 else ")"
+            name = f"{series} · {data['x']} [{data['edges'][i]}, {data['edges'][i+1]}{end}"
+        else:
+            name = f"{series} · {data['categories'][i]}"
+    ensure(value is not None, "INVALID_FIELD", "缺失值请标注整图")
+    if kind == "boxplot":
+        return f"{name} · {metric} 中位数 {value[2]} · 五数 {value}"
+    return f"{name} · {metric} {value}"
+
+
+def validate_anchor(anchor, section, item, result):
     ensure(isinstance(anchor, dict) and isinstance(anchor.get("kind"), str)
            and anchor["kind"] in KINDS, "INVALID_FIELD", "请选择标注类型")
     kind = anchor["kind"]
@@ -48,6 +84,8 @@ def validate_anchor(anchor, section, item):
     for key, value in anchor.items():
         if key == "repeated":
             ensure(type(value) is bool, "INVALID_FIELD", "重复标记应为布尔值")
+        elif key in ("index", "column"):
+            ensure(type(value) is int and value >= 0, "INVALID_FIELD", "图表下标应为非负整数")
         elif key in ("x", "y", "value"):
             ensure(line.number(value), "INVALID_FIELD", "标注坐标无效")
         else:
@@ -58,6 +96,12 @@ def validate_anchor(anchor, section, item):
         return None
     ensure(section and anchor.get("path"), "INVALID_FIELD", "需要文档与随文文件名")
     figure = media(section, item, anchor["path"])
+    if kind == "chart":
+        ensure(figure and figure.get("type") in charts.PLUGINS
+               and report_files.plugin_name(figure["path"]) == figure["type"], "UNKNOWN_REF", "原版没有该图表")
+        if note := chart_value(figure, anchor):
+            result["chart_value"] = note[:1000]
+        return figure["digest"]
     ensure(figure and (figure.get("type") == "line" if kind != "image" else "mime" in figure), "UNKNOWN_REF", "原版没有该文件")
     if kind == "image":
         ensure(not anchor.keys() & {"x", "y"} or all(0 <= anchor.get(k, -1) <= 1 for k in ("x", "y")),
@@ -94,7 +138,7 @@ def add(box, req, key, now):
         ensure(not req.keys() & {"rev", "item"}, "INVALID_FIELD", "页面问题不能带修订或附件")
         result["page"] = short("page", req.get("page"))
     anchor = req.get("anchor")
-    digest = validate_anchor(anchor, section, req.get("item"))
+    digest = validate_anchor(anchor, section, req.get("item"), result)
     result["anchor"] = anchor
     if digest:
         result["digest"] = digest

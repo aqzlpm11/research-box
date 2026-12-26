@@ -70,6 +70,148 @@ class LineQuestions(ServiceFixture):
                               check=True, timeout=20, capture_output=True)
         return json.loads(proc.stdout)["result"]["structuredContent"]
 
+    def mixed(self):
+        folder = self.workspace / "mixed"
+        shutil.copytree(self.old_root / "examples/charts", folder)
+        self.send("attach", target=self.run_id, rev=3, name="参数", type="document", location="lab:/cfg")
+        self.send("report", target=self.run_id, rev=4, title="六种图表", location=str(folder/"report.md"), save=True)
+        return folder, dict(id=self.run_id, rev=5, item=3)
+
+    def test_chart_discovery_and_inline(self):
+        plugins = self.tool("describe")["plugins"]
+        self.assertEqual(plugins.keys(), {"bar", "scatter", "heatmap", "histogram", "boxplot", "line"})
+        self.assertEqual(plugins, self.stdio("describe")["plugins"])
+        files = {}
+        docs = []
+        for name, info in plugins.items():
+            path = info["markdown"].split("(")[-1][:-1]
+            file = self.source/path
+            file.write_bytes(rb.dump(info["single"]).encode())
+            files[path] = str(file)
+            docs.append(info["markdown"])
+        req = dict(markdown="# 混排示例\n\n" + "\n\n".join(docs), files=files)
+        self.send("experiment", project=self.project, **req)
+        self.send("asset", project=self.project, kind="环境", **req)
+        self.stdio("submit", op="run", request_id="examples", target="E002", rev=1,
+                   inputs=[dict(role="环境", ref="A002")], **req)
+        for key in ("E002", "A002", "E002/R1"):
+            self.assertEqual(len(self.tool(id=key)["files"]), 6)
+
+    def test_chart_pages_and_history(self):
+        folder, where = self.mixed()
+        files = self.tool(**where)["files"]
+        self.assertEqual(len(files), 6)
+        self.assertNotIn("S3", rb.dump(files))
+        self.assertNotIn("91.2", rb.dump(files))
+        self.assertEqual(self.tool("list", query="未经归一化")["records"][0]["match"]["show"], where)
+        moved = folder.rename(self.workspace/"moved")
+        for f in files:
+            path = f["path"]
+            raw = (moved/path).read_bytes()
+            obj = json.loads(raw)
+            kind = f["plugin"]
+            self.assertEqual(self.harness.request("GET", "/api/file?id=E001/R1&rev=5&item=3&file="+path)[2].encode(), raw)
+            args = dict(where, file=path)
+            first = self.tool(**args, limit=1)
+            self.assertEqual(first, self.stdio("show", **args, limit=1))
+            last = self.tool(**args, offset=99)
+            pages = [self.tool(**args, offset=i, limit=1) for i in range(5)]
+            if kind in ("scatter", "line"):
+                for name, points in obj["series"].items():
+                    self.assertEqual(sum((p["series"][name]["points"] for p in pages), []), points)
+                    self.assertFalse(last["series"][name]["has_more"])
+                continue
+            self.assertFalse(last["has_more"])
+            if kind == "heatmap":
+                self.assertEqual(first["columns"], obj["columns"])
+                self.assertEqual(sum((p["values"] for p in pages), []), [[92,8],[3,97]])
+                self.assertEqual(last["rows"], [])
+                continue
+            for name, seq in obj["series"].items():
+                self.assertEqual(sum((p["series"][name] for p in pages), []), seq)
+            if kind == "histogram":
+                self.assertEqual([sum(v) for v in obj["series"].values()], [46,34])
+                self.assertEqual([p["edges"] for p in pages], [[0,2],[2,4],[4,6],[6,8],[]])
+                self.assertFalse(pages[3]["has_more"])
+            else:
+                self.assertEqual(sum((p["categories"] for p in pages), []), obj["categories"])
+        file = "figs/errors.heatmap.json"
+        doc = self.tool(**where)["markdown"]
+        self.send("report", target=self.run_id, item=3, rev=5, markdown=doc+"补充")
+        script = self.root/"src/web/heatmap.js"
+        script.rename(script.with_suffix(".disabled"))
+        self.assertNotIn("heatmap", self.tool("describe")["plugins"])
+        self.assertFalse(next(f for f in self.tool(**where)["files"] if f["path"]==file)["supported"])
+        self.send("report", target=self.run_id, item=3, rev=6, markdown="仅剩结论")
+        self.send("experiment", project=self.project, markdown="# 新归属")
+        self.send("edit", target=self.run_id, rev=7, changes=dict(parent="E002", parent_rev=1))
+        self.assertEqual(self.stdio("show", **where, file=file)["values"][0][1], 8)
+
+    def test_chart_anchors(self):
+        folder, where = self.mixed()
+        axes = [
+            ("ablation.bar", dict(index=0,series="增强"), "5.9"),
+            ("speed.scatter", dict(index=2,series="小模型"), "S3"),
+            ("errors.heatmap", dict(index=0,column=1), "样本数 8"),
+            ("duration.histogram", dict(index=3,series="原始"), "[6, 8]"),
+            ("stability.boxplot", dict(index=1,series="测试集 A"), "中位数 16")]
+        for name, coords, token in axes:
+            a = dict(kind="chart", path="figs/"+name+".json", title=name)
+            req = dict(self.req, rev=5, item=3)
+            self.post(**dict(req, request_id=name+"-all", anchor=a))
+            self.post(**dict(req, request_id=name+"-one", anchor=dict(a, **coords)))
+            entry = self.inbox()[0]
+            self.assertIn(token, entry["chart_value"])
+            self.tool(**where, file=a["path"], offset=coords["index"], limit=1)
+            for invalid in (dict(index=-1), dict(index=99), dict(index=True), dict(series="fake")):
+                self.post(status=400, **dict(req, request_id="invalid", anchor={**a, **coords, **invalid}))
+            self.post(status=400, **dict(req, request_id="half", anchor=dict(a,index=0)))
+        self.assertEqual(len(self.inbox()), 10)
+        self.post(status=400, **dict(req, request_id="missing", anchor=dict(kind="chart", path="figs/ablation.bar.json",
+                                                                         series="增强", index=1)))
+        self.assertEqual(self.tool(id=self.run_id)["rev"], 5)
+        self.send("report", rev=5, item=3, target=self.run_id, markdown=self.tool(**where)["markdown"]+"备注")
+        self.assertFalse(any(q["replaced"] for q in self.inbox()))
+        path = "figs/errors.heatmap.json"
+        (folder/path).write_bytes(rb.dump(dict(rows=["a"],columns=["b"],values=[[0]])).encode())
+        self.send("report", rev=6, item=3, target=self.run_id, files={path:str(folder/path)})
+        self.assertEqual(sum(q["replaced"] for q in self.stdio("inbox", kind="question",project=self.project)["questions"]), 2)
+        self.assertEqual(self.tool(**where, file=path)["values"][0][1], 8)
+
+    def test_chart_validation_atomic(self):
+        good = self.old_root/"examples/charts/figs"
+        bad = self.source/"bad.json"
+        before = list((rb.data_dir()/"images").iterdir())
+        for kind, data in [
+            ("bar", "{"), ("bar", '{"categories":["x"],"series":{"a":[1],"a":[2]}}'),
+            ("bar", '{"categories":["x"],"series":{"a":[1e999]}}'),
+            ("bar", dict(categories=["x","x"],series={"a":[1,2]})),
+            ("bar", dict(categories=["x"],series={"a":[None]})),
+            ("bar", dict(categories=["x"],series={"a":[True]})),
+            ("bar", dict(categories=["x"],series={"a":[1,2]})),
+            ("scatter", dict(series={"a":[[0,1,""]]})), ("scatter", dict(series={"a":[]})),
+            ("scatter", dict(series={"a":[[0,1]]},html="no")),
+            ("heatmap", dict(rows=["a"],columns=["a","b"],values=[[1]])),
+            ("heatmap", dict(rows=["a"],columns=["a"],values=[[None]])),
+            ("histogram", dict(edges=[0,1,3],series={"a":[1,2]})),
+            ("histogram", dict(edges=[0,1],series={"a":[-1]})),
+            ("histogram", dict(edges=[0,1,2],series={"a":[0]})),
+            *[("boxplot",dict(categories=["a"],series={"a":[v]}))
+              for v in ([1,2,3,4],[0,1,2,4,3],[0,1,None,2,3])]]:
+            path = "bad."+kind+".json"
+            bad.write_bytes((data if isinstance(data,str) else rb.dump(data)).encode())
+            self.reject("INVALID_FIELD", op="edit", target="E001", rev=3,
+                        changes=dict(markdown="# 失败\n![甲](ok.bar.json)\n![乙]("+path+")",
+                                     files={"ok.bar.json":str(good/"ablation.bar.json"),path:str(bad)}))
+        self.assertEqual(before,list((rb.data_dir()/"images").iterdir()))
+        for name, data in [
+            ("histogram",dict(edges=[0,.1,.2,.3], series={"a":[0,1,0]})),
+            ("scatter",dict(series={"a":[[0,0]]})),
+            ("bar",dict(categories=["很长"*40,"零"],series={"a":[-2,0]})),
+            ("boxplot",dict(categories=["a","b"],series={"a":[[1]*5,None]})),
+            ("heatmap",dict(rows=["a","b"],columns=["x","y","z"],values=[[0,None,-1],[-2,0,-2]]))]:
+            report_files.PLUGINS[name].parse(rb.dump(data).encode(), "ok."+name+".json")
+
     def test_search_report_coordinates(self):
         for path in (PATH, "figs/img.png"):
             match = self.tool("list", query=path)["records"][0]["match"]
@@ -197,11 +339,11 @@ class LineQuestions(ServiceFixture):
 
     def test_missing_plugin_and_settings(self):
         req = dict(op="report", target=self.run_id, title="测试", rev=3, request_id="missing",
-                   markdown="![分布](scores.histogram.json)", files={"scores.histogram.json": str(self.file)})
+                   markdown="![分布](scores.radar.json)", files={"scores.radar.json": str(self.file)})
         with patch.object(report_files, "local_file", side_effect=AssertionError):
             error, failed, _ = self.harness.tool_call("submit", req)
         self.assertTrue(failed)
-        self.assertIn("缺少可视化插件 histogram", rb.dump(error))
+        self.assertIn("缺少可视化插件 radar", rb.dump(error))
         with patch.object(report_files, "local_file", side_effect=AssertionError):
             old = dict(req, request_id="old", markdown="![图](a.loss.json)", files={"a.loss.json": str(self.file)})
             error, failed, _ = self.harness.tool_call("submit", old)

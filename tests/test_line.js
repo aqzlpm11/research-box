@@ -23,3 +23,13 @@ test('missing samples break the trend, including at high smoothing', () => {
   assert.equal(result[2][1], -4);
   assert.equal(result[3][1], -4);
 });
+
+test('shared chart code and bundled registration scripts load alongside line', () => {
+  const names = ['bar','scatter','heatmap','histogram','boxplot'];
+  const modules = ['charts',...names].map(name =>
+    readFileSync(require.resolve('../src/web/'+name+'.js'), 'utf8'));
+  const registry = new Map();
+  runInNewContext([source,...modules].join('\n'), {chartRenderers:registry});
+  assert.deepEqual([...registry.keys()], ['line',...names]);
+  for (const draw of registry.values()) assert.equal(typeof draw, 'function');
+});

@@ -64,6 +64,8 @@
 }
 ```
 
+v0.0.19 的五种新图共用 chart 锚点。整图用 path 与 title，柱、箱、散点和直方桶用 series 与 index，矩阵用 index 与 column。重合点可选择。原件变化后按原修订回看，标注不跟随新值。对 `kind="chart"` 的问题，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
+
 折线图的问题只换定位信息。例如以下内容足够 Agent 精确核对数值，无需截屏。
 
 ```json

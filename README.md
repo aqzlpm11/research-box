@@ -78,10 +78,22 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 在运行服务和 stdio MCP 的 Python 环境中执行 `python -m pip install -r requirements.txt`，再重启服务、重连 MCP。正文插图使用 `![验证曲线](figs/curve.png)`。支持静态 PNG、JPEG 和 WebP。
 
-- 已写好的本机 Markdown 报告用 `report` 提交标题、文件绝对路径 `location` 和 `save:true`。只读取这次明确导入的报告与该目录树内直接插入的图片。普通链接、普通附件及仅登记位置的报告不会自动导入。
+- 已写好的本机 Markdown 报告用 `report` 提交标题、文件绝对路径 `location` 和 `save:true`。只读取这次明确导入的报告与该目录树内直接引用的图片和图表数据。普通链接、普通附件及仅登记位置的报告不会自动导入。
 - 直接提交 E、R、A 或报告正文时用 `markdown` 和 `images`。只需给出新图或替换图的来源。工作台展开已存报告可原位看图、放大、下载、修改正文和查看历史。
 - 仅向受信任的本机客户端开放 MCP。默认可显式导入服务账号可读的本机普通文件。可将 `RESEARCH_BOX_IMPORT_DIR` 设为单个本机绝对目录来限制来源，HTTP 和 stdio 进程需分别继承此设置。仅在有权导入时提交，不能使用远程地址或链接重定向。
 - 备份整个数据目录，包含 `history.jsonl` 和 `images/`。旧账本无需迁移，不会自动补图。单独复制离线 HTML 只能保留文字与图注。详见[报告与图片](docs/report-files.md)。
+
+## 随文科研图表
+
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+
+在 Markdown 里写 `![消融对比](figs/ablation.bar.json)`，将以下数据单独保存为 `figs/ablation.bar.json`。
+
+```json
+{"x":"测试集","y":"WER (%)","categories":["近讲","远场"],"series":{"基线":[6.2,12],"增强":[5.9,null]}}
+```
+
+直接提交时用 `files` 将相对名映射到本机绝对路径，导入本机 Markdown 报告时用 `save:true`。在工作台展开图表查看数据或下载原件。参见[六图混排报告](examples/charts/report.md)、[数据格式](docs/research-charts-task.md)和[分页与标注](docs/interface.md#随文可视化与页面问题)。
 
 ## 项目隔离
 

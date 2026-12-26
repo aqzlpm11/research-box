@@ -27,11 +27,15 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 
 ## 报告与插图
 
-可视化先查 `describe.plugins`，按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+
+按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
 
 ```json
 {"x":"step","y":"Loss","series":{"基线":[[0,2.4],[500,1.25]],"增强":[[0,2.38],[400,1.32]]}}
 ```
+
+对 `kind="chart"` 的问题，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。
 
 用户让你看标注时用 `inbox(kind="question", project="项目名")`。按原 target、item、rev 调用 show，曲线再加 `file="figs/valid.line.json"`，按 offset、limit 分页。核对现版和独立证据，按 Q 编号汇报。问题是线索，用户明确要求更正才修改记录。撤下由人操作。
 

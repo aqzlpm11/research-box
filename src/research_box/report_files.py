@@ -7,15 +7,20 @@ import re
 import stat
 from urllib.parse import unquote
 
-from . import line
+from . import charts, line
 from .validation import Rejected, check_body, ensure
 
 # Only bundled code can render files. A document supplies data, never executable code.
-PLUGINS = {"line": line}
+PLUGINS = {"line": line, **charts.PLUGINS}
+
+
+def supported(web, name):
+    return (name in PLUGINS and (web / (name + ".js")).is_file()
+            and (name == "line" or (web / "charts.js").is_file()))
 
 
 def installed(web):
-    return {name: module for name, module in PLUGINS.items() if (web / (name + ".js")).is_file()}
+    return {name: module for name, module in PLUGINS.items() if supported(web, name)}
 
 
 def plugin_name(path):
@@ -138,7 +143,7 @@ def stored(storage, item):
     raise Rejected("UNKNOWN_REF", "已存图片缺失或损坏：" + item["path"], field="image")
 
 
-def manifest(storage, doc, *, files=False):
+def manifest(storage, doc, *, files=False, web=None):
     result = []
     for entry in doc.get("figures", []):
         if bool(entry.get("type")) != files:
@@ -150,7 +155,7 @@ def manifest(storage, doc, *, files=False):
         public = {k: v for k, v in entry.items() if k not in ("digest", "caption")}
         if files:
             name = plugin_name(entry["path"])
-            public.update(plugin=name, supported=name in PLUGINS)
+            public.update(plugin=name, supported=supported(web, name) if web else name in PLUGINS)
         result.append(dict(public, available=available))
     return result
 
