@@ -2,6 +2,8 @@
 async page => {
   page.setDefaultTimeout(6000);
   const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+  const errors=[];
+  page.on('pageerror',error=>errors.push(String(error)));
   const report=page.locator('[data-item="3"]');
   const chart=kind=>report.locator('.chart[data-plugin="'+kind+'"]');
   const ask=page.locator('header').getByRole('button',{name:'标问题',exact:true});
@@ -9,6 +11,8 @@ async page => {
   const resources=()=>page.evaluate(()=>performance.getEntriesByType('resource').map(r=>r.name));
   await report.waitFor();
   check(!(await resources()).some(url=>url.includes('/api/file')),'collapsed report loaded files');
+  check(!(await resources()).some(url=>url.endsWith('/echarts.min.js') || url.endsWith('charts/line.js')),
+    'closed report loaded renderer');
   await report.locator('summary').first().click();
   await chart('line').locator('canvas').waitFor({state:'attached'});
   const samples={
@@ -157,5 +161,12 @@ async page => {
     await view.waitFor();
     check(await report.locator('canvas').count()===6 && !await tip.isVisible(),'reopen');
   }
-  return report.locator('canvas').count();
+  const download=page.waitForEvent('download');
+  await line.locator('a[download]').click();
+  check((await download).suggestedFilename()==='loss.line.json','original download');
+  await line.evaluate(el=>{window.testInstance=echarts.getInstanceByDom(el.querySelector('.ec-view'));});
+  await page.evaluate(()=>location.hash='inbox');
+  await page.waitForFunction(()=>window.testInstance.isDisposed());
+  check(!errors.length,errors.join(' / '));
+  return Object.keys(types).length;
 }

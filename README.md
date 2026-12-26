@@ -8,6 +8,8 @@ Research Box 用 Markdown 记录研究。每个实验是一份持续修订的研
 
 ## 仓库布局
 
+维护工具代码前请先读[开发规约](docs/development.md)，按职责表选择入口和验收用例。
+
 应用代码在 `src/research_box/`，网页和连接页资源在 `src/web/`，隔离测试在 `tests/`。根目录保留原有启动和维护命令。运行时请保留完整的 `src/` 目录，个人配置和正式数据默认保存在用户主目录 `~/.research_box/`。
 
 ## 用 MCP 记录与检索

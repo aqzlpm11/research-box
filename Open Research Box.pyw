@@ -9,10 +9,10 @@ import service
 
 if __name__ == "__main__":
     try:
-        port = service.rb.settings.current(service.rb.ROOT).port
+        port = service.settings.current(service.settings.ROOT).port
         origin = f"http://127.0.0.1:{port}"
         service.main(open_browser=True)
-    except service.rb.Rejected as exc:
+    except service.Rejected as exc:
         ctypes.windll.user32.MessageBoxW(None, str(exc), "Research Box", 0x10)
     except OSError:
         try:

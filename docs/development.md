@@ -1,6 +1,6 @@
 # Research Box 开发规约
 
-适用于维护工具本身的 Agent 和开发者。登记科研事实按根目录的 [AGENTS.md](../AGENTS.md) 操作。本页描述重构后的职责边界，迁移期间按[改造与验收任务书](architecture-refactor-task.md)逐步落实。
+适用于维护工具本身的 Agent 和开发者。登记科研事实按根目录的 [AGENTS.md](../AGENTS.md) 操作。下表列出当前职责。重构基线和 A1–A13 验收用例见[改造与验收任务书](architecture-refactor-task.md)。
 
 ## 改之前
 
@@ -19,8 +19,10 @@
 | 文件、旧账本、生成副本 | `storage.py`、`history.py`、`projections.py`、`report_files.py` | 已入账事实优先。历史读取不访问导入源，副本冲突不覆盖 |
 | 查询与阅读 | `retrieval.py`、`reader.py`、`reader.js` | MCP 与页面使用相同的编号、修订、报告序号和关系语义 |
 | 工具、传输、库主动作 | `tools.py`、`service.py`、`environment.py` | 两种 MCP 共用分派。库主权限、来源校验、操作确认留在入口 |
-| 页面交互、设置和标注 | `web.js`、`editor.js`、`autocheck.js`、`questions.js` 及对应后端 | 离线阅读独立工作。密钥和本机私有配置不进入页面数据、MCP、账本或日志 |
-| 科研图表 | `charts.py`、`line.py`、`web/charts/<类型>.js` | Python 管数值、取数和原始定位，类型模块管图形，公共引擎只管通用交互 |
+| 版本、配置与本机检查 | `__init__.py`、`settings.py`、`environment.py` | `rb.py` 保留维护命令和兼容导出。导入模块不创建库。环境检查只在库主确认后执行 |
+| 页面交互、设置和标注 | `web.js`、`controls.js`、`editor.js`、`autocheck.js`、`questions.js` 及对应后端 | 离线阅读独立工作。密钥和本机私有配置不进入页面数据、MCP、账本或日志 |
+| 随文文件与图表证据 | `report_files.py`、`charts.py`、`line.py`、`questions.py` | `report_files.PLUGINS` 是唯一名单。按原修订解析证据，处理器的 `chart_value` 解释真实下标和原值 |
+| 图表显示 | `charts/index.js`、`charts/engine.js`、`charts/<类型>.js` | index 管加载和释放，engine 管视口、按钮和手势，类型的 `create(data)` 管绘制、说明、命中和定位 |
 
 ## 写代码时
 
@@ -36,3 +38,9 @@
 - 按改动范围运行相关测试及 [CI 检查](../.github/workflows/portability.yml)。改 WebUI 要实际走通交互。改协议核对 stdio、HTTP、describe 和示例。改持久化核对旧历史、重复请求、旧 rev 及失败恢复。
 - 同步受影响的使用说明、官方 Skill、模板和接口例子。行为没变就不重写历史任务书。清理本次临时写入的调试逻辑、重复入口和试验文件，检查最终差异。
 - 交接说明改了什么、规则现在归谁、怎样验证、哪些尚未验证。发布仅按用户授权及根目录规约进行。
+
+## 本机验证
+
+在仓库根目录使用临时用户目录运行 `python -X utf8 -B -m unittest discover`。其中 `tests/test_architecture.py` 用 AST 检查反向依赖。前端运行 `node --test tests/test_markdown.js tests/test_line.js`，语法检查范围见 CI。改图表时另用已安装的 Playwright CLI 和 Chrome 运行 `python -B -m tests.browser_charts`。浏览器测试使用临时库，不需要启动日常服务。
+
+在线工作台通过 `web.js` 装配，控件从 `controls.js` 导入。新增普通模块须在服务白名单登记。图表类型通过后端名单自动发现。离线页只内嵌阅读器和固定依赖，改模板时保留原始快照数据声明及签章检查。

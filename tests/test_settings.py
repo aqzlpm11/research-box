@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from unittest.mock import patch
@@ -35,6 +36,14 @@ class SettingsTests(ServiceFixture):
             self.assertFalse((self.root / "data").exists())
             with patch.object(rb.settings, "ROOT", self.root.parent / "other-checkout"):
                 self.assertEqual(rb.data_dir(), page.parent)
+
+    def test_launchers_use_current_settings(self):
+        with patch.object(service, "main") as start:
+            runpy.run_path(str(self.old_root / "Open Research Box.pyw"), run_name="__main__")
+            start.assert_called_once_with(open_browser=True)
+        with patch.object(service, "main", side_effect=rb.Rejected("STORE_CONFLICT", "虚构配置错误")):
+            with self.assertRaisesRegex(SystemExit, "虚构配置错误"):
+                runpy.run_path(str(self.root / "service.py"), run_name="__main__")
 
     def test_shared_settings(self):
         self.assertEqual(rb.data_dir(), self.storage)

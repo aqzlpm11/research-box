@@ -17,10 +17,17 @@ jobs:
           node-version: '22'
       - run: python check_paths.py --staged
       - run: python -m pip install -r requirements.txt
-      - run: python -X utf8 -B -m unittest discover
-      - run: node --check src/web/web.js
-      - run: node --check src/web/editor.js
-      - run: node --check src/web/autocheck.js
-      - run: node --check src/web/line.js
-      - run: node --check src/web/questions.js
+      - name: Isolated regression and import boundaries
+        env:
+          HOME: ${{ runner.temp }}/rb-home
+          USERPROFILE: ${{ runner.temp }}/rb-home
+          RESEARCH_BOX_DATA_DIR: ""
+          RESEARCH_BOX_IMPORT_DIR: ""
+        run: python -X utf8 -B -m unittest discover
+      - name: Check reader and native browser modules
+        run: |
+          Get-ChildItem src/web,src/web/charts -Filter *.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - run: node --test tests/test_markdown.js tests/test_line.js

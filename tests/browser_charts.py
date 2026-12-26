@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import uuid
 
-from . import test_line_questions
+from unittest.mock import patch
 
 
 def main():
@@ -14,6 +14,13 @@ def main():
     if not executable:
         raise SystemExit("Install playwright-cli and Chrome to run the browser checks")
     browser_env = os.environ.copy()
+    with tempfile.TemporaryDirectory() as home, patch.dict(
+            os.environ, HOME=home, USERPROFILE=home, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR=""):
+        verify(executable, browser_env)
+
+
+def verify(executable, browser_env):
+    from . import test_line_questions
     session = "-s=rb" + uuid.uuid4().hex[:12]
     case = test_line_questions.LineQuestions()
     case.setUp()
