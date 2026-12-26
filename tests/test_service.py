@@ -12,6 +12,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 import rb
 from src.research_box import commands, environment
@@ -21,6 +22,49 @@ from .service_fixture import Harness, ServiceFixture, _find_dict
 
 
 class ServiceAcceptanceT13(ServiceFixture):
+    def input_assets(self):
+        self.open_project()
+        self.send("asset", project=self.project, kind="环境", markdown="# 原环境", location="lab:/old-env")
+        image, chart = self.workspace/"sample.png", self.workspace/"steps.line.json"
+
+        def version(label, color, value):
+            self.fixture_image(image, color)
+            chart.write_text(rb.dump(dict(x="step", y="Loss", series={"demo": [[1, value], [2, 1]]})), encoding="utf8")
+            return dict(markdown=f"# {label}代码\n\n{label}说明\n\n![样例](sample.png)\n\n![曲线](steps.line.json)",
+                        images={image.name: str(image)}, files={chart.name: str(chart)},
+                        locations=[dict(location="lab:/"+color), dict(location="cache:/"+color)])
+
+        self.send("asset", project=self.project, kind="代码", **version("旧", "blue", 7))
+        self.harness.owner("guide", target="A002", rev=1, applies="示例机", verify="检查输出", text="旧步骤")
+        self.send("attach", target="A002", rev=2, name="旧附件", type="document", location="lab:/note")
+        self.send("experiment", project=self.project, markdown="# 输入版本\n" + "\n\n".join(f"段落 {i}" for i in range(40)))
+        self.send("run", target="E001", rev=1, state="完成", markdown="# 运行记录\n\n观察结果",
+                  inputs=[dict(role="环境", ref="A001"), dict(role="代码", ref="A002", guide_rev=2, detail="现场版本")])
+        self.send("edit", target="A001", rev=1, changes=dict(locations=[dict(location="lab:/new-env")]))
+        self.send("edit", target="A002", rev=3, changes=version("新", "red", 9))
+        self.harness.owner("guide", target="A002", rev=4, applies="新机器", verify="核对结果", text="新步骤")
+
+    def test_input_asset_preview(self):
+        self.input_assets()
+        h = self.harness
+        params = dict(id="A002", rev=3, project=self.project)
+        path = "/api/asset?" + urlencode(params)
+        status, _, old = h.json_request("GET", path)
+        self.assertEqual(status, 200)
+        self.assertEqual((old["id"], old["rev"], old["title"]), ("A002", 3, "旧代码"))
+        for text in ("lab:/blue", "cache:/blue", "旧步骤", "旧附件", "旧说明", "steps.line.json", "sample.png"):
+            self.assertIn(text, rb.dump(old))
+        for text in ("新代码", "新步骤", "lab:/red", "lab:/new-env", "E001/R1", "checks"):
+            self.assertNotIn(text, rb.dump(old))
+        current = next(r for r in h.json_request("GET", "/api/data")[2]["records"] if r["id"] == "A002")
+        self.assertEqual((current["title"], current["rev"]), ("新代码", 5))
+        self.assertIn("旧代码", h.request("GET", "/api/markdown?id=A002&rev=3")[2])
+        for changes, status in [(dict(rev=0), 400), (dict(rev=99), 404), (dict(project="其他"), 404),
+                                (dict(project=""), 400), (dict(id="E001"), 400), (dict(item=1), 400)]:
+            self.assertEqual(h.request("GET", "/api/asset?" + urlencode(params | changes))[0], status)
+        for url in (path+"&rev=3", "/api/asset?id=A002&rev=3", "/api/asset?id=A002"):
+            self.assertEqual(h.request("GET", url)[0], 400)
+
     def test_run_environment(self):
         self.open_project()
         self.send("experiment", project=self.project, title="测试")

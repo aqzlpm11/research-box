@@ -36,6 +36,7 @@ export function installQuestions() {
   const itemOf = el => Number(el.closest('[data-item]')?.dataset.item) || undefined;
   const rootFor = el => el.closest('article.md');
   function address(el) {
+    if (drawer.hasAttribute('data-historical')) return;
     const key = owner(el), record = lookup(key);
     const area = drawer.open ? $('drawer-content') : $('detail');
     if (!area.contains(el) || !el.closest('article.md') || !record?.project || record.deleted ||
@@ -231,7 +232,7 @@ export function installQuestions() {
   const currentTarget = q => q.current_target || q.target;
   function locate(q) {
     const a=q.anchor;
-    if (q.replaced || q.changed) return;
+    if (drawer.hasAttribute('data-historical') || q.replaced || q.changed) return;
     const area = drawer.open ? $('drawer-content') : $('detail');
     const inside=el=>owner(el)===currentTarget(q) && itemOf(el)===q.item;
     const root=[...area.querySelectorAll('article.md')].find(inside);

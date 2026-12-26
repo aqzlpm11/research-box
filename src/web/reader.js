@@ -249,8 +249,8 @@ function renderInputs(s){
     const title=esc(i.role)+(i.ref?' '+ref(i.ref,{from:s.key})+' '+esc(byId[i.ref]?.title||'') :'');
     const label='登记时的资产 · rev '+i.ref_rev;
     const history=!i.ref_rev?'':online&&!data.starter?
-      '<a target="_blank" rel="noopener" href="/api/markdown?id='+i.ref+'&amp;rev='+i.ref_rev+'">'+label+
-      '</a> · <a href="'+url(i.ref,{from:s.key})+'">当前资产</a>':esc(i.ref)+' · '+label;
+      '<button type="button" class="input-asset" data-asset="'+esc(i.ref)+'" data-rev="'+i.ref_rev+'">'+label+
+      '</button> · <a href="'+url(i.ref,{from:s.key})+'">当前资产</a>':esc(i.ref)+' · '+label;
     const detail=[esc(i.detail||''),history,version].filter(Boolean).join(' · ');
     return detail?'<details><summary>'+title+'</summary>'+detail+'</details>':'<div>'+title+'</div>';
   }).join('');
@@ -319,10 +319,10 @@ function renderRelations(s){
       '">'+esc(name)+'</a>'+(state?'<small class="summary">上次登记为'+esc(state)+'</small>':'')+'</td><td>'+esc(labels[edge.kind]+(edge.role?' · '+edge.role:''))+'</td></tr>';
   }).join('')+'</tbody></table></div></details>';
 }
-function renderSection(s,focus,guideRev,from){
+function renderSection(s,focus,guideRev,from,historical){
   const run=s.key.includes('/');
   const sections=[], entries=[], locations=[], meta=[];
-  const record=byId[s.key.split('/')[0]];
+  const record=historical||byId[s.key.split('/')[0]];
   let state='',who='';
   for(const line of s.body.split('\n')){
     if(!line.trim()) continue;
@@ -347,7 +347,7 @@ function renderSection(s,focus,guideRev,from){
   }
   if(s.origin)entries.push(['产自',ref(s.origin)]);
   if(s.source)entries.push(['来源',esc(s.source)]);
-  const outputs=links[s.key].incoming.filter(edge=>edge.kind==='origin');
+  const outputs=historical?[]:links[s.key].incoming.filter(edge=>edge.kind==='origin');
   if(outputs.length)entries.push(['产物',outputs.map(edge=>ref(edge.ref,{from:s.key})).join(' ')]);
   let text=sections.join('')+facts(entries)+renderLocations(s,locations)+renderGuides(s,guideRev,from);
   for(const correction of s.corrections||[]){
@@ -436,20 +436,63 @@ function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview'))
   if(!record)return false;
   const guideRev=Number(match[2]);
   const from=new URLSearchParams(query).get('from')||undefined;
-  const [top,...more]=record.sections;
-  drawer.classList.toggle('asset-card',compact);
-  $('drawer-content').dataset.record=record.id;
-  $('drawer-link').href=url(record.id,{from,guide:guideRev});
-  $('drawer-content').innerHTML='<div class="line"><b class="id">'+record.id+'</b>'+esc(assetType(record))+
-    '</div><div id="drawer-title">'+(top.markdown?'':'<h1>'+esc(record.title)+'</h1>')+'</div>'+
-    renderSection(top,record.id,guideRev,from)+more.map(s=>renderSection(s,record.id)).join('')+
-    renderRelations(top);
-  if(!drawer.open)drawer.showModal();
-  online?.questions?.schedule();
-  drawer.scrollTop=0;
-  if(guideRev)$('drawer-content').querySelector('details[open]')?.scrollIntoView({block:'nearest'});
+  prepareDrawer(record.id,from,guideRev,compact,false);
+  displayAsset(record,from,guideRev,false);
   return true;
 }
+function prepareDrawer(id,from,guideRev,compact,historical){
+  drawer.classList.toggle('asset-card',compact);
+  drawer.toggleAttribute('data-historical',historical);
+  const link=$('drawer-link');
+  link.href=url(id,{from,guide:guideRev});
+  link.textContent=historical?'打开当前资产页面 ↗':'打开资产页面 ↗';
+  const content=$('drawer-content');
+  content.replaceChildren();
+  content.dataset.record=id;
+  if(!drawer.open)drawer.showModal();
+  drawer.scrollTop=0;
+  online?.questions?.schedule();
+  return content;
+}
+function displayAsset(record,from,guideRev,historical){
+  const [top,...more]=record.sections;
+  const label=record.id+(historical?' · 登记时 · rev '+record.rev+' · 只读':'');
+  $('drawer-content').innerHTML='<div class="line"><b class="id">'+esc(label)+'</b>'+esc(assetType(record))+
+    '</div><div id="drawer-title">'+(top.markdown?'':'<h1>'+esc(record.title)+'</h1>')+'</div>'+
+    renderSection(top,record.id,guideRev,from,historical&&record)+
+    more.map(s=>renderSection(s,record.id,undefined,undefined,historical&&record)).join('')+
+    (historical?'':renderRelations(top));
+  if(guideRev)$('drawer-content').querySelector('details[open]')?.scrollIntoView({block:'nearest'});
+}
+async function previewInput(trigger){
+  const {asset:id,rev}=trigger.dataset;
+  const from=trigger.closest('.run').id;
+  const project=byId[from.split('/')[0]].project;
+  const content=prepareDrawer(id,from,undefined,false,true);
+  // Replacing the loading node invalidates a pending request, even for the same asset.
+  const loading=document.createElement('p');
+  loading.id='drawer-title';
+  loading.textContent='正在读取 '+id+' 的 rev '+rev+'…';
+  content.append(loading);
+  try{
+    const record=await online.assetAt({id,rev,project});
+    if(drawer.open&&loading.isConnected)displayAsset(record,from,undefined,true);
+  }catch{
+    if(!drawer.open||!loading.isConnected)return;
+    loading.textContent='无法读取 '+id+' 的 rev '+rev;
+    const retry=document.createElement('button');
+    retry.textContent='重试';
+    retry.className='action-button';
+    retry.onclick=()=>previewInput(trigger);
+    content.append(retry);
+  }
+}
+drawer.addEventListener('close',()=>{
+  if(!drawer.open&&drawer.hasAttribute('data-historical')){
+    drawer.removeAttribute('data-historical');
+    $('drawer-content').replaceChildren();
+  }
+});
 function plainClick(event){
   return event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey;
 }
@@ -576,6 +619,8 @@ $('asset-types').onclick=e=>{
   [...$('asset-types').querySelectorAll('button')].find(b=>b.dataset.kind===assetKind)?.focus();
 };
 $('detail').addEventListener('click',e=>{
+  const input=e.target.closest('.input-asset');
+  if(input)return previewInput(input);
   const link=e.target.closest('a[href^="#"]');
   if(!link||!plainClick(e))return;
   if((selected?.startsWith('E')||link.hasAttribute('data-compact-preview'))&&openAssetDrawer(link)){

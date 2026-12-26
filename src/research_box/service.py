@@ -20,9 +20,9 @@ from . import VERSION, autocheck, questions, settings
 from .catalogue import attachments
 from .commands import commit, set_pin
 from .environment import check_binding, run_check, web_checks
-from .history import load
+from .history import at_revision, load
 from .projections import markdown
-from .reader import read_document, reader, reader_data, show, starter_records
+from .reader import public_row, read_document, reader, reader_data, show, starter_records
 from .report_files import MIB, installed
 from .storage import SAMPLES_DISMISSED, SKILL_FILES, atomic, data_dir, dump, locked, read
 from .tools import TOOLS, dispatch, read_args
@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, read(web / file), "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, reader_data(load()[0], web=True, checks=web_checks()))
-            elif path in ("/api/document", "/api/image", "/api/file"):
+            elif path in ("/api/asset", "/api/document", "/api/image", "/api/file"):
                 args = parse_qs(target.query, keep_blank_values=True)
                 ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
                 fields = {k: v[0] for k, v in args.items()}
@@ -365,7 +365,14 @@ class Handler(BaseHTTPRequestHandler):
                 ensure("rev" in fields and ("image" in fields) == (path == "/api/image") and
                        ("file" in fields) == (path == "/api/file"),
                        "INVALID_FIELD", "请提供修订及对应的图片名")
-                result = read_document(load()[0], read_args("show", fields, {}), raw=path == "/api/file",
+                query = read_args("show", fields, {})
+                if path == "/api/asset":
+                    ensure(set(fields) == {"id", "rev", "project"} and re.fullmatch(r"A[0-9]{3,}", query.id)
+                           and query.project.strip(), "INVALID_FIELD", "请指定资产编号、项目和修订号")
+                    original = at_revision(load()[0], query)
+                    self.emit(200, public_row(original.records[query.id], reading=True))
+                    return
+                result = read_document(load()[0], query, raw=path == "/api/file",
                                           include_attachment=path == "/api/document")
                 if path == "/api/file":
                     self.emit(200, result, "application/json", filename=quote(fields["file"].split("/")[-1]))

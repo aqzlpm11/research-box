@@ -339,4 +339,5 @@ trigger.title = '设置';
 trigger.setAttribute('aria-label', 'Research Box 设置');
 trigger.append(...brand.childNodes);
 brand.replaceWith(trigger);
-rbReader.mount({ projects, detail, inbox, startProject, pinButton, questions:installQuestions() });
+const assetAt = params => api('/api/asset?'+new URLSearchParams(params));
+rbReader.mount({ assetAt, projects, detail, inbox, startProject, pinButton, questions:installQuestions() });

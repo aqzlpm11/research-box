@@ -1,0 +1,103 @@
+async page => {
+  page.setDefaultTimeout(12000);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const errors = [], requests = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', req => requests.push(new URL(req.url())));
+  const start = page.url(), count = page.context().pages().length;
+  const drawer = page.locator('#asset-drawer');
+  const code = page.locator('button[data-asset="A002"]');
+  const env = page.locator('button[data-asset="A001"]');
+  const current = page.locator('.run').getByText('当前资产', {exact:true}).last();
+  const historical = drawer.getByText('A002 · 登记时 · rev 3 · 只读', {exact:true});
+  const link = drawer.locator('#drawer-link');
+  const close = drawer.locator('#drawer-close');
+  const run = page.locator('.run').first();
+  await run.waitFor();
+  await run.locator('summary').filter({hasText:'环境 A001'}).click();
+  await run.locator('summary').filter({hasText:'代码 A002'}).click();
+  await code.evaluate(el => el.scrollIntoView({block:'center'}));
+  await code.focus();
+  const before = await page.evaluate(()=>[scrollY,document.querySelector('.project-filter')?.value]);
+  check(!requests.some(r=>r.pathname==='/api/asset'), 'premature fetch');
+  await page.keyboard.press('Enter');
+  await historical.waitFor();
+  check((await link.innerText()).includes('打开当前资产页面') && (await link.getAttribute('href')).includes('from=E001%2FR1'), 'return path');
+  const old = await drawer.textContent();
+  for (const text of ['旧代码','旧说明','旧附件','主位置','副本','lab:/blue','cache:/blue','旧步骤'])
+    check(old.includes(text),'missing '+text);
+  for (const text of ['新代码','新说明','新步骤','lab:/red','登记的输入'])
+    check(!old.includes(text),'mixed '+text);
+  const media = async (rev,blue) => {
+    const img = drawer.locator('img').first();
+    await img.scrollIntoViewIfNeeded();
+    await img.evaluate(el=>el.decode());
+    const pixel=await img.evaluate(el=>{
+      const ctx=document.createElement('canvas').getContext('2d');
+      ctx.drawImage(el,0,0);
+      return Array.from(ctx.getImageData(0,0,1,1).data);
+    });
+    check(pixel[blue?2:0]===255,'wrong image');
+    await drawer.locator('.chart').scrollIntoViewIfNeeded();
+    await drawer.locator('.chart canvas').first().waitFor({timeout:30000});
+    for (const path of ['/api/image','/api/file'])
+      check(requests.some(r=>r.pathname===path && r.searchParams.get('id')==='A002' && r.searchParams.get('rev')===rev),path+' rev '+rev);
+  };
+  await media('3',true);
+  const select = async () => {
+    await drawer.locator('article.md p').first().evaluate(el=>getSelection().selectAllChildren(el));
+    await page.waitForTimeout(120);
+    return page.locator('.question-float').isVisible();
+  };
+  check(!await select() && !await drawer.locator('.question-icon,.question-mark,.question-list').count(), 'history is writable');
+  await page.evaluate(()=>{navigator.clipboard.writeText=async value=>{window.copied=value;};});
+  await drawer.locator('.copy-place').first().click();
+  check(await page.evaluate(()=>window.copied)==='lab:/blue','copied current location');
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({state:'hidden'});
+  check(await code.evaluate(el=>el===document.activeElement),'focus');
+  check(await code.isVisible() && await env.isVisible() && await run.evaluate(el=>el.open),'collapsed run');
+  const after=await page.evaluate(()=>[scrollY,document.querySelector('.project-filter')?.value]);
+  check(before[0]>0 && before.join()===after.join(),'lost position '+before+' vs '+after);
+  check(page.url()===start && page.context().pages().length===count && !requests.some(r=>r.pathname==='/api/markdown'),'navigation');
+  await current.click();
+  await drawer.getByText('新代码',{exact:true}).waitFor();
+  await media('5',false);
+  check(await select(),'current comment disabled');
+  check((await link.innerText()).includes('打开资产页面'),'current link');
+  await close.click();
+  await env.click();
+  await drawer.getByText('访问入口',{exact:true}).waitFor();
+  check((await drawer.innerText()).includes('lab:/old-env'),'environment');
+  await page.mouse.click(8,200);
+  await drawer.waitFor({state:'hidden'});
+  await page.route('**/api/asset?*',route=>route.fulfill({status:404,json:{error:{message:'missing'}}}),{times:1});
+  await code.click();
+  await drawer.getByText('无法读取 A002 的 rev 3').waitFor();
+  await drawer.getByText('重试').click();
+  await historical.waitFor();
+  await close.click();
+  let release;
+  const delayed = new Promise(resolve=>{release=resolve});
+  await page.route('**/api/asset?*',async route=>{await delayed;await route.continue()},{times:1});
+  await code.click();
+  await drawer.getByText('正在读取',{exact:false}).waitFor();
+  await close.click();
+  await current.click();
+  const response=page.waitForResponse(r=>r.url().includes('/api/asset?'));
+  release();
+  await (await response).finished();
+  await page.waitForTimeout(160);
+  check(await drawer.getByText('新代码',{exact:true}).isVisible() && !await historical.isVisible(),'stale response');
+  await close.click();
+  await run.locator('a').filter({hasText:'说明 rev'}).first().click();
+  await drawer.locator('details[open]').filter({hasText:'旧步骤'}).waitFor();
+  await close.click();
+  await page.evaluate(()=>{
+    const input=rbReader.record('E001').sections[1].inputs[1];
+    delete input.ref_rev;
+    rbReader.route();
+  });
+  check(!await code.count(),'invented a revision');
+  check(!errors.length,errors.join(';'));
+}

@@ -41,6 +41,6 @@
 
 ## 本机验证
 
-在仓库根目录使用临时用户目录运行 `python -X utf8 -B -m unittest discover`。其中 `tests/test_architecture.py` 用 AST 检查反向依赖。前端运行 `node --test tests/test_markdown.js tests/test_line.js`，语法检查范围见 CI。改图表时另用已安装的 Playwright CLI 和 Chrome 运行 `python -B -m tests.browser_charts`。浏览器测试使用临时库，不需要启动日常服务。
+在仓库根目录使用临时用户目录运行 `python -X utf8 -B -m unittest discover`。其中 `tests/test_architecture.py` 用 AST 检查反向依赖。前端运行 `node --test tests/test_markdown.js tests/test_line.js`，语法检查范围见 CI。改图表时另用已安装的 Playwright CLI 和 Chrome 运行 `python -B -m tests.browser_charts`。改运行输入或资产抽屉时运行 `python -B -m tests.browser_assets`。浏览器测试使用临时库，不需要启动日常服务。
 
 在线工作台通过 `web.js` 装配，控件从 `controls.js` 导入。新增普通模块须在服务白名单登记。图表类型通过后端名单自动发现。离线页只内嵌阅读器和固定依赖，改模板时保留原始快照数据声明及签章检查。
