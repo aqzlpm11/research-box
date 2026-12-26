@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 import re
 
-from . import autocheck, report_files
+from . import autocheck, report_files, review_log
 from .admission import WRITABLE_STATES, require
 from .catalogue import value
 from .history import apply_document, attach_source, document_target, load, record_revision
@@ -69,13 +69,19 @@ def commit(channel, req, confirm=None, *, source=None):
                "INVALID_FIELD", "skip_autocheck 仅接受 Agent 提交的布尔值")
     key = (source or channel, short("request_id", req.get("request_id")))
     reviewed = None
+    attempt = review_log.Attempt()
     while True:
         with locked():
-            outcome = _commit_locked(channel, req, confirm, source, key, skip, reviewed)
-        if not isinstance(outcome, autocheck.Review):
-            return outcome
+            try:
+                outcome = _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt)
+            except Exception as exc:
+                attempt.finish(data_dir(), exc)
+                raise
+            if not isinstance(outcome, autocheck.Review):
+                attempt.finish(data_dir())
+                return outcome
         reviewed = outcome
-        reviewed.run()
+        reviewed.run(attempt)
 
 
 def _prepare_files(box, result, event, previous_text):
@@ -100,7 +106,7 @@ def _prepare_files(box, result, event, previous_text):
     return blobs
 
 
-def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
+def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
     box, log, previous = load()
     # No-op trash requests still need stable retries after a later restore.
     cache_path = data_dir() / ".noop-receipts.json"
@@ -193,7 +199,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     if review:
         record = box.records[result["id"].split("/")[0]]
         decision = autocheck.admit(data_dir(), atomic, key, req, record["project"],
-                                   box.sections[result["id"]], prior, event.get("document"), skip, reviewed, box.records)
+                                   box.sections[result["id"]], prior, event.get("document"), skip, reviewed, box.records, attempt)
         if isinstance(decision, autocheck.Review):
             return decision
         event["autocheck"] = decision
@@ -208,6 +214,8 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed):
     box.checkpoint = event["checksum"]
     atomic(data_dir() / LOG, log.rstrip("\n") + ("\n" if log else "") + dump(event) + "\n")
     if "autocheck" in event:
+        if attempt.data:
+            attempt.data.update(written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
         result = dict(result, autocheck=event["autocheck"])
         autocheck.clear_retry(data_dir(), key, atomic)
     try:

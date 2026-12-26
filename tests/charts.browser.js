@@ -6,7 +6,17 @@ async page => {
   page.on('pageerror',error=>errors.push(String(error)));
   const report=page.locator('[data-item="3"]');
   const chart=kind=>report.locator('.chart[data-plugin="'+kind+'"]');
-  const ask=page.locator('header').getByRole('button',{name:'标问题',exact:true});
+  async function pick(host) {
+    const frame=host.locator('..');
+    const icon=frame.locator('.question-icon');
+    const whole=frame.getByText('评论整图',{exact:true});
+    const top=await host.evaluate(el=>el.getBoundingClientRect().top+scrollY);
+    await host.hover();
+    check(!await whole.isVisible() && await icon.evaluate(el=>getComputedStyle(el.parentNode).opacity==='1'),'hover');
+    await icon.click();
+    check(await whole.isVisible() && Math.abs(top-await host.evaluate(el=>el.getBoundingClientRect().top+scrollY))<1,'pick layout');
+    return whole;
+  }
   const dialog=page.locator('dialog[open]').last();
   const resources=()=>page.evaluate(()=>performance.getEntriesByType('resource').map(r=>r.name));
   await report.waitFor();
@@ -31,7 +41,7 @@ async page => {
   }
   async function save(label) {
     await dialog.locator('textarea').fill(label);
-    await dialog.getByText('保存问题').click();
+    await dialog.getByText('保存评论').click();
     await dialog.waitFor({state:'hidden'});
   }
   const types={line:'line',bar:'bar',scatter:'scatter',heatmap:'heatmap',histogram:'line',boxplot:'boxplot'};
@@ -73,7 +83,7 @@ async page => {
   await touch.detach();
   check((await tip.innerText()).includes('1.68125') && await tip.isVisible(),'touch');
   await line.screenshot({path:'line.png'});
-  await ask.click();
+  await pick(line);
   await line.locator('canvas').click({position:p});
   check((await dialog.innerText()).includes('1.25'),'original annotation');
   await save('line value');
@@ -105,7 +115,7 @@ async page => {
     await tip.waitFor();
     check((await tip.innerText()).includes(expected),kind+' tooltip '+await tip.innerText());
     await host.screenshot({path:kind+'.png'});
-    await ask.click();
+    await pick(host);
     await canvas.click({position});
     if(kind==='scatter'){
       const choices=dialog.locator('option');
@@ -114,8 +124,8 @@ async page => {
       check((await dialog.locator('option:checked').innerText()).includes('S3'),'select S3');
     }else check((await dialog.innerText()).includes(expected),kind+' annotation');
     await save(kind+' value');
-    await ask.click();
-    await host.locator('.chart-head strong').click();
+    const whole=await pick(host);
+    await whole.click();
     await save(kind+' whole');
     await host.getByText('查看数据',{exact:true}).click();
     check((await host.locator('table').innerText()).includes(expected),kind+' table');
@@ -148,6 +158,26 @@ async page => {
   check(await point(scatter,{series:'大模型',index:0}),'reset');
   await page.setViewportSize({width:390,height:844});
   check(await point(line,obs),'line narrow');
+  const original=page.locator('[data-item="1"]').first();
+  await original.locator('summary').first().click();
+  const image=original.locator('.illustration');
+  await image.scrollIntoViewIfNeeded();
+  const icon=image.locator('..').locator('.question-icon');
+  await page.mouse.move(1,1);
+  check(await icon.evaluate(el=>getComputedStyle(el.parentNode).opacity==='0'),'idle image action');
+  await icon.focus();
+  check(await icon.evaluate(el=>getComputedStyle(el.parentNode).opacity==='1'),'keyboard');
+  await icon.press('Enter');
+  await page.keyboard.press('Escape');
+  check(!await image.locator('..').getByText('评论整图').isVisible(),'cancel image');
+  await image.locator('img').click();
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  await (await pick(image)).click();
+  await dialog.locator('textarea').waitFor();
+  await dialog.locator('.dialog-close').click();
+  await original.locator('summary').first().click();
   await matrix.screenshot({path:'matrix-mobile.png'});
   for (const [kind,[anchor]] of Object.entries(samples))
     check(await point(chart(kind),anchor),kind+' narrow');

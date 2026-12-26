@@ -1,32 +1,13 @@
-import { $, api, button, bar, draftFor, resume, dialog, control, choice } from './controls.js';
+import { reviewHistory } from './review-log.js';
+import { $, api, button, bar, dialog, control, choice } from './controls.js';
 
 const modes = {off: '不检查', advisory: '建议', required: '强制', invalid: '配置损坏'};
 const readPolicy = () => api('/api/owner/autocheck/read', {});
 
-const warning = button('',()=>settings(2));
-warning.className='autocheck-warning';
-warning.hidden=true;
-document.querySelector('header').after(warning);
-let warningRequest=0;
-async function refreshWarning() {
-  const token=++warningRequest;
-  let message;
-  try {
-    message=(await api('/api/owner/autocheck/warning',{})).warning;
-  } catch { message='无法读取 AutoCheck 状态，请检查本机服务。'; }
-  if (token!==warningRequest) return;
-  warning.textContent=message;
-  warning.hidden=!message;
-}
-window.addEventListener('focus',refreshWarning);
-refreshWarning();
-
 function editPolicy(rule) { settings(2, rule); }
 
 function settings(index = 0, rule) {
-  const draft = draftFor('settings');
-  if (resume('settings')) return draft.selectPage(index, rule);
-  const panel = dialog('Research Box 设置', 'settings');
+  const panel = dialog('Research Box 设置');
   panel.el.classList.add('settings-dialog');
   panel.body.className = 'settings-body';
   const tabs = document.createElement('div');
@@ -34,7 +15,7 @@ function settings(index = 0, rule) {
   tabs.setAttribute('role', 'navigation');
   tabs.setAttribute('aria-label', '设置分类');
   panel.body.append(tabs);
-  const panes = ['连接 Agent', '模型配置', 'AutoCheck 规则'].map((title, i) => {
+  const panes = ['连接 Agent', '模型配置', 'AutoCheck 规则', 'AutoCheck 记录'].map((title, i) => {
     tabs.append(button(title, () => selectPage(i)));
     const pane = document.createElement('section');
     pane.className = 'settings-pane';
@@ -45,17 +26,17 @@ function settings(index = 0, rule) {
     return pane;
   });
   panes[2].append(panel.error);
+  const loadHistory = reviewHistory(panes[3],modes);
   function selectPage(page, id) {
     if (page!==1) panes[1].clearKey?.();
     panes.forEach((pane, i) => {
       pane.hidden = i !== page;
       tabs.children[i].setAttribute('aria-pressed', String(i === page));
     });
-    panes[page].scrollTop = 0;
+    if (page===3) loadHistory();
     panel.el.rule = id;
     if (id) panel.el.focusRule?.(id);
   }
-  panel.el.selectPage = selectPage;
   selectPage(index, rule);
   const actions = bar();
   const guide = document.createElement('a');
@@ -263,20 +244,10 @@ function policyForm(panel, panes, selectPage, policy) {
   status.className = 'muted';
   if (policy.config_error) status.className='form-error';
   form.append(status);
-  const fallback=control(form,'故障时允许未经审查写入（立即生效）',{type:'checkbox',value:policy.fallback_enabled});
+  const fallback=control(form,'故障时允许未经审查写入',{type:'checkbox',value:policy.fallback_enabled});
   const explanation=document.createElement('small');
   explanation.textContent='适用于策略损坏、模型不可用或返回格式错误，包括强制档。明确拒绝仍按原档位处理。';
   form.append(explanation);
-  fallback.onchange=async()=>{
-    fallback.disabled=true;
-    try {
-      await api('/api/owner/autocheck/fallback',{enabled:fallback.checked});
-      await refreshWarning();
-    } catch(error) {
-      fallback.checked=!fallback.checked;
-      panel.error.textContent=error.message;
-    } finally { fallback.disabled=false; }
-  };
   const options = document.createElement('div');
   options.className = 'policy-options';
   form.append(options);
@@ -297,13 +268,25 @@ function policyForm(panel, panes, selectPage, policy) {
   model.options[0].textContent = policy.models.length ? '未选择' : '尚未配置模型';
   for (const entry of policy.models)
     model.add(new Option(entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用'), entry.alias));
-  model.value = policy.model;
+  function selectModel() {
+    if (policy.model && ![...model.options].some(o=>o.value===policy.model))
+      model.add(new Option(policy.model+' · 配置不可用',policy.model));
+    model.value = policy.model;
+  }
+  selectModel();
   const expand = modelForm(panes[1], policy.models, (entry,update) => {
     const option = [...model.options].find(o=>o.value===entry.alias) || new Option('',entry.alias);
     option.textContent = entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用');
     if (!option.parentElement) model.add(option);
     model.options[0].textContent = '未选择';
-    if (update) return;
+    const stored = policy.models.find(m=>m.alias===entry.alias);
+    if (stored) Object.assign(stored,entry);
+    else policy.models.push(entry);
+    if (update) {
+      if (!unavailable()) status.textContent='';
+      recount();
+      return;
+    }
     model.value = entry.alias;
     recount();
     status.textContent = '连接配置已保存。保存策略后启用。';
@@ -322,17 +305,36 @@ function policyForm(panel, panes, selectPage, policy) {
   form.append(count,table);
   const rules = () => [...list.rows].filter(row => !row.classList.contains('pending-delete'))
     .map(row => row.readRule());
-  function recount() {
-    const rows = rules();
-    const changed = mode.value !== policy.mode || model.value !== policy.model ||
+  const save = document.createElement('button');
+  save.className = 'action-button primary-action';
+  save.textContent = '保存策略';
+  const feedback = document.createElement('small');
+  feedback.setAttribute('role','status');
+  let saving=false, conflict=false;
+  function policyChanged(rows) {
+    return mode.value !== (policy.config_error?'off':policy.mode) || model.value !== policy.model ||
       rows.length !== policy.rules.length || rows.some((row,i) => {
         const saved = policy.rules[i];
         return row.id !== saved.id || row.enabled !== saved.enabled || row.text !== saved.text;
       });
-    count.textContent = '规则 '+rows.length+' 条 · 已启用 '+rows.filter(r=>r.enabled).length+' 条'+(changed?' · 草稿':'');
-    version.textContent = '全库策略 · 版本 '+policy.policy_rev+' · 仅检查 Agent 提交，网页人工编辑免检';
   }
-  form.addEventListener('input',recount);
+  function unavailable() {
+    return policy.config_error || (policy.mode!=='off' && !policy.models.find(m=>m.alias===policy.model)?.available);
+  }
+  function recount(message) {
+    const rows = rules();
+    const changed = policyChanged(rows) || fallback.checked!==policy.fallback_enabled;
+    count.textContent = '规则 '+rows.length+' 条 · 已启用 '+rows.filter(r=>r.enabled).length+' 条';
+    version.textContent = '全库策略 · 版本 '+policy.policy_rev+' · 仅检查 Agent 提交，网页人工编辑免检';
+    if (unavailable()) {
+      status.className='form-error';
+      status.textContent=(policy.config_error || '所选模型不可用，请修复连接。')+
+        (policy.fallback_enabled?' 当前故障时放行。':' 当前故障时拦截。');
+    }
+    save.disabled = saving || conflict || !changed;
+    feedback.textContent = saving?'保存中…':message || (changed?'有未保存的修改':'已保存');
+  }
+  form.addEventListener('input',()=>recount());
   // Collapse after click so leaving a long rule cannot move a button under the pointer.
   function foldRules() {
     for (const input of list.querySelectorAll('.expanded')) {
@@ -389,41 +391,67 @@ function policyForm(panel, panes, selectPage, policy) {
     else panel.error.textContent = '当前策略已没有这条规则。';
   };
   if (panel.el.rule) panel.el.focusRule(panel.el.rule);
-  const save = document.createElement('button');
-  save.className = 'action-button primary-action';
-  save.textContent = '保存策略';
   const actions = bar();
   actions.classList.add('policy-actions');
-  actions.append(button('添加规则', () => add({enabled: true, text: ''})), save);
+  actions.append(button('添加规则', () => add({enabled: true, text: ''})), feedback, save);
   form.append(actions);
+  async function compare() {
+    const current = await readPolicy();
+    const comparison = document.createElement('pre');
+    comparison.textContent = '已保存的策略 ' + current.policy_rev + ' · ' + modes[current.mode] +
+      ' · ' + current.model + (current.fallback_enabled?' · 故障放行':' · 故障拦截')+'\n' + current.rules.map(r =>
+        r.id + (r.enabled ? ' ' : '（停用）') + r.text).join('\n');
+    conflict=true;
+    panel.error.append(comparison,button('保留草稿，按此版本继续编辑',()=>{
+      Object.assign(policy,current);
+      for(const rule of current.rules)
+        if (![...list.children].some(row=>row.readRule().id===rule.id)) add(rule);
+      conflict=false;
+      panel.error.replaceChildren();
+      recount();
+    }));
+    panel.error.scrollIntoView({block:'nearest'});
+  }
   form.onsubmit = async event => {
     event.preventDefault();
-    save.disabled = true;
+    if (save.disabled) return;
+    const empty=[...list.querySelectorAll('textarea:enabled')].find(el=>!el.value.trim());
+    if (empty) { empty.focus(); feedback.textContent='请填写规则内容'; return; }
+    const rows=rules();
+    const changes={policy_rev:policy.policy_rev, fallback_enabled:fallback.checked};
+    if (!unavailable() || policyChanged(rows))
+      Object.assign(changes,{mode:mode.value, model:model.value, rules:rows});
+    const scroll=panes[2].scrollTop;
+    saving=true;
+    form.inert=true;
+    panel.error.replaceChildren();
+    recount();
+    let message;
     try {
-      const saved = await api('/api/owner/autocheck/save', {policy_rev: policy.policy_rev, mode: mode.value,
-        model: model.value, rules: rules()});
-      panel.el.close();
+      const saved=await api('/api/owner/autocheck/save',changes);
+      Object.assign(policy,saved);
+      status.className='muted';
+      status.textContent='';
+      if(saved.fallback_only) message='故障放行设置已保存，原策略仍需修复';
+      mode.value=saved.config_error?'off':saved.mode;
+      mode.onchange();
+      selectModel();
+      fallback.checked=saved.fallback_enabled;
+      list.replaceChildren();
+      saved.rules.forEach(add);
       $('policy-mode')?.refresh?.(saved);
-      refreshWarning();
+      panes[2].scrollTop=scroll;
     } catch (error) {
-      panel.error.textContent = error.message;
+      message='保存失败，请检查设置';
+      panel.error.textContent=error.message;
+      if (error.response?.error?.code==='REV_CONFLICT') {
+        try { await compare(); } catch { panel.error.append(' 请重开设置核对。'); }
+      }
       panel.error.scrollIntoView({block:'nearest'});
-      if (error.response?.error?.code === 'REV_CONFLICT') {
-        const current = await readPolicy();
-        const comparison = document.createElement('pre');
-        comparison.textContent = '已保存的策略 ' + current.policy_rev + ' · ' + modes[current.mode] +
-          ' · ' + current.model + '\n' + current.rules.map(r =>
-            r.id + (r.enabled ? ' ' : '（停用）') + r.text).join('\n');
-        panel.error.append(comparison, button('保留草稿，按此版本继续编辑', () => {
-          Object.assign(policy,current);
-          status.textContent = '正在合并策略 ' + current.policy_rev;
-          for (const rule of current.rules)
-            if (![...list.children].some(row => row.readRule().id === rule.id)) add(rule);
-          recount();
-          panel.error.replaceChildren();
-          save.disabled = false;
-        }));
-      } else save.disabled = false;
+    } finally {
+      saving=false;
+      form.inert=false;
+      recount(message);
     }
   };
 }

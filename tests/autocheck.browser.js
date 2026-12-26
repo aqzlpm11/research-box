@@ -1,0 +1,55 @@
+async page => {
+  page.setDefaultTimeout(9000);
+  const errors=[];
+  page.on('pageerror', e=>errors.push(String(e)));
+  const check=(ok,msg)=>{if(!ok) throw Error(msg);};
+  const btn=name=>page.getByRole('button',{name,exact:true}).first();
+  const open=async()=>{await btn('Research Box 设置').click();await btn('AutoCheck 规则').click();await page.locator('.policy-rules').waitFor()};
+  const pane=page.locator('.settings-pane:visible');
+  const mode=page.locator('select[name=mode]'),model=page.locator('select[name=model]');
+  const flag=page.getByLabel('故障时允许未经审查写入');
+  const first=page.getByLabel('AC01 · 规则内容');
+  const save=btn('保存策略');
+  const writes=[];
+  page.on('request',r=>{if(/autocheck\/(save|fallback)$/.test(r.url()))writes.push(r.url())});
+  for (const close of [()=>page.locator('.settings-dialog .dialog-close').click(),()=>page.keyboard.press('Escape'),()=>page.mouse.click(3,3)]) {
+    await open();
+    check(!await flag.isChecked() && await mode.inputValue()==='required' && await model.inputValue()==='fake','stale policy');
+    check(await save.isDisabled() && (await first.inputValue())!=='临时修改','draft');
+    await first.fill('临时修改');await mode.selectOption('off');await model.selectOption('plain');await flag.check();
+    await close();await page.locator('.settings-dialog').waitFor({state:'hidden'});
+  }
+  check(writes.length===0,'unsaved changes');
+  await open();
+  await flag.check();await first.fill('已保存的新规则');
+  await btn('AutoCheck 记录').click();
+  const log=page.locator('.review-log>details').first();
+  await log.waitFor();check((await log.innerText()).includes('580'),'usage summary');
+  await log.locator('summary').first().click();
+  await log.getByText('Token　输入 420 · 输出 160 · 合计 580',{exact:true}).waitFor();
+  const detail=await log.textContent();
+  check(detail.includes('仅部分样本') && !detail.includes('已保存的新规则') && detail.includes('allow'),'snapshot');
+  await btn('AutoCheck 规则').click();check(await flag.isChecked(),'draft across tabs');
+  await btn('添加规则').click();await page.getByLabel('新规则 · 规则内容').fill('规则六');
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+  const before=await pane.evaluate(el=>el.scrollTop);
+  await save.click();
+  await page.getByLabel('AC06 · 规则内容').waitFor();
+  await pane.getByText('已保存',{exact:true}).waitFor();
+  check(await save.isDisabled() && !await page.locator('.autocheck-warning').count(),'saved state');
+  const after=await pane.evaluate(el=>el.scrollTop);
+  check(before===0||after>0,'scroll reset '+before+' '+after);
+  await page.getByLabel('AC06 · 规则内容').fill('第二次保存');
+  await save.click();await pane.getByText('全库策略 · 版本 4',{exact:false}).waitFor();
+  await first.fill('放弃');await page.keyboard.press('Escape');await open();
+  check(await first.inputValue()==='已保存的新规则' && await flag.isChecked(),'save then discard');
+  check(await page.getByLabel('AC06 · 规则内容').inputValue()==='第二次保存','second save');
+  check(writes.length===2 && writes.every(x=>x.endsWith('/save')),'combined save');
+  await btn('AutoCheck 记录').click();await log.locator('summary').first().click();
+  await log.locator('pre').first().waitFor({state:'attached'});
+  check(!(await log.textContent()).includes('已保存的新规则'),'rules changed retroactively');
+  await page.keyboard.press('Escape');
+  await btn('编辑').click();await page.locator('textarea[name=markdown]').fill('# 编辑草稿');await page.keyboard.press('Escape');
+  await btn('编辑').click();check(await page.locator('textarea[name=markdown]').inputValue()==='# 编辑草稿','editor draft');
+  check(!errors.length,errors.join(' / '));
+}

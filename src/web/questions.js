@@ -155,7 +155,13 @@ export function installQuestions() {
         media.pick=questionButton(()=>picking(pickingNow===media?null:media));
         media.whole=button('评论整图',()=>mediaComment(media));
         media.whole.hidden=true;
-        media.before(media.pick,media.whole);
+        const frame=document.createElement('span');
+        frame.className='comment-media';
+        const controls=document.createElement('span');
+        controls.className='media-actions';
+        controls.append(media.pick,media.whole);
+        media.before(frame);
+        frame.append(controls,media);
       }
     }
   }

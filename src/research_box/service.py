@@ -16,7 +16,7 @@ import sys
 import webbrowser
 import zipfile
 
-from . import VERSION, autocheck, questions, settings
+from . import VERSION, autocheck, questions, review_log, settings
 from .catalogue import attachments
 from .commands import commit, set_pin
 from .environment import check_binding, run_check, web_checks
@@ -34,7 +34,7 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
-UI_FILES = ("controls.js", "editor.js", "autocheck.js", "questions.js", "charts/index.js", "charts/engine.js")
+UI_FILES = ("controls.js", "editor.js", "autocheck.js", "review-log.js", "questions.js", "charts/index.js", "charts/engine.js")
 CONNECT_FILES = {
     "/connect": ("connect.html", "text/html", None),
     "/connect.md": ("connect.md", "text/plain", None),
@@ -434,9 +434,8 @@ class Handler(BaseHTTPRequestHandler):
                 with locked():
                     saved = autocheck.set_fallback(data_dir(), req, atomic)
                 self.emit(200, saved)
-            elif path == "/api/owner/autocheck/warning":
-                ensure(req == {}, "INVALID_FIELD", "读取提醒不需要参数")
-                self.emit(200, dict(warning=autocheck.warning(data_dir(), load()[0].requests)))
+            elif path == "/api/owner/autocheck/history":
+                self.emit(200, review_log.history(data_dir(), req))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))

@@ -113,8 +113,7 @@ function choice(parent, label, name, choices, selected) {
 }
 
 const $ = id => document.getElementById(id);
-const draftFor = key => paused.get(key);
 async function refresh() {
   rbReader.refresh(await api('/api/data'));
 }
-export { $, api, button, bar, dialog, resume, draftFor, control, choice, refresh, labels, actionNames };
+export { $, api, button, bar, dialog, resume, control, choice, refresh, labels, actionNames };

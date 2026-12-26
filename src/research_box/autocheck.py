@@ -9,7 +9,7 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from . import local_key
+from . import local_key, review_log
 from .validation import Rejected, ensure, parse_json
 
 POLICY = "autocheck-policy.json"
@@ -322,21 +322,29 @@ def set_fallback(base, req, write):
     return req
 
 
-def warning(base, requests):
-    enabled = fallback_enabled(base)
-    try:
-        policy = policy_at(base)
-    except Rejected as exc:
-        return str(exc) + (" 当前将跳过检查直接写入。" if enabled else " 当前拦截 Agent 科研写入。")
-    if enabled and policy["mode"] != "off":
-        for _, receipt in reversed(requests.values()):
-            decision = receipt.get("autocheck")
-            if decision and decision.get("policy_rev") == policy["policy_rev"]:
-                if decision["outcome"] == "fallback":
-                    return f"AutoCheck 故障放行：{receipt['id']} 未经审查已写入。请检查模型配置并复核记录。"
-                break
-        return "AutoCheck 故障放行已开启。检查失败时，Agent 的记录将未经审查直接写入。"
-    return ""
+def write_policy(base, policy, fallback, write):
+    path = base / POLICY
+    flag = base / FALLBACK
+    change_flag = fallback != fallback_enabled(base)
+    for target in [path, flag] if change_flag else [path]:
+        ensure(not target.is_symlink() and target.resolve() == target and
+               (not target.exists() or target.is_file()), "AUTOCHECK_CONFIG", "设置文件路径无效")
+    previous = path.read_bytes() if change_flag and path.exists() else None
+    write(path, encode(policy).decode())
+    if change_flag:
+        try:
+            set_fallback(base, {"enabled": fallback}, write)
+        except (OSError, ValueError):
+            try:
+                if previous is None:
+                    path.unlink()
+                else:
+                    write(path, previous)
+                if fallback_enabled(base) == fallback or (path.read_bytes() if path.exists() else None) != previous:
+                    raise ValueError
+            except (OSError, ValueError):
+                raise Rejected("AUTOCHECK_CONFIG", "未能完整恢复设置，请重新打开核对策略和故障开关。") from None
+            raise Rejected("AUTOCHECK_CONFIG", "故障开关保存失败，原策略已恢复。") from None
 
 
 def settings(base, changes=None, write=None):
@@ -351,14 +359,20 @@ def settings(base, changes=None, write=None):
     if changes is not None:
         valid(isinstance(changes, dict) and type(changes.get("policy_rev")) is int)
         ensure(changes["policy_rev"] == policy["policy_rev"], "REV_CONFLICT", "策略已变化，请重读后比较草稿")
+        valid(set(changes) != {"policy_rev"})
+        changes = dict(changes)
+        fallback = changes.pop("fallback_enabled", fallback_enabled(base))
+        valid(type(fallback) is bool)
+        if set(changes) == {"policy_rev"}:
+            valid(error or (policy["mode"] != "off" and not binding(configs.get(policy["model"]))))
+            set_fallback(base, {"enabled": fallback}, write)
+            return dict(settings(base), fallback_only=True)
         revision = policy["policy_rev"] + 1 if not error else time.time_ns() // 1000000
         new = validate(dict(changes, policy_rev=revision), policy)
         valid(new["model"] in configs or (new["mode"] == "off" and new["model"] in ("", policy["model"])))
         ensure(new["mode"] == "off" or binding(configs[new["model"]]),
                "INVALID_FIELD", "请选择可用的审查模型并核对连接配置")
-        path = base / POLICY
-        ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", "设置文件不接受重定向")
-        write(path, encode(new).decode())
+        write_policy(base, new, fallback, write)
         policy, error = new, ""
     return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error,
                 fallback_enabled=fallback_enabled(base))
@@ -375,7 +389,7 @@ def describe(base):
                 feedback="先 inbox(query=规则号) 查重，再用独立 request_id 调用 suggest，附 rule_id 和 policy_rev。")
 
 
-def chat(connection, context, rules):
+def chat(connection, context, rules, trace=None):
     url = urlsplit(connection["url"])
     cls = http.client.HTTPConnection if url.scheme == "http" else http.client.HTTPSConnection
     client = cls(url.hostname, url.port, timeout=connection["timeout"])
@@ -389,7 +403,9 @@ def chat(connection, context, rules):
         request["reasoning_effort"] = connection["reasoning_effort"]
     payload = encode(request)
     if len(payload) > MAX_CONTEXT:
-        raise ValueError
+        raise RequestTooLarge
+    if trace is not None:
+        trace["messages"] = messages
     try:
         client.request("POST", url.path, body=payload, headers=headers)
         response = client.getresponse()
@@ -398,23 +414,42 @@ def chat(connection, context, rules):
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError
-        return parse_json(raw)["choices"][0]["message"]["content"]
+        try:
+            response = parse_json(raw)
+            if trace is not None and isinstance(response, dict):
+                trace["usage"] = review_log.usage(response.get("usage"))
+            return response["choices"][0]["message"]["content"]
+        except (ValueError, TypeError, IndexError, KeyError, RecursionError):
+            raise ResponseError from None
     finally:
         client.close()
+
+
+class ResponseError(ValueError):
+    pass
+
+
+class RequestTooLarge(ValueError):
+    pass
 
 
 class ModelHTTPError(ValueError):
     pass
 
 
-def decision(raw, connection, rules):
+def decision(raw, connection, rules, trace=None):
     if not isinstance(raw, str) or len(raw) > 65536:
         return None
-    answer = parse_json(raw)
+    try:
+        answer = parse_json(raw)
+    except ValueError:
+        raise ResponseError from None
     if not isinstance(answer, dict) or set(answer) != {"decision", "issues"}:
         return None
     issues = answer["issues"]
     if answer["decision"] == "allow" and issues == []:
+        if trace is not None:
+            trace["output"] = answer
         return []
     if answer["decision"] != "reject" or not isinstance(issues, list) or not issues:
         return None
@@ -429,19 +464,47 @@ def decision(raw, connection, rules):
         if any(connection["url"] in v for v in issue.values()):
             return None
         encode(issue)
-        issue["rule"] = lookup[issue["rule_id"]]
-    return sorted(issues, key=lambda issue: list(lookup).index(issue["rule_id"]))
+        if issue["rule_id"] not in lookup:
+            return None
+    if trace is not None:
+        trace["output"] = answer
+    return [dict(i, rule=lookup[i["rule_id"]]) for i in sorted(issues, key=lambda i: list(lookup).index(i["rule_id"]))]
 
 
-def check(connection, context, rules):
-    """Return validated issues, [] on allow, None when a decision is unavailable."""
+def check(connection, context, rules, trace):
     if not connection:
+        trace["error"] = "连接不可用，请核对模型配置和密钥"
         return None
+    started = time.monotonic()
     try:
-        raw = chat(connection, context, rules)
-        return decision(raw, connection, rules)
-    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, RecursionError):
-        return None
+        raw = chat(connection, context, rules, trace=trace)
+        issues = decision(raw, connection, rules, trace)
+        if issues is None:
+            raise ValueError
+        trace["verdict"] = "reject" if issues else "allow"
+        return issues
+    except ModelHTTPError as exc:
+        status = exc.args[0]
+        hint = {401: "请核对 API Key", 403: "请核对模型权限", 404: "请核对完整接口路径和模型名",
+                429: "请检查配额或稍后重试"}.get(status, "请核对接口、模型名和推理强度")
+        message = f"HTTP {status}，{hint}"
+    except RequestTooLarge:
+        message = "请求过大，请缩短待审材料"
+    except ResponseError:
+        message = "响应无法解析，请核对接口及 JSON 格式"
+    except TimeoutError:
+        message = "连接或响应超时，请检查网络或增加超时秒数"
+    except ssl.SSLError:
+        message = "HTTPS 握手失败，请检查证书和域名"
+    except (OSError, http.client.HTTPException):
+        message = "无法连接模型，请检查地址、端口和网络"
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        message = "返回格式不符合 AutoCheck 要求，请检查 Chat Completions 接口和模型的 JSON 输出"
+    finally:
+        if "messages" in trace:
+            trace["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    trace["error"] = message
+    return None
 
 
 def probe_connection(base, req):
@@ -468,26 +531,10 @@ def test_model(connection):
     """One explicit owner probe, outside the write lock. No research or policy data."""
     ensure(connection, "INVALID_FIELD", "连接不可用，请核对模型配置和密钥")
     rules = [dict(id="AC01", enabled=True, text="测试文字为“连接测试”时放行。")]
-    try:
-        raw = chat(connection, {"text": "连接测试"}, rules)
-        if decision(raw, connection, rules) is None:
-            raise ValueError
-    except ModelHTTPError as exc:
-        status = exc.args[0]
-        hint = {401: "请核对 API Key", 403: "请核对模型权限", 404: "请核对完整接口路径和模型名",
-                429: "请检查配额或稍后重试"}.get(status, "请核对接口、模型名和推理强度")
-        message = f"HTTP {status}，{hint}"
-    except TimeoutError:
-        message = "连接或响应超时，请检查网络或增加超时秒数"
-    except ssl.SSLError:
-        message = "HTTPS 握手失败，请检查证书和域名"
-    except (OSError, http.client.HTTPException):
-        message = "无法连接模型，请检查地址、端口和网络"
-    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
-        message = "返回格式不符合 AutoCheck 要求，请检查 Chat Completions 接口和模型的 JSON 输出"
-    else:
-        return {"ok": True}
-    raise Rejected("INVALID_FIELD", message)
+    trace = {}
+    if check(connection, {"text": "连接测试"}, rules, trace) is None:
+        raise Rejected("INVALID_FIELD", trace["error"])
+    return {"ok": True}
 
 
 def snapshot(section):
@@ -561,15 +608,18 @@ class Review:
     rules: list
     issues: list | None = None
 
-    def run(self):
-        self.issues = check(self.connection, self.context, self.rules)
+    def run(self, attempt):
+        self.issues = check(self.connection, self.context, self.rules, attempt.data)
 
 
-def admit(base, write, key, req, project, section, prior, document, skip, reviewed, records):
+def admit(base, write, key, req, project, section, prior, document, skip, reviewed, records, attempt):
     """Under the library lock, either return work for the caller or settle a decision."""
     try:
         policy = policy_at(base)
     except Rejected:
+        if reviewed is None:
+            attempt.begin(req, project)
+            attempt.data["error"] = "策略不可用，请检查设置并修复规则"
         if reviewed is not None or not fallback_enabled(base):
             raise
         return dict(mode="invalid", policy_rev=0, outcome="fallback", rule_ids=[],
@@ -580,6 +630,8 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
         return summary
     config = models(base).get(policy["model"])
     connection = binding(config)
+    if reviewed is None:
+        attempt.begin(req, project, mode, rev, policy["model"], connection, config)
     context = material(req, project, section, prior, document)
     if "/" in section["key"] and "after" in context:
         from .catalogue import value
@@ -599,6 +651,7 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
     rules = [r for r in policy["rules"] if r["enabled"]]
     if reviewed is None:
         if mode == "advisory" and skip and saved.get("fingerprint") == identity:
+            attempt.data["verdict"] = "skipped"
             return dict(summary, outcome="overridden", rule_ids=saved.get("rule_ids", []))
         return Review(identity, connection, context, rules)
     if identity != reviewed.fingerprint:

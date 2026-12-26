@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from src.research_box import autocheck as ac
 import rb
-from src.research_box import commands
+from src.research_box import commands, review_log
 import service
 from .service_fixture import ServiceFixture
 
@@ -41,6 +41,8 @@ class AutoCheckTests(ServiceFixture):
         self.authorized = []
         self.replacement_used = []
         self.answer = ALLOW
+        self.usage = None
+        self.status = 200
         self.hold = Event()
         self.release = Event()
         case = self
@@ -57,8 +59,8 @@ class AutoCheckTests(ServiceFixture):
                 if case.hold.is_set():
                     case.hold.clear()
                     case.release.wait(10)
-                raw = rb.dump(dict(choices=[dict(message=dict(content=answer))])).encode()
-                self.send_response(200)
+                raw = rb.dump(dict(choices=[dict(message=dict(content=answer))], usage=case.usage)).encode()
+                self.send_response(case.status)
                 self.end_headers()
                 try:
                     self.wfile.write(raw)
@@ -183,6 +185,12 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(result, self.submit())
         self.assertEqual(result["autocheck"]["outcome"], "passed")
         self.totals(3, 1)
+        passed, timeout, denied = review_log._rows(self.base / review_log.FILE)
+        self.assertTrue(passed["written"])
+        self.assertFalse(timeout["written"])
+        self.assertIn("超时", timeout["error"])
+        self.assertGreaterEqual(timeout["elapsed_ms"], 100)
+        self.assertEqual(denied["verdict"], "reject")
 
     def test_t07_identity(self):
         self.submit()
@@ -276,6 +284,11 @@ class AutoCheckTests(ServiceFixture):
                 self.assertEqual(err.exception.error["code"], code)
         self.assertEqual(rb.load()[0].sections["E001"]["markdown"], "更快的修改")
         self.totals(4, 3)
+        rows = review_log._rows(self.base / review_log.FILE)
+        self.assertEqual(len(rows), 4)
+        slow = [r for r in rows if r["request_id"] == "slow"]
+        self.assertEqual(len(slow), 2)
+        self.assertTrue(all(not r["written"] and r["output"]["decision"] == "allow" for r in slow))
 
     def test_t10_feedback(self):
         h = self.harness
@@ -369,7 +382,7 @@ class AutoCheckTests(ServiceFixture):
 
     def test_explicit_fault_fallback(self):
         path = "owner/autocheck/fallback"
-        warning = "owner/autocheck/warning"
+        history = "owner/autocheck/history"
         self.mode("required")
         self.answer = content_review
         self.post(path, dict(enabled=1), 400)
@@ -379,11 +392,11 @@ class AutoCheckTests(ServiceFixture):
         bad = dict(self.req, markdown="# 模拟异常")
         receipt = self.submit(request=bad)
         self.assertEqual(receipt["autocheck"]["outcome"], "fallback")
-        self.assertIn("E001", self.post(warning, {})["warning"])
+        self.assertEqual(self.post(history, {})["items"][0]["target"], "E001")
         self.assertEqual(self.stdio("submit", bad)["structuredContent"], receipt)
         self.totals(2, 1)
         rb.atomic(self.base / ac.POLICY, "{")
-        self.assertIn("策略文件", self.post(warning, {})["warning"])
+        self.assertIn("策略文件", self.post("owner/autocheck/read", {})["config_error"])
         self.assertTrue(self.harness.tool_ok("describe", {})[0]["autocheck"]["fallback_enabled"])
         self.submit("INVALID_FIELD", request_id="invalid", source="web.submit")
         second = self.submit(request_id="second")
@@ -393,6 +406,128 @@ class AutoCheckTests(ServiceFixture):
         rb.atomic(self.base / ac.FALLBACK, '{"enabled":1}')
         self.submit("AUTOCHECK_CONFIG", request_id="third", markdown="# 新的问题")
         self.totals(2, 2)
+
+    def test_combined_save(self):
+        path = "owner/autocheck/save"
+        policy = self.mode("required")
+        req = {k:policy[k] for k in ("mode","model","rules","policy_rev")}
+        req["fallback_enabled"] = True
+        before = (self.base/ac.POLICY).read_bytes()
+        self.post(path, dict(req, fallback_enabled=1), 400)
+        self.post(path, dict(req, rules=[]), 400)
+        self.post(path, dict(req, policy_rev=1), 409)
+        self.assertFalse(ac.fallback_enabled(self.base))
+        def fail_flag(target, data):
+            if target.name == ac.FALLBACK:
+                raise OSError
+            rb.atomic(target, data)
+        with self.assertRaisesRegex(rb.Rejected, "已恢复"):
+            ac.settings(self.base, req, fail_flag)
+        self.assertEqual(before, (self.base/ac.POLICY).read_bytes())
+        self.assertFalse(ac.fallback_enabled(self.base))
+        saved = self.post(path, req)
+        self.assertEqual(saved["policy_rev"], policy["policy_rev"]+1)
+        self.assertTrue(saved["fallback_enabled"])
+        rb.atomic(self.base/ac.MODELS, "{}")
+        saved = self.post(path, dict(policy_rev=saved["policy_rev"],fallback_enabled=False))
+        self.assertTrue(saved["fallback_only"])
+        self.assertEqual(saved["mode"], "required")
+        rb.atomic(self.base/ac.POLICY, "{")
+        saved = self.post(path, dict(policy_rev=0,fallback_enabled=True))
+        self.assertTrue(saved["config_error"])
+        self.assertTrue(saved["fallback_enabled"])
+        self.assertEqual(rb.read(self.base/ac.POLICY), "{")
+
+    def test_review_history(self):
+        path = "owner/autocheck/history"
+        self.assertEqual(self.harness.json_request("POST", "/api/"+path, {})[0], 403)
+        self.assertEqual(self.post(path, {})["items"], [])
+        self.mode()
+        self.usage = dict(prompt_tokens=420,completion_tokens=160,total_tokens=580)
+        self.answer = DENY
+        self.submit("AUTOCHECK_REJECTED")
+        self.stdio("submit", dict(self.req, skip_autocheck=True))
+        self.submit()
+        self.mode("required")
+        skipped, rejected = self.post(path, {})["items"]
+        self.assertNotIn("messages", rejected)
+        self.assertEqual((skipped["written"],skipped["outcome"],skipped["elapsed_ms"]), (True,"overridden",None))
+        self.assertIsNone(rejected["target"])
+        row = self.post(path, dict(id=rejected["id"]))
+        self.assertEqual(row["messages"], self.calls[0]["messages"])
+        self.assertEqual(row["usage"], self.usage)
+        self.assertEqual(row["output"], json.loads(DENY))
+        self.assertFalse(row["written"])
+        self.usage = dict(prompt_tokens=0,completion_tokens=3,total_tokens=False)
+        self.answer = "untrusted-upstream"
+        self.submit("AUTOCHECK_UNAVAILABLE", request_id="invalid", markdown="# 独立记录")
+        bad = self.post(path, {})["items"][0]
+        self.assertEqual(bad["usage"]["total_tokens"], 3)
+        self.assertEqual(bad["usage"]["prompt_tokens"], 0)
+        self.assertIn("解析",bad["error"])
+        self.status = 429
+        self.submit("AUTOCHECK_UNAVAILABLE", request_id="quota", markdown="# 仅有虚构数据")
+        self.assertIn("429", self.post(path, {})["items"][0]["error"])
+        self.status = 200
+        self.answer = ALLOW
+        self.usage = None
+        self.stdio("submit",dict(self.req, request_id="ok",markdown="# 修正记录"))
+        passed = self.post(path, {})["items"][0]
+        self.assertEqual(passed["usage"], {})
+        self.assertTrue(passed["written"])
+        self.assertEqual(self.post(path, dict(id=row["id"])), row)
+        self.assertNotIn("untrusted-upstream", rb.read(self.base / review_log.FILE))
+        self.totals(4,2)
+
+    def test_history_is_private_and_best_effort(self):
+        self.mode("required")
+        self.answer = DENY.replace("只覆盖部分样本","fictitious-test-only")
+        self.submit("AUTOCHECK_UNAVAILABLE", markdown="# fake\nAuthorization: Bearer unsafe-material")
+        self.answer = DENY
+        self.submit("AUTOCHECK_REJECTED",markdown="# fake\nhttps://example.invalid/path?sig=fake-signature")
+        raw = rb.read(self.base / review_log.FILE)
+        for secret in ("fictitious-test-only", "unsafe-material", "fake-signature", self.config["url"]):
+            self.assertNotIn(secret,raw)
+        self.assertIn(review_log.OMITTED,raw)
+        self.answer = ALLOW
+        with patch.object(review_log,"atomic",side_effect=OSError):
+            receipt = self.submit()
+            self.assertEqual(self.submit(),receipt)
+        rb.atomic(self.base / review_log.FILE,"bad")
+        self.post("owner/autocheck/history",{},409)
+        self.submit(request_id="fresh",markdown="# 其他实验")
+        self.totals(4,2)
+
+    def test_history_no_connection(self):
+        self.mode("required")
+        rb.atomic(self.base / ac.MODELS, rb.dump(dict(fake="bad")))
+        self.submit("AUTOCHECK_UNAVAILABLE")
+        self.post("owner/autocheck/fallback", dict(enabled=True))
+        self.assertEqual(self.submit()["autocheck"]["outcome"], "fallback")
+        saved, blocked = review_log._rows(self.base / review_log.FILE)
+        self.assertTrue(saved["written"])
+        self.assertFalse(blocked["written"])
+        for item in (saved, blocked):
+            self.assertIsNone(item["elapsed_ms"])
+            self.assertNotIn("messages", item)
+            self.assertIn("连接不可用",item["error"])
+        self.totals(0,1)
+
+    def test_history_limits(self):
+        for i in range(52):
+            record = review_log.Attempt()
+            record.begin(dict(self.req,request_id=str(i)),self.project)
+            record.finish(self.base)
+        rows = review_log._rows(self.base / review_log.FILE)
+        self.assertEqual(len(rows),50)
+        self.assertEqual(rows[-1]["request_id"],"2")
+        self.assertEqual(len({r["id"] for r in rows}),50)
+        with patch.object(review_log,"LIMIT", (self.base / review_log.FILE).stat().st_size+5):
+            record.data["messages"] = "x"*3000
+            record.finish(self.base)
+            rows = review_log._rows(self.base / review_log.FILE)
+            self.assertLess(len(rows),50)
+            self.assertEqual(len(rows[0]["messages"]),3000)
 
     def test_t12_recovery(self):
         self.mode("required")
