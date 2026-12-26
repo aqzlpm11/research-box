@@ -66,12 +66,18 @@ def binding(config, *, validate_only=False):
         return None
     try:
         raw = config["url"]
-        if not isinstance(raw, str) or re.search(r"[\x00-\x20?#\x7f]", raw):
+        if not isinstance(raw, str) or re.search(r"[\x00-\x20?#\\\x7f]", raw):
             return None
         url = urlsplit(raw)
-        if not re.fullmatch(r"(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?", url.netloc):
+        if url.scheme not in ("http", "https") or not url.hostname or not url.path or url.port == 0:
             return None
-        if url.scheme not in ("http", "https") or not url.path or url.port == 0:
+        if url.username is not None or url.netloc.endswith(":"):
+            return None
+        if ":" in url.hostname:
+            # urlsplit checks the IPv6 literal; reject extra text after the bracket.
+            if not re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::[0-9]+)?", url.netloc):
+                return None
+        elif not re.fullmatch(r"[\w.-]+(?::[0-9]+)?", url.netloc) or ".." in url.hostname or url.hostname.startswith("."):
             return None
         model = config["model"]
         timeout = config.get("timeout", 20)
@@ -106,7 +112,7 @@ def add_model(base, req, write):
     alias = req["alias"]
     config = dict(url=req["url"], model=req["model"], timeout=req.get("timeout", 20))
     ensure(binding(config) and urlsplit(config["url"]).path != "/", "INVALID_FIELD",
-           "请填写本机回环 IP 的完整接口地址、模型名和 0 到 120 秒的正超时")
+           "请填写完整的 HTTP(S) 接口地址和模型名，超时须大于 0 且不超过 120 秒。地址不能包含凭据、查询参数或片段。")
     key = req.get("api_key", "")
     ensure(isinstance(key, str) and re.fullmatch(r"[!-~]{0,4096}", key) and not (key and req.get("use_token")),
            "INVALID_FIELD", "API Key 仅支持无空格的可打印 ASCII 字符，不能同时选择环境变量")
@@ -147,18 +153,22 @@ def add_model(base, req, write):
 
 
 def valid(ok):
-    ensure(ok, "INVALID_FIELD", "请核对 AutoCheck 档位、模型和规则。保留已有编号，不使用的规则可停用。")
+    ensure(ok, "INVALID_FIELD", "请核对 AutoCheck 档位、模型和规则。已有规则的编号不能修改。")
 
 
 def validate(policy, prior=None):
-    valid(isinstance(policy, dict) and set(policy) == {"policy_rev", "mode", "model", "rules"})
+    valid(isinstance(policy, dict))
+    # Only persisted policies may supply the allocation counter, never a settings request.
+    last = policy.pop("last_rule_number", 0) if prior is None else prior.get("last_rule_number", 0)
+    valid(type(last) is int and 0 <= last <= 999999)
+    valid(set(policy) == {"policy_rev", "mode", "model", "rules"})
     valid(type(policy["policy_rev"]) is int and policy["policy_rev"] > 0)
     valid(policy["mode"] in ("off", "advisory", "required") and isinstance(policy["model"], str)
           and re.fullmatch(r"[\w.-]{0,80}", policy["model"]))
     rules = policy["rules"]
     valid(isinstance(rules, list) and len(rules) <= 100)
     known = {r["id"] for r in prior["rules"]} if prior else set()
-    number = max((int(k[2:]) for k in known), default=0)
+    number = max(last, max((int(k[2:]) for k in known), default=0))
     seen = set()
     for r in rules:
         valid(isinstance(r, dict) and type(r.get("enabled")) is bool
@@ -171,8 +181,12 @@ def validate(policy, prior=None):
         valid(set(r) == {"enabled", "text", "id"} and isinstance(r["id"], str)
               and re.fullmatch(r"AC[0-9]{2,6}", r["id"]) and r["id"] not in seen)
         seen.add(r["id"])
-    valid(known <= seen and len(encode(policy)) < 1024 * 1024)
-    valid(policy["mode"] == "off" or (policy["model"] and any(r["enabled"] for r in rules)))
+    if number > max((int(k[2:]) for k in seen), default=0):
+        policy["last_rule_number"] = number
+    valid(len(encode(policy)) < 1024 * 1024)
+    ensure(policy["mode"] == "off" or any(r["enabled"] for r in rules), "INVALID_FIELD",
+           "建议或强制检查至少需要一条启用规则。要删除所有规则，请先选择「不检查」。")
+    valid(policy["mode"] == "off" or policy["model"])
     return policy
 
 
@@ -202,12 +216,12 @@ def settings(base, changes=None, write=None):
         new = validate(dict(changes, policy_rev=revision), policy)
         valid(new["model"] in configs or (new["mode"] == "off" and new["model"] in ("", policy["model"])))
         ensure(new["mode"] == "off" or binding(configs[new["model"]]),
-               "INVALID_FIELD", "请选择可用的本机模型并核对连接配置")
+               "INVALID_FIELD", "请选择可用的审查模型并核对连接配置")
         path = base / POLICY
         ensure(not path.is_symlink() and path.resolve() == path, "AUTOCHECK_CONFIG", "设置文件不接受重定向")
         write(path, encode(new).decode())
         policy, error = new, ""
-    return dict(policy, models=aliases, config_error=error)
+    return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error)
 
 
 def describe(base):

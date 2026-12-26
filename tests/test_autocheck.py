@@ -289,6 +289,30 @@ class AutoCheckTests(ServiceFixture):
             self.assertIn("新增规则", call["messages"][0]["content"])
         self.totals(2, 6)
 
+    def test_delete_rules_preserves_ids_and_feedback(self):
+        path = "owner/autocheck/save"
+        p = self.mode("required")
+        old = p["rules"][-1]
+        feedback = dict(request_id="old-rule", problem="规则异议", example="虚构示例", proposal="更新规则",
+                        rule_id=old["id"], policy_rev=p["policy_rev"])
+        self.harness.tool_ok("suggest", feedback)
+        req = dict(policy_rev=p["policy_rev"], mode="required", model="fake", rules=p["rules"][:-1])
+        self.post(path, dict(req, rules=[]), 400)
+        self.post(path, dict(req, last_rule_number=0), 400)
+        updated = self.post(path, req)
+        self.post(path, req, 409)
+        self.assertEqual(updated["rules"], req["rules"])
+        self.assertEqual(self.stdio("describe", {})["structuredContent"]["autocheck"]["rules"], req["rules"])
+        self.assertEqual(self.harness.tool_ok("inbox", dict(query=old["id"]))[0]["suggestions"][0]["rule_id"], old["id"])
+        self.submit()
+        self.assertNotIn(old["text"], self.calls[0]["messages"][0]["content"])
+        off = self.post(path, dict(req, policy_rev=updated["policy_rev"], mode="off", rules=[]))
+        self.assertEqual(self.post("owner/autocheck/read", {})["rules"], [])
+        self.post(path, dict(req, policy_rev=off["policy_rev"], rules=[old]), 400)
+        new = self.post(path, dict(req, policy_rev=off["policy_rev"], rules=[dict(enabled=True, text="替代规则")]))
+        self.assertEqual(new["rules"][0]["id"], "AC06")
+        self.totals(1, 2)
+
     def test_t11_owner(self):
         self.environment()
         self.start = self.count()
@@ -330,8 +354,39 @@ class AutoCheckTests(ServiceFixture):
             self.assertNotIn(private, rb.dump([p, result, settings, rb.read(self.base / rb.LOG)]))
         self.totals(1, 0)
 
-    def test_advisory_cache_failure_and_local_only(self):
-        self.assertIsNone(ac.binding(dict(self.config, url="https://example.invalid/review")))
+    def test_remote_model_endpoints(self):
+        path = "owner/autocheck/models/add"
+        for index, host in enumerate(("models.example.invalid:8443", "192.0.2.5:8000",
+                                      "[2001:db8::2]:9000", "localhost:8080", "[::1]:8888")):
+            scheme = "https" if not index else "http"
+            endpoint = "v1/chat/completions"
+            url = f"{scheme}://{host}/{endpoint}"
+            alias = f"server-{index}"
+            with patch.object(ac, "chat") as chat:
+                self.assertEqual(self.post(path, dict(alias=alias, model="demo", url=url)),
+                                 dict(alias=alias, available=True))
+                chat.assert_not_called()
+            with patch.object(ac.http.client, "HTTPSConnection") as tls, patch.object(ac.http.client, "HTTPConnection") as plain:
+                config = ac.models(self.base)[alias]
+                self.assertEqual(config["url"], url)
+                client = tls if scheme == "https" else plain
+                resp = client.return_value.getresponse.return_value
+                resp.status = 200
+                resp.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
+                connection = ac.binding(dict(config, key_env="RB_FAKE_TOKEN"))
+                self.assertEqual(ac.chat(connection, {}, []), "ok")
+                name, port = host.rsplit(":", 1)
+                client.assert_called_once_with(name.strip("[]"), int(port), timeout=20)
+                request = client.return_value.request
+                self.assertEqual(request.call_args.args, ("POST", "/" + endpoint))
+                self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer fictitious-test-only")
+                resp.status = 302
+                with self.assertRaises(ValueError):
+                    ac.chat(connection, {}, [])
+                self.assertEqual(request.call_count, 2)
+        self.totals(0, 0)
+
+    def test_advisory_cache_failure(self):
         self.assertIsNone(ac.binding(dict(self.config, url="http://127.0.0.1@other.invalid/chat")))
         self.mode()
         self.answer = DENY
@@ -503,7 +558,9 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(self.harness.json_request("POST", "/api/"+path, config)[0], 403)
         with patch.dict(os.environ, RB_REVIEW_TOKEN=""):
             for changes in (dict(key_env="HOME"), dict(use_token=True), dict(timeout=121),
-                            *[dict(url="http://"+host) for host in ("remote.invalid/chat","127.0.0.1:0/chat",
+                            dict(url="ftp://remote.invalid/chat"), dict(url="https://remote.invalid/"),
+                            *[dict(url="http://"+host) for host in ("/chat", "bad..host/chat", "host:/chat",
+                              "remote.invalid/chat#secret", "bad\\host/chat", "127.0.0.1:0/chat",
                               "127.0.0.1:99999/chat", "a@127.0.0.1/chat", "127.0.0.1/chat?q")]):
                 self.post(path, dict(config, **changes), 400)
         self.assertEqual(old, file.read_bytes())

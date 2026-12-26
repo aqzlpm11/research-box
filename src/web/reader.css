@@ -247,7 +247,7 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .settings-tabs [aria-pressed=true]{background:#e0eee7;color:var(--green);font-weight:600}
 .settings-pane{overflow:auto;overflow-wrap:anywhere;padding:20px 26px;font-size:14px}
 .settings-pane h3{margin:0 0 8px;font-size:17px}
-.settings-pane small{display:block;margin:6px 0}
+.settings-pane small:not([hidden]){display:block;margin:6px 0}
 .settings-pane textarea{width:100%}
 .settings-pane form[hidden],.settings-pane button[hidden]{display:none}
 .settings-pane .owner-field input:focus{outline:2px solid var(--green);outline-offset:1px}
@@ -258,6 +258,8 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .policy-rules{table-layout:fixed;margin-top:14px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .policy-rules :is(td,th):first-child{width:49px;text-align:center}
 .policy-rules :is(td,th):nth-child(2){width:66px}
+.policy-rules :is(td,th):last-child{width:54px;text-align:center}
+.policy-rules .pending-delete textarea{text-decoration:line-through;color:var(--muted)}
 .policy-rules td{vertical-align:middle;padding:4px 7px}
 .policy-rules input{width:15px;height:15px;accent-color:var(--green);cursor:pointer}
 .policy-rules textarea{display:block;field-sizing:content;min-height:30px;max-height:50px;padding:4px 6px;border:1px solid transparent;border-radius:5px;background:transparent;resize:none;font-family:inherit;font-size:14px;line-height:20px;color:inherit}

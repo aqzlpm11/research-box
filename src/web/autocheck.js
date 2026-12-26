@@ -104,7 +104,7 @@ function settings(index = 0, rule) {
 }
 
 function modelForm(pane, models, onAdded) {
-  pane.append('本机模型仅供 AutoCheck 使用，连接科研 Agent 无需配置。');
+  pane.append('AutoCheck 支持本机和远程模型。启用后，待审内容和规则会发送到所选接口。请使用可信服务，远程连接建议使用 HTTPS。');
   const aliases = document.createElement('ul');
   function display(entry) {
     const row = document.createElement('li');
@@ -115,7 +115,12 @@ function modelForm(pane, models, onAdded) {
   const form = document.createElement('form');
   const alias = control(form, '别名', {required:true, limit:80});
   const url = control(form, '完整 Chat Completions 地址', {required:true, type:'url'});
-  url.placeholder = 'http://127.0.0.1:8080/v1/chat/completions';
+  url.placeholder = 'https://api.example.com/v1/chat/completions';
+  const warning = document.createElement('small');
+  warning.textContent = 'HTTP 会明文传输待审内容和认证信息。';
+  warning.hidden = true;
+  url.oninput = () => { warning.hidden = !/^http:/i.test(url.value.trim()); };
+  form.append(warning);
   const name = control(form, '模型名', {required:true});
   const timeout = control(form, '超时（秒）', {type:'number', value:'20', required:true});
   timeout.step = 'any';
@@ -155,6 +160,7 @@ function modelForm(pane, models, onAdded) {
         display(entry);
       }
       form.reset();
+      warning.hidden = true;
       key.disabled = false;
       timeout.value = '20';
       add.hidden = false;
@@ -190,8 +196,8 @@ function policyForm(panel, panes, selectPage, policy) {
   };
   mode.onchange();
   form.append(hint);
-  const model = choice(options, '本机模型', 'model', [''], '');
-  model.options[0].textContent = policy.models.length ? '未选择' : '尚未配置本机模型';
+  const model = choice(options, '审查模型', 'model', [''], '');
+  model.options[0].textContent = policy.models.length ? '未选择' : '尚未配置模型';
   for (const entry of policy.models)
     model.add(new Option(entry.alias + (entry.available ? ' · 已配置' : ' · 配置不可用'), entry.alias));
   model.value = policy.model;
@@ -204,12 +210,12 @@ function policyForm(panel, panes, selectPage, policy) {
     selectPage(2);
   });
   const disclosure = document.createElement('small');
-  disclosure.textContent = '审查时会向所选本机接口发送启用规则和待审文字。';
+  disclosure.textContent = '审查时会向所选模型发送启用规则和待审内容。删除规则在保存策略后生效。';
   options.append(button('添加模型', () => { selectPage(1); expand(); }));
   form.append(disclosure);
   const table = document.createElement('table');
   table.className = 'compact policy-rules';
-  table.innerHTML = '<thead><tr><th>启用</th><th>编号</th><th>规则内容</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>启用</th><th>编号</th><th>规则内容</th><th>操作</th></tr></thead>';
   const list = table.createTBody();
   form.append(table);
   // Collapse after click so leaving a long rule cannot move a button under the pointer.
@@ -233,7 +239,6 @@ function policyForm(panel, panes, selectPage, policy) {
     row.insertCell().append(enabled);
     const id = row.insertCell();
     id.textContent = label;
-    if (!rule.id) id.append(button('移除', () => row.remove()));
     const text = document.createElement('textarea');
     text.setAttribute('aria-label', label + ' · 规则内容');
     text.value = rule.text;
@@ -243,6 +248,15 @@ function policyForm(panel, panes, selectPage, policy) {
     text.placeholder = '输入规则';
     text.onfocus = () => text.classList.add('expanded');
     row.insertCell().append(text);
+    const remove = button('删除', () => {
+      if (!rule.id) return row.remove();
+      const pending = row.classList.toggle('pending-delete');
+      enabled.disabled = text.disabled = pending;
+      remove.textContent = pending ? '撤销' : '删除';
+      remove.setAttribute('aria-label', label + ' · ' + remove.textContent);
+    });
+    remove.setAttribute('aria-label', label + ' · 删除');
+    row.insertCell().append(remove);
     row.readRule = () => ({id: rule.id, enabled: enabled.checked, text: text.value});
     if (!rule.id) {
       text.focus();
@@ -268,7 +282,8 @@ function policyForm(panel, panes, selectPage, policy) {
     save.disabled = true;
     try {
       const saved = await api('/api/owner/autocheck/save', {policy_rev: policy.policy_rev, mode: mode.value,
-        model: model.value, rules: [...list.children].map(row => row.readRule())});
+        model: model.value, rules: [...list.rows].filter(row => !row.classList.contains('pending-delete'))
+          .map(row => row.readRule())});
       panel.el.close();
       $('policy-mode')?.refresh?.(saved);
     } catch (error) {
