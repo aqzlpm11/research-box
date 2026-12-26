@@ -24,7 +24,7 @@ from .retrieval import experiment_meta, list_records
 from .relations import index, references
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.0.18"
+VERSION = "0.0.19"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
