@@ -155,9 +155,8 @@ export function installQuestions() {
     if (media && draft.target) {
       const path = media.dataset.path;
       if (media.matches('.chart')) {
-        const chart=media.dataset.plugin!=='line';
         const hits = media.hits?.(e) || [];
-        draft.anchor = {kind:chart?'chart':'line',path,title:media.dataset.title.slice(0,500)};
+        draft.anchor = {kind:media.dataset.anchorKind,path,title:media.dataset.title.slice(0,500)};
         if (hits.length===1) Object.assign(draft.anchor,hits[0]);
         return compose(draft,hits.length>1 ? hits : [],media.describeHit);
       }

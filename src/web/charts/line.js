@@ -1,4 +1,4 @@
-import {researchChart} from './engine.js';
+import {clamp,numeric} from './engine.js';
 // Bias-corrected EMA. Reset across explicit gaps and compute before zooming.
 function smoothLine(points, weight) {
   if (!weight) return points;
@@ -24,7 +24,6 @@ function lowerBound(points, x) {
   return lo;
 }
 
-export function draw(host,data){researchChart(host,data,'step','值',{lineControls,lineSeries,lineRange,nearestStep,lineValues});}
 
 function lineControls(head,series,initial,render) {
   const state={weight:initial, steps:[], index:-1};
@@ -119,3 +118,63 @@ function lineValues(groups,state,axis,metric) {
 }
 
 export {smoothLine, lineRange, lineSeries};
+
+export function create(data){
+  const {x='step',y='值'}=data;
+  let state;
+  function readLine({groups,px,py,top,cursor,node,show,hide},b){
+    const step=state.steps[state.index];
+    if(step===undefined)return hide();
+    const a=px(step);
+    cursor.hidden=false;
+    cursor.style.left=a+'px';
+    const values=lineValues(groups,state,x,y);
+    cursor.replaceChildren();
+    values.forEach(({anchor},i)=>{
+      if(!anchor)return;
+      const dot=node('span','chart-dot');
+      dot.style.top=(py(anchor.value)-top)+'px';
+      dot.style.background=groups[i].color;
+      cursor.append(dot);
+    });
+    show([x+' '+step+' · '+y+(state.weight?' · 原始 / 平滑':''),
+      ...values.map(row=>row.text)],a,b);
+  }
+  const values=v=>lineValues(v.groups,state,x,y);
+  const keyboardHits=v=>values(v).map(r=>r.anchor).filter(Boolean);
+  return {
+    x,y,zoom:'x',resetTitle:'还原全程',keyboardHits,
+    controls({head,series,render}){
+      state=lineControls(head,series,data.smooth||0,render);
+    },
+    tableAnchor({series,index}){
+      const [step,value]=data.series[series][index];
+      return value===null ? null : {series,axis:x,metric:y,x:step,value};
+    },
+    describe({series,index}){
+      const [step,value]=data.series[series][index];
+      return [series,x+' '+step,y+' '+(value??'缺失')];
+    },
+    describeHit:a=>a.series+' · '+a.value,
+    option(v){
+      const range=lineRange(v.groups,v.zoom);
+      return {xAxis:numeric(range),yAxis:numeric(),
+        series:lineSeries(v.groups,state,range,v.opacity,v.span)};
+    },
+    hits(v,a,b){
+      state.index=nearestStep(state.steps,v.unX(a));
+      return keyboardHits(v).filter(h=>v.hit(h,a,b));
+    },
+    locate(v,a){return [v.px(a.x),v.py(a.value),10,10];},
+    hover(v,a,b){
+      state.index=nearestStep(state.steps,v.unX(a));
+      readLine(v,b);
+    },
+    keydown(v,e){
+      if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();
+      state.index=clamp(state.index+(e.key==='ArrowLeft'?-1:1),0,state.steps.length-1);
+      readLine(v,v.top);
+    }
+  };
+}

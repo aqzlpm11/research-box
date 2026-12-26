@@ -1,8 +1,9 @@
 """Line chart data, with a small catalogue summary and opt-in point reads."""
 import math
 
-from .validation import Rejected, ensure, parse_json
+from .validation import decode_chart, ensure, number
 
+anchor_kind = "line"
 INFO = {
     "title": "折线图", "extension": ".line.json",
     "format": "series 为名称到 [横坐标, 数值或 null] 数组的映射，每组横坐标严格递增。可选 x、y 轴名，smooth 为 0–0.99 的显示系数。只提交原始数据。",
@@ -14,25 +15,11 @@ INFO = {
 }
 
 
-def number(v):
-    try:
-        return type(v) in (int, float) and math.isfinite(v)
-    except OverflowError:
-        return False
-
-
-def decode(content, path):
-    try:
-        return parse_json(content.decode("utf-8"))
-    except (ValueError, RecursionError):
-        raise Rejected("INVALID_FIELD", f"{path} 需要 UTF-8 严格 JSON，不能有重复键或非有限数", field="files." + path) from None
-
-
 def parse(content, path):
     def valid(condition, message):
         ensure(condition, "INVALID_FIELD", f"{path} · {message}", field="files." + path)
 
-    data = decode(content, path)
+    data = decode_chart(content, path)
     valid(isinstance(data, dict) and not data.keys() - {"x", "y", "smooth", "series"}, "只接受 x、y、smooth、series")
     axis = data.get("x", "step")
     metric = data.get("y", "值")
@@ -74,3 +61,10 @@ def page(data, offset, limit):
         name: dict(points=points[offset:offset+limit], total=len(points), has_more=offset+limit < len(points))
         for name, points in data["series"].items()
     })
+
+
+def chart_value(data, anchor):
+    ensure(anchor.get("axis") == data["x"] and anchor.get("metric", data["y"]) == data["y"]
+           and "value" in anchor and
+           [anchor.get("x"), anchor["value"]] in data["series"].get(anchor.get("series"), []),
+           "INVALID_FIELD", "该曲线没有此实测点")

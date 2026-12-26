@@ -19,7 +19,7 @@ const loadChart = new ResizeObserver(entries => {
     loadChart.unobserve(host);
     host.dataset.loaded = '1';
     const {plugin,src}=host.dataset;
-    if (!rbReader.plugins.includes(plugin)) {
+    if (!Object.hasOwn(rbReader.plugins,plugin)) {
       host.textContent = host.dataset.title + ' · 缺少可视化插件 ' + host.dataset.plugin;
       continue;
     }
@@ -29,17 +29,20 @@ const loadChart = new ResizeObserver(entries => {
       if (!response.ok) throw Error();
       return response.json();
     });
-    Promise.all([loadEngine(), file, import("./"+plugin+".js")]).then(([,data,{draw}])=>{
-      if (host.isConnected && !abort.signal.aborted && host.dataset.src===src) draw(host,data);
-    }).catch(()=>{
-      if (abort.signal.aborted || !host.isConnected) return;
-      host.disposeChart?.();
-      const link=document.createElement('a');
-      link.href=host.dataset.src;
-      link.download=host.dataset.path.split('/').pop();
-      link.textContent='下载原始数据';
-      host.replaceChildren(host.dataset.title+(window.echarts ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
-    });
+    const current=()=>!abort.signal.aborted && host.isConnected &&
+      host.dataset.src===src && host.dataset.plugin===plugin;
+    Promise.all([loadEngine(), file, import("./"+plugin+".js"), import("./engine.js")])
+      .then(([,data,{create},{mountChart}])=>{
+        if(current())mountChart(host,data,create(data));
+      }).catch(()=>{
+        if(!current())return;
+        host.disposeChart?.();
+        const link=document.createElement('a');
+        link.href=src;
+        link.download=host.dataset.path.split('/').pop();
+        link.textContent='下载原始数据';
+        host.replaceChildren(host.dataset.title+(window.echarts ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
+      });
   }
 });
 new MutationObserver(records=>{

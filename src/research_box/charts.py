@@ -1,8 +1,7 @@
 """Data contracts for bundled charts. Only summaries enter the document ledger."""
 import math
 
-from . import line
-from .validation import ensure
+from .validation import decode_chart, ensure, number
 
 
 def label(text):
@@ -10,6 +9,8 @@ def label(text):
 
 
 class Chart:
+    anchor_kind = "chart"
+
     def __init__(self, name, title, axes, spec, example):
         self.name = name
         self.axes = axes
@@ -20,7 +21,7 @@ class Chart:
         def valid(condition, message):
             ensure(condition, "INVALID_FIELD", f"{path} · {message}", field="files." + path)
 
-        data = line.decode(content, path)
+        data = decode_chart(content, path)
         kind = self.name
         if kind == "heatmap":
             keys = {"rows", "columns", "values"}
@@ -54,18 +55,18 @@ class Chart:
             for i, row in enumerate(data["values"], 1):
                 size(row, width, f"第 {i} 行")
                 for j, value in enumerate(row, 1):
-                    valid(value is None or line.number(value), f"第 {i} 行第 {j} 列需要有限数或 null")
+                    valid(value is None or number(value), f"第 {i} 行第 {j} 列需要有限数或 null")
                     actual |= value is not None
             valid(actual, "矩阵至少需要一个观测值")
             return data
 
         if kind == "histogram":
             edges = data["edges"]
-            valid(isinstance(edges, list) and len(edges) >= 2 and all(map(line.number, edges)),
+            valid(isinstance(edges, list) and len(edges) >= 2 and all(map(number, edges)),
                   "edges 至少需要两个有限数")
             width = edges[1] - edges[0]
             for i, (a, b) in enumerate(zip(edges, edges[1:]), 1):
-                valid(b > a and line.number(b-a) and math.isclose(b-a, width, rel_tol=1e-9),
+                valid(b > a and number(b-a) and math.isclose(b-a, width, rel_tol=1e-9),
                       f"第 {i} 桶边界须递增且等宽，非等宽区间请改用 bar")
             count = len(edges) - 1
         elif kind != "scatter":
@@ -81,21 +82,55 @@ class Chart:
             for i, value in enumerate(values, 1):
                 where = f"{name} 第 {i} 项"
                 if kind == "scatter":
-                    valid(isinstance(value, list) and len(value) in (2, 3) and line.number(value[0])
-                          and line.number(value[1]) and (len(value) == 2 or label(value[2])),
+                    valid(isinstance(value, list) and len(value) in (2, 3) and number(value[0])
+                          and number(value[1]) and (len(value) == 2 or label(value[2])),
                           where + " 需要 [x,y] 或 [x,y,点名]，坐标须为有限数")
                 elif kind == "histogram":
-                    valid(type(value) is int and value >= 0 and line.number(value), where + " 计数应为非负整数")
+                    valid(type(value) is int and value >= 0 and number(value), where + " 计数应为非负整数")
                 elif value is None:
                     continue
                 elif kind == "boxplot":
-                    valid(isinstance(value, list) and len(value) == 5 and all(map(line.number, value))
+                    valid(isinstance(value, list) and len(value) == 5 and all(map(number, value))
                           and value == sorted(value), where + " 需要非递减的 [下须,Q1,中位数,Q3,上须] 或整项 null")
                 else:
-                    valid(line.number(value), where + " 需要有限数或 null")
+                    valid(number(value), where + " 需要有限数或 null")
                 actual = True
         valid(actual, "至少需要一个观测值")
         return data
+
+    def chart_value(self, data, anchor):
+        kind = self.name
+        coords = anchor.keys() & {"series", "index", "column"}
+        if not coords:
+            return None
+        expected = {"index", "column"} if kind == "heatmap" else {"series", "index"}
+        ensure(coords == expected, "INVALID_FIELD", "图表元素定位字段不完整")
+        i = anchor["index"]
+        if kind == "heatmap":
+            j = anchor["column"]
+            ensure(i < len(data["rows"]) and j < len(data["columns"]), "INVALID_FIELD", "行列越界")
+            name = f"{data['y']} {data['rows'][i]} · {data['x']} {data['columns'][j]}"
+            value = data["values"][i][j]
+            metric = data["metric"]
+        else:
+            series = anchor["series"]
+            items = data["series"].get(series, [])
+            ensure(i < len(items), "INVALID_FIELD", "系列或下标无效")
+            value = items[i]
+            metric = data["y"]
+            if kind == "scatter":
+                label = value[2] if len(value) == 3 else f"#{i+1}"
+                return f"{series} · {label} · {data['x']} {value[0]} · {metric} {value[1]}"
+            if kind == "histogram":
+                end = "]" if i == len(items)-1 else ")"
+                name = f"{series} · {data['x']} [{data['edges'][i]}, {data['edges'][i+1]}{end}"
+            else:
+                name = f"{series} · {data['categories'][i]}"
+        ensure(value is not None, "INVALID_FIELD", "缺失值请标注整图")
+        if kind == "boxplot":
+            return f"{name} · {metric} 中位数 {value[2]} · 五数 {value}"
+        return f"{name} · {metric} {value}"
+
 
     def summary(self, data):
         result = dict(x=data["x"], y=data["y"])

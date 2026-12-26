@@ -152,7 +152,9 @@ def reader_data(box, web=False, checks=()):
             if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
                 row["check_bound"] = checks is None or row["id"] in checks
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
-                records=records, plugins=list(report_files.installed(settings.ROOT / "src/web")) if web else [],
+                records=records,
+                plugins={name: handler.anchor_kind for name, handler in
+                         report_files.installed(settings.ROOT / "src/web").items()} if web else {},
                 trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
                 deleted_ids=[r["id"] for r in rows if r.get("deleted")],
                 enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),

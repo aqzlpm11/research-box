@@ -59,7 +59,7 @@ function illustration(token,doc){
   const name = file?.plugin || /\.([A-Za-z][A-Za-z0-9_-]*)\.json$/.exec(path)?.[1];
   if(name && !doc?.images?.some(img=>img.path===path)){
     const title = esc(token.text||file?.alt||path);
-    const missing = file?.supported===false || (data.web && !data.plugins.includes(name));
+    const missing = file?.supported===false || (data.web && !Object.hasOwn(data.plugins,name));
     const note = missing ? '缺少可视化插件 '+esc(name) : !file ? '未保存 '+esc(name)+' 数据' :
       !file.available ? '已存图表数据缺失' : !data.web ? '请在本机工作台查看图表' : '';
     const fallback = '<span class="muted">'+title+' · '+note+'</span>';
@@ -67,7 +67,7 @@ function illustration(token,doc){
     const params=new URLSearchParams({id:doc.id,rev:doc.rev,file:path});
     if(doc.item)params.set('item',doc.item);
     if(missing) return fallback+' <a download href="'+esc('/api/file?'+params)+'">下载原始数据</a>';
-    return '<span class="chart" data-plugin="'+esc(name)+'" data-title="'+title+'" data-path="'+esc(path)+'" data-src="'+
+    return '<span class="chart" data-anchor-kind="'+esc(data.plugins[name])+'" data-plugin="'+esc(name)+'" data-title="'+title+'" data-path="'+esc(path)+'" data-src="'+
       esc('/api/file?'+params)+'">'+title+' · 读取图表…</span>';
   }
   const image=doc?.images?.find(i=>i.path===path);

@@ -1,6 +1,7 @@
 """Admission rules for format 2. Format 1 remains in admission.py for replay."""
 from datetime import date, datetime
 import json
+import math
 import re
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
@@ -53,6 +54,20 @@ MENTION_FIELDS = {
     "purpose", "handoff", "method", "result", "summary", "description", "applies", "verify", "text", "statement",
 }
 MENTION_LABELS = {"目的", "交接", "用途", "做法", "结果"}
+
+
+def number(v):
+    try:
+        return type(v) in (int, float) and math.isfinite(v)
+    except OverflowError:
+        return False
+
+
+def decode_chart(content, path):
+    try:
+        return parse_json(content.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Rejected("INVALID_FIELD", f"{path} 需要 UTF-8 严格 JSON，不能有重复键或非有限数", field="files." + path) from None
 
 
 def parse_json(raw):

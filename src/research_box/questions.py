@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import hashlib
 import json
 
-from . import charts, line, report_files
+from . import report_files
 from .catalogue import attachments, report_at
 from .history import at_revision, load
 from .storage import atomic, data_dir, dump, locked, read
-from .validation import Rejected, ensure, parse_json, positive, short
+from .validation import Rejected, ensure, number, parse_json, positive, short
 
 
 HISTORY = "questions.jsonl"
@@ -44,41 +44,6 @@ def media(section, item, path):
     return next((e for e in doc.get("figures", []) if e["path"] == path), None)
 
 
-def chart_value(figure, anchor):
-    kind = figure["type"]
-    coords = anchor.keys() & {"series", "index", "column"}
-    if not coords:
-        return None
-    expected = {"index", "column"} if kind == "heatmap" else {"series", "index"}
-    ensure(coords == expected, "INVALID_FIELD", "图表元素定位字段不完整")
-    data = report_files.plugin_for(figure["path"]).parse(report_files.stored(data_dir(), figure), figure["path"])
-    i = anchor["index"]
-    if kind == "heatmap":
-        j = anchor["column"]
-        ensure(i < len(data["rows"]) and j < len(data["columns"]), "INVALID_FIELD", "行列越界")
-        name = f"{data['y']} {data['rows'][i]} · {data['x']} {data['columns'][j]}"
-        value = data["values"][i][j]
-        metric = data["metric"]
-    else:
-        series = anchor["series"]
-        items = data["series"].get(series, [])
-        ensure(i < len(items), "INVALID_FIELD", "系列或下标无效")
-        value = items[i]
-        metric = data["y"]
-        if kind == "scatter":
-            label = value[2] if len(value) == 3 else f"#{i+1}"
-            return f"{series} · {label} · {data['x']} {value[0]} · {metric} {value[1]}"
-        if kind == "histogram":
-            end = "]" if i == len(items)-1 else ")"
-            name = f"{series} · {data['x']} [{data['edges'][i]}, {data['edges'][i+1]}{end}"
-        else:
-            name = f"{series} · {data['categories'][i]}"
-    ensure(value is not None, "INVALID_FIELD", "缺失值请标注整图")
-    if kind == "boxplot":
-        return f"{name} · {metric} 中位数 {value[2]} · 五数 {value}"
-    return f"{name} · {metric} {value}"
-
-
 def validate_anchor(anchor, section, item, result):
     ensure(isinstance(anchor, dict) and isinstance(anchor.get("kind"), str)
            and anchor["kind"] in KINDS, "INVALID_FIELD", "请选择标注类型")
@@ -90,7 +55,7 @@ def validate_anchor(anchor, section, item, result):
         elif key in ("index", "column"):
             ensure(type(value) is int and value >= 0, "INVALID_FIELD", "图表下标应为非负整数")
         elif key in ("x", "y", "value"):
-            ensure(line.number(value), "INVALID_FIELD", "标注坐标无效")
+            ensure(number(value), "INVALID_FIELD", "标注坐标无效")
         else:
             limit = 4000 if key == "quote" else 64 if key in ("prefix", "suffix") else 500
             ensure(isinstance(value, str) and len(value) <= limit, "INVALID_FIELD", f"{key} 最多 {limit} 字")
@@ -99,22 +64,18 @@ def validate_anchor(anchor, section, item, result):
         return None
     ensure(section and anchor.get("path"), "INVALID_FIELD", "需要文档与随文文件名")
     figure = media(section, item, anchor["path"])
-    if kind == "chart":
-        ensure(figure and figure.get("type") in charts.PLUGINS
-               and report_files.plugin_name(figure["path"]) == figure["type"], "UNKNOWN_REF", "原版没有该图表")
-        if note := chart_value(figure, anchor):
-            result["chart_value"] = note[:1000]
-        return figure["digest"]
-    ensure(figure and (figure.get("type") == "line" if kind != "image" else "mime" in figure), "UNKNOWN_REF", "原版没有该文件")
     if kind == "image":
+        ensure(figure and "mime" in figure, "UNKNOWN_REF", "原版没有该文件")
         ensure(not anchor.keys() & {"x", "y"} or all(0 <= anchor.get(k, -1) <= 1 for k in ("x", "y")),
                "INVALID_FIELD", "图片坐标应在图内")
-    elif anchor.keys() & {"series", "axis", "metric", "x", "value"}:
-        data = line.parse(report_files.stored(data_dir(), figure), figure["path"])
-        ensure(anchor.get("axis") == data["x"] and anchor.get("metric", data["y"]) == data["y"]
-               and "value" in anchor and
-               [anchor.get("x"), anchor["value"]] in data["series"].get(anchor.get("series"), []),
-               "INVALID_FIELD", "该曲线没有此实测点")
+    else:
+        handler = figure and report_files.PLUGINS.get(figure.get("type"))
+        ensure(handler and handler.anchor_kind == kind and report_files.plugin_name(figure["path"]) == figure["type"],
+               "UNKNOWN_REF", "原版没有该图表")
+        if anchor.keys() - {"path", "title", "region", "kind"}:
+            data = handler.parse(report_files.stored(data_dir(), figure), figure["path"])
+            if note := handler.chart_value(data, anchor):
+                result["chart_value"] = note[:1000]
     return figure["digest"]
 
 
