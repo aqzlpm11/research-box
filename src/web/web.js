@@ -1,5 +1,6 @@
 import { installQuestions } from './ui/questions.js';
 import { notice, moveRecord, editRecord, revisions } from './ui/editor.js';
+import { installBadge } from './ui/rule-proposals.js';
 import { settings, policyBar } from './ui/autocheck.js';
 import './ui/charts/index.js';
 import { $, labels, actionNames, api, button, bar, dialog, control, choice, refresh, resume } from './ui/controls.js';
@@ -346,5 +347,6 @@ trigger.title = '设置';
 trigger.setAttribute('aria-label', 'Research Box 设置');
 trigger.append(...brand.childNodes);
 brand.replaceWith(trigger);
+installBadge(trigger,()=>settings(2,null,true));
 const assetAt = params => api('/api/asset?'+new URLSearchParams(params));
 rbReader.mount({ assetAt, projects, detail, inbox, startProject, pinButton, questions:installQuestions() });

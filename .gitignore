@@ -29,5 +29,6 @@ autocheck-policy.json
 autocheck-models.local.json
 autocheck-fallback.local.json
 autocheck-recent.local.json
+autocheck-rule-proposals.local.json
 .autocheck-retries.json
 questions.jsonl

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from src.research_box import autocheck as ac
 import rb
-from src.research_box import commands, review_log
+from src.research_box import commands, review_log, rule_proposals as rp
 import service
 from .service_fixture import ServiceFixture
 
@@ -131,6 +131,147 @@ class AutoCheckTests(ServiceFixture):
             self.assertTrue(self.post("submit", req)["deleted"])
             self.assertFalse(self.post("submit", dict(req, rev=rev+1, op="restore", request_id="undo"+target))["deleted"])
         self.assertEqual(len(self.calls), 2)
+
+    def propose(self, **fields):
+        return dict(kind="rules", request_id="p1", policy_rev=1, reason="限定抽样范围",
+                    changes=[dict(id="AC03", text="样本内结论"), dict(text="检查口径")]) | fields
+
+    def test_proposals(self):
+        path = "owner/autocheck/proposals/"
+        h = self.harness
+        start = self.count()
+        self.assertEqual(self.post(path+"read", dict(count_only=True)), {"count": 0})
+        for action in ("read", "decide"):
+            self.assertEqual(h.json_request("POST", "/api/"+path+action, {})[0], 403)
+        req = self.propose()
+        receipt = self.stdio("suggest", req)["structuredContent"]
+        self.assertEqual(receipt["status"], "待审")
+        self.assertFalse((self.base/ac.POLICY).exists())
+        self.assertEqual(h.tool_ok("inbox", dict(kind="rules", query="AC03"))[0]["total"], 1)
+        decision = dict(id="RP001", policy_rev=1, accept=[dict(index=1, text="仅限定范围")])
+        result = self.post(path+"decide", decision)
+        self.assertEqual(result["status"], "部分接受")
+        self.assertEqual(self.post(path+"decide", decision), result)
+        self.post(path+"decide", dict(id="RP001", reject=True), 409)
+        self.assertEqual(h.tool_ok("suggest", req)[0], receipt)
+        self.assertTrue(h.tool_call("suggest", dict(req,reason="不同理由"))[1])
+        second = self.propose(policy_rev=2, request_id="p2", changes=[dict(text="口径一"),dict(text="口径二")])
+        h.tool_ok("suggest", second)
+        detail = self.stdio("inbox", dict(kind="rules", id="RP001"))["structuredContent"]
+        self.assertEqual(detail["results"], [dict(index=1, accepted=True, edited=True, id="AC03"),
+                                             dict(index=2, accepted=False)])
+        self.assertNotIn("仅限定范围", rb.dump(detail))
+        saved = self.post(path+"decide", dict(id="RP002",policy_rev=2,accept=[dict(index=2),dict(index=1)]))
+        self.assertEqual(saved["applied_rev"], 3)
+        policy = ac.policy_at(self.base)
+        self.assertEqual(policy["mode"], "off")
+        self.assertEqual(policy["rules"][2]["text"], "仅限定范围")
+        self.assertEqual([(r["id"],r["text"]) for r in policy["rules"][-2:]], [("AC06","口径一"),("AC07","口径二")])
+        self.assertEqual((self.count(),len(self.calls)), (start,0))
+        self.mode("required")
+        self.submit()
+        self.assertIn("仅限定范围", self.calls[-1]["messages"][0]["content"])
+
+    def test_proposal_validation(self):
+        path = "owner/autocheck/proposals/"
+        h = self.harness
+        current = ac.policy_at(self.base)
+        bad = [dict(reason=" "), dict(policy_rev=True), dict(model="fake"), dict(skip_autocheck=True),
+               dict(accept=True), dict(changes=[]), dict(changes=[dict(text="x")]*101)]
+        bad.extend(dict(changes=changes) for changes in (
+            [dict(text="a", enabled=True)], [dict(text="a", id="AC99")], [dict(text=" ")],
+            [dict(text="a"*2001)], [dict(text="a"),dict(text="a")],
+            [dict(text="a",id="AC03"),dict(text="b",id="AC03")],
+            [dict(text=current["rules"][0]["text"])]))
+        for fields in bad:
+            self.assertTrue(h.tool_call("suggest", self.propose(**fields))[1], fields)
+        self.assertTrue(h.tool_call("submit", self.propose())[1])
+        self.assertFalse((self.base / rp.FILE).exists())
+        h.tool_ok("suggest",self.propose())
+        req = dict(id="RP001",policy_rev=1)
+        for choices in ([], [dict(index=True)], [dict(index=0)], [dict(index=3)],
+                        [dict(index=1,text="")], [dict(index=1,id="AC02")], [dict(index=1)]*2):
+            self.post(path+"decide",dict(req,accept=choices),400)
+        self.post(path+"decide",dict(req,accept=[dict(index=1)],reject=True),400)
+        self.assertEqual(current,ac.policy_at(self.base))
+        current["rules"][0]["text"] = "无关变化"
+        self.post("owner/autocheck/save",current)
+        self.post(path+"decide",dict(req,accept=[dict(index=1)]),409)
+        self.assertFalse(self.post(path+"read",dict(id="RP001"))["changes"][0]["blocked"])
+        current["policy_rev"]=2
+        current["rules"][2]["enabled"]=False
+        self.post("owner/autocheck/save",current)
+        self.assertTrue(self.post(path+"read",dict(id="RP001"))["changes"][0]["blocked"])
+        self.post(path+"decide",dict(req,policy_rev=3,accept=[dict(index=1),dict(index=2)]),409)
+        self.assertEqual(len(ac.policy_at(self.base)["rules"]),5)
+        self.assertTrue(h.tool_call("suggest", self.propose(request_id="p2",policy_rev=3))[1])
+        decision=dict(req,policy_rev=3,accept=[dict(index=2)])
+        with ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(lambda _:self.post(path+"decide",decision),range(2)))
+        self.assertEqual(results[0],results[1])
+        self.assertEqual(ac.policy_at(self.base)["policy_rev"],4)
+        self.assertEqual(len(ac.policy_at(self.base)["rules"]),6)
+
+    def test_proposal_reject_retry(self):
+        policy=self.mode()
+        self.answer=DENY
+        self.submit("AUTOCHECK_REJECTED")
+        req=self.propose(policy_rev=policy["policy_rev"])
+        self.harness.tool_ok("suggest", req)
+        saved=(self.base/ac.POLICY).read_bytes()
+        self.post("owner/autocheck/proposals/decide", dict(id="RP001",reject=True))
+        self.assertEqual((self.base/ac.POLICY).read_bytes(),saved)
+        self.submit(skip_autocheck=True)
+        self.totals(1,1)
+
+    def test_proposal_capacity(self):
+        path="owner/autocheck/proposals/"
+        req=self.propose(changes=[dict(text="新增一"), dict(text="新增二")])
+        self.harness.tool_ok("suggest",req)
+        rules=ac.policy_at(self.base)["rules"]+[dict(enabled=True,text=f"测试{i}") for i in range(94)]
+        self.post("owner/autocheck/save",dict(policy_rev=1,rules=rules,mode="off",model=""))
+        self.post(path+"decide",dict(id="RP001",policy_rev=2,accept=[dict(index=1),dict(index=2)]),400)
+        self.assertEqual(len(ac.policy_at(self.base)["rules"]),99)
+        self.assertEqual(self.post(path+"read",dict(count_only=True))["count"],1)
+        self.post(path+"decide",dict(id="RP001",policy_rev=2,accept=[dict(index=1)]))
+        self.assertEqual(len(ac.policy_at(self.base)["rules"]),100)
+
+    def test_proposal_mismatch(self):
+        self.harness.tool_ok("suggest", self.propose())
+        request=dict(id="RP001",policy_rev=1,accept=[dict(index=2)])
+        with patch.object(ac,"write_policy",side_effect=OSError):
+            self.post("owner/autocheck/proposals/decide",request,409)
+        alternate=ac.policy_at(self.base)
+        alternate["rules"][1]["text"]="外部恢复的规则"
+        rb.atomic(self.base/ac.POLICY,rb.dump(alternate))
+        self.post("owner/autocheck/proposals/read",{},409)
+        self.post("owner/autocheck/save",alternate,409)
+        self.assertEqual(ac.policy_at(self.base),alternate)
+
+    def test_proposal_recovery(self):
+        path="owner/autocheck/proposals/"
+        self.harness.tool_ok("suggest",self.propose())
+        req=dict(id="RP001",policy_rev=1,accept=[dict(index=2)])
+        for fail in (1,2,3):
+            calls=[]
+            def interrupt(target,content):
+                calls.append(target)
+                if len(calls)==fail:
+                    raise OSError
+                rb.atomic(target,content)
+            with patch.object(rp,"atomic",side_effect=interrupt):
+                self.post(path+"decide",req,409)
+            result=self.stdio("inbox",dict(kind="rules",id="RP001"))["structuredContent"]
+            self.assertEqual(result["status"],"部分接受" if fail==3 else "待审")
+            self.assertEqual(ac.policy_at(self.base)["policy_rev"],2 if fail==3 else 1)
+        self.post(path+"decide",req)
+        self.assertEqual(len(ac.policy_at(self.base)["rules"]),6)
+        rb.atomic(self.base/rp.FILE,"{")
+        self.post(path+"read",{},409)
+        self.assertTrue(self.harness.tool_call("suggest",self.propose())[1])
+        self.assertEqual(rb.read(self.base/rp.FILE),"{")
+        self.submit()
+        self.totals(0,1)
 
     def test_t01_off(self):
         with patch.object(ac, "chat", side_effect=AssertionError):

@@ -47,7 +47,9 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 
 ## 从事实到结论
 
-回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+
+要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
 新建 R 必须在 `inputs` 中引用至少一个本项目的环境资产，例如 `[{"role":"环境","ref":"A003"}]`。先查找环境，尚未登记时先建环境 A。实际启动或尝试失败后再登记 R。计划和排队任务按需写入 E。旧待执行仅作历史计划，转为实际状态时须显式提交完整实际输入。模型、数据、测试集等其他输入可选。替换 `inputs` 时提交完整列表，保留环境。旧运行仍可查阅和修订。
 

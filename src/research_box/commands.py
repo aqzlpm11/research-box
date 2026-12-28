@@ -67,6 +67,7 @@ def check_run_state(req, section):
 
 def commit(channel, req, confirm=None, *, source=None):
     ensure(isinstance(req, dict), "INVALID_FIELD", "请提交一个 JSON 对象")
+    ensure(isinstance(req.get("op"), str), "INVALID_FIELD", "请指定动作 op")
     req = dict(req)
     skip = False
     if "skip_autocheck" in req:

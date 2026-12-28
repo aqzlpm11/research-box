@@ -326,3 +326,13 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .review-log>details>div{padding:10px;background:var(--tint);border-radius:6px}
 .review-log pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}
 .policy-actions small{flex:1;text-align:right}
+
+#rule-badge[hidden],.rule-proposals [hidden]{display:none}
+#rule-badge{font-size:13px;color:var(--green);background:var(--tint)}
+.rule-proposals{margin:8px 0 16px}
+.rule-proposals summary{cursor:pointer;color:var(--green)}
+.rule-proposals section{padding:12px 0;border-top:1px solid var(--line)}
+.rule-proposals p{white-space:pre-wrap;margin:6px 0}
+.rule-proposals label{font-weight:600}
+.rule-proposals textarea{min-height:80px}
+.rule-proposals button{white-space:normal;text-align:left;overflow-wrap:anywhere}

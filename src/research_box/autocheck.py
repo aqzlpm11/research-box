@@ -347,6 +347,14 @@ def write_policy(base, policy, fallback, write):
             raise Rejected("AUTOCHECK_CONFIG", "故障开关保存失败，原策略已恢复。") from None
 
 
+def prepare_policy(policy, changes, configs, revision):
+    new = validate(dict(changes, policy_rev=revision), policy)
+    valid(new["model"] in configs or (new["mode"] == "off" and new["model"] in ("", policy["model"])))
+    ensure(new["mode"] == "off" or binding(configs[new["model"]]),
+           "INVALID_FIELD", "请选择可用的审查模型并核对连接配置")
+    return new
+
+
 def settings(base, changes=None, write=None):
     error = ""
     try:
@@ -368,10 +376,7 @@ def settings(base, changes=None, write=None):
             set_fallback(base, {"enabled": fallback}, write)
             return dict(settings(base), fallback_only=True)
         revision = policy["policy_rev"] + 1 if not error else time.time_ns() // 1000000
-        new = validate(dict(changes, policy_rev=revision), policy)
-        valid(new["model"] in configs or (new["mode"] == "off" and new["model"] in ("", policy["model"])))
-        ensure(new["mode"] == "off" or binding(configs[new["model"]]),
-               "INVALID_FIELD", "请选择可用的审查模型并核对连接配置")
+        new = prepare_policy(policy, changes, configs, revision)
         write_policy(base, new, fallback, write)
         policy, error = new, ""
     return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error,
@@ -386,7 +391,7 @@ def describe(base):
     return dict(mode=policy["mode"], policy_rev=policy["policy_rev"], fallback_enabled=fallback_enabled(base),
                 rules=[r for r in policy["rules"] if r["enabled"]],
                 skip="仅建议档返回 can_skip=true 后，30 分钟内用原请求仅加 skip_autocheck=true。",
-                feedback="先 inbox(query=规则号) 查重，再用独立 request_id 调用 suggest，附 rule_id 和 policy_rev。")
+                feedback="误判用普通 suggest，附 rule_id 和 policy_rev。具体通用规则先 inbox(kind=rules) 查重，再用 suggest(kind=rules) 提案。等待库主批准，提交不生效。")
 
 
 def chat(connection, context, rules, trace=None):

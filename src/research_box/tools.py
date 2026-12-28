@@ -1,12 +1,12 @@
 """Shared MCP schema, discovery and tool dispatch."""
 from types import SimpleNamespace
-from . import VERSION, autocheck, questions, report_files, settings
+from . import VERSION, autocheck, questions, report_files, rule_proposals, settings
 from .admission import KINDS, NEXT, WRITABLE_STATES
 from .commands import commit
 from .history import load
 from .reader import inbox, read_document, show
 from .retrieval import list_records
-from .storage import FORMAT, data_dir
+from .storage import FORMAT, data_dir, locked
 from .validation import (
     ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
     ROLES, SCHEMAS, SUBMIT_TYPES, ensure, parse_json
@@ -18,6 +18,9 @@ def action_metadata(channel):
     spec = TOOLS[channel][1]
     actions = {}
     for branch in spec.get("oneOf", [spec]):
+        if "op" not in branch["properties"]:
+            actions["rules"] = dict(required=branch["required"], optional=[], kind="rules")
+            continue
         op = branch["properties"]["op"]["const"]
         # The suggest tool supplies op when omitted. describe documents the full event.
         required = ["op", *(key for key in branch["required"] if key != "op")]
@@ -51,7 +54,9 @@ def describe(box):
                              input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
-                examples=dict(asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
+                examples=dict(rules=dict(kind="rules", request_id="rule-idea-01", policy_rev=1,
+                                         reason="避免误判抽样", changes=[dict(text="区分样本内结论与全量结论。")]),
+                              asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
                                          locations=[dict(location="team:/train", name="团队仓库"),
                                                     dict(location="node:/train", description="补丁尚未回传")]),
                               run=dict(op="run", request_id="listen-01", target="E001", rev=1,
@@ -140,6 +145,16 @@ def action_schema(channel):
     return branches[0]
 
 
+def suggestion_schema():
+    plain = action_schema("suggest")
+    text = dict(type="string", minLength=1, maxLength=2000)
+    item = schema(dict(id=dict(type="string", pattern="^AC[0-9]{2,6}$"), text=text), ["text"])
+    proposal = schema(dict(kind=dict(type="string", const="rules"), request_id=TEXT, policy_rev=POSITIVE,
+                           reason=text, changes=dict(type="array", items=item, minItems=1, maxItems=100)),
+                      ["kind", "request_id", "policy_rev", "reason", "changes"])
+    return dict(schema(plain["properties"] | proposal["properties"]), oneOf=[plain, proposal])
+
+
 TOOLS = {
     "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
     "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。',
@@ -154,14 +169,14 @@ TOOLS = {
     "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                'delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
-    "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
+    "suggest": ('kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
-                '"proposal":"在运行列表显示材料数量"}', action_schema("suggest")),
+                '"proposal":"在运行列表显示材料数量"}', suggestion_schema()),
     "reply": ("按 Q 回复文章评论。先查原版证据，重试用原请求号。评论不代表操作授权。",
               schema(dict(project=TEXT, id=TEXT, request_id=TEXT, text=dict(type="string", maxLength=2000)),
                      ("project", "id", "request_id", "text"))),
-    "inbox": ('默认查工具建议。kind="comment" 查文章评论，needs_reply=true 查待回复，带 id 读完整讨论。question 兼容旧标注。',
-              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question", "comment"]),
+    "inbox": ('默认查工具建议。kind="rules" 查待审规则提案，status="全部" 查历史，id 读结果。kind="comment" 查文章评论，needs_reply=true 查待回复，带 id 读完整讨论。question 兼容旧标注。',
+              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question", "comment", "rules"]),
                           project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"), needs_reply=dict(type="boolean"),
                           status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
 }
@@ -189,6 +204,11 @@ def read_args(name, args, defaults):
 def dispatch(name, args):
     ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
     ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
+    if name in ("suggest", "inbox") and args.get("kind") == "rules":
+        with locked():
+            if name == "suggest":
+                return rule_proposals.suggest(data_dir(), args)
+            return rule_proposals.read(data_dir(), {k: v for k, v in args.items() if k != "kind"})
     if name == "reply":
         return questions.change("reply", args, by="agent")
     if name in ("submit", "suggest"):

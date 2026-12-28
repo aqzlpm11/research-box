@@ -36,6 +36,22 @@ def main():
             try:
                 cli("resize", "1400", "900")
                 cli("run-code", "--filename=autocheck.js")
+                cli("press", "Escape")
+                cli("run-code", "async page=>{await page.locator('#rule-badge').waitFor({state:'attached'});if(await page.locator('#rule-badge').isVisible())throw Error('badge');}")
+                req = case.propose(policy_rev=4, reason="<script>fail()</script>")
+                assert not case.stdio("suggest", req)["isError"]
+                shutil.copyfile(Path(__file__).with_name("proposals.browser.js"), Path(tmp)/"proposals.js")
+                cli("run-code", "--filename=proposals.js")
+                assert case.post("owner/autocheck/read", {})["policy_rev"] == 5
+                case.mode("off")
+                case.harness.tool_ok("suggest",case.propose(request_id="p2",policy_rev=6))
+                case.harness.tool_ok("suggest",case.propose(request_id="p3",policy_rev=6,
+                    changes=[dict(text="新增第一条"),dict(text="新增第二条")]))
+                shutil.copyfile(Path(__file__).with_name("proposals-off.browser.js"), Path(tmp)/"off.js")
+                cli("run-code", "--filename=off.js")
+                saved = case.post("owner/autocheck/read", {})
+                assert saved["mode"] == "off" and saved["policy_rev"] == 7
+                assert [r["id"] for r in saved["rules"][-2:]] == ["AC07","AC08"]
                 case.totals(1, 1)
                 print("AutoCheck settings and history passed")
             finally:

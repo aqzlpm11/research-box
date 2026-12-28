@@ -176,7 +176,7 @@ MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `ser
 | `list` | WebUI、外部 Agent | 无关键词时浏览 E/A。给关键词直接查 E/R/A。`kind="R"` 跨实验列运行，`parent="E013"` 只列该实验的运行 |
 | `show` | WebUI、外部 Agent | 用完整编号读取单条 E、R 或 A，返回当前 rev、所属信息、直接引用和反向关联。指定历史 rev 可只读查看旧版本 |
 | `submit` | 外部 Agent | 只收第 5.3 节的事实动作 |
-| `suggest` | 外部 Agent | 提交工具改进建议 S，不接受审查状态或权限声明 |
+| `suggest` | 外部 Agent | 提交工具改进建议 S 或规则提案 RP，不接受审批状态或权限声明 |
 | `inbox` | WebUI、外部 Agent | 按编号、关键词或状态查建议，便于查重。默认待审和暂缓。指定 kind 可查评论 |
 | `reply` | WebUI、外部 Agent | 只在指定 Q 追加纯文本回复 |
 | `owner.*` | 库主 WebUI | 项目、说明、历史更正、工具改进建议的决定。MCP 不发布这些动作 |
@@ -260,6 +260,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 | 入口与动作 | 字段 | 效果 |
 |---|---|---|
+| `suggest(kind="rules")` | `request_id, policy_rev, reason, changes` | 1–100 项，每项为 text 与可选 id。理由与每条文字各 1–2000 字。用 inbox 的 rules 分支查待审，status="全部" 含历史，指定 id 读逐项结果 |
 | `suggest` | `problem, example, proposal` | 系统分配 S，状态为待审。问题、具体实例和最小改进各一段。例子允许描述还不存在的能力 |
 | `owner.project` | `project` | 开放项目。拒绝空白、路径穿越、保留名和规范化后的重名 |
 | `owner.guide` | A、rev、`applies, verify, [text], [source]` | 仅限代码和环境。正文与来源至少一项。保存完整新版，显示修订号、适用条件和验收方法 |
@@ -340,7 +341,9 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 - `AUTOCHECK_CONTEXT_CHANGED` 表示检查期间候选内容或策略发生变化，重读后重提。过期修订仍返回 `REV_CONFLICT`。配置损坏时返回 `AUTOCHECK_CONFIG`，请库主修复。
 - MCP 返回 `isError=true`，文本和 structuredContent 均保留失败回执。新入账的科研动作在回执中附 `autocheck.outcome`，取值为 `off`、`passed` 或 `overridden`。旧回执不变。
 
-AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+
+要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
 HTTP 与 stdio 可在同一库接续提交。网页与 MCP 不能共用跳过资格。库主确认操作还受原预览 180 秒的有效期限制，过期后需重新预览。审核建议不会改变规则，库主须在左上角 Research Box → AutoCheck 规则中另行保存策略。旧巡检及 Dream 保持停用。参见[完整请求及回执示例](autocheck.md)。
 

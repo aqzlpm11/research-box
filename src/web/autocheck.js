@@ -1,3 +1,4 @@
+import { proposals } from './rule-proposals.js';
 import { reviewHistory } from './review-log.js';
 import { $, api, button, bar, dialog, control, choice } from './controls.js';
 
@@ -6,7 +7,7 @@ const readPolicy = () => api('/api/owner/autocheck/read', {});
 
 function editPolicy(rule) { settings(2, rule); }
 
-function settings(index = 0, rule) {
+function settings(index = 0, rule, openProposals=false) {
   const panel = dialog('Research Box 设置');
   panel.el.classList.add('settings-dialog');
   panel.body.className = 'settings-body';
@@ -62,7 +63,7 @@ function settings(index = 0, rule) {
   }, true);
   actions.append(copy, guide);
   panes[0].append('将连接说明交给本机 Agent，配置后调用 describe 核对项目和可用操作。', actions);
-  readPolicy().then(policy => policyForm(panel, panes, selectPage, policy))
+  readPolicy().then(policy => policyForm(panel, panes, selectPage, policy, openProposals))
     .catch(error => { for (const pane of panes.slice(1)) pane.textContent = error.message; });
 }
 
@@ -234,7 +235,7 @@ function modelForm(pane, models, onSaved) {
   return expand;
 }
 
-function policyForm(panel, panes, selectPage, policy) {
+function policyForm(panel, panes, selectPage, policy, openProposals) {
   const form = document.createElement('form');
   panel.error.before(form);
   const status = document.createElement('p');
@@ -395,6 +396,21 @@ function policyForm(panel, panes, selectPage, policy) {
   actions.classList.add('policy-actions');
   actions.append(button('添加规则', () => add({enabled: true, text: ''})), feedback, save);
   form.append(actions);
+  function displayPolicy(saved) {
+    Object.assign(policy,saved);
+    status.className='muted';
+    status.textContent='';
+    mode.value=saved.config_error?'off':saved.mode;
+    mode.onchange();
+    selectModel();
+    fallback.checked=saved.fallback_enabled;
+    list.replaceChildren();
+    saved.rules.forEach(add);
+    $('policy-mode')?.refresh?.(saved);
+    recount();
+  }
+  proposals(form,()=>saving||conflict||policyChanged(rules())||fallback.checked!==policy.fallback_enabled,
+    async()=>{const saved=await readPolicy();displayPolicy(saved);return saved;},openProposals);
   async function compare() {
     const current = await readPolicy();
     const comparison = document.createElement('pre');
@@ -429,17 +445,8 @@ function policyForm(panel, panes, selectPage, policy) {
     let message;
     try {
       const saved=await api('/api/owner/autocheck/save',changes);
-      Object.assign(policy,saved);
-      status.className='muted';
-      status.textContent='';
+      displayPolicy(saved);
       if(saved.fallback_only) message='故障放行设置已保存，原策略仍需修复';
-      mode.value=saved.config_error?'off':saved.mode;
-      mode.onchange();
-      selectModel();
-      fallback.checked=saved.fallback_enabled;
-      list.replaceChildren();
-      saved.rules.forEach(add);
-      $('policy-mode')?.refresh?.(saved);
       panes[2].scrollTop=scroll;
     } catch (error) {
       message='保存失败，请检查设置';

@@ -14,7 +14,7 @@
 
 1. 从业务工作区调用本机 Research Box MCP。先用 `describe` 查开放项目和动作，用 `list` 按关键词查编号、标题、路径或提交号，用 `show` 读取 E、R 或 A。示例库、旧调研和聊天不能充当正式记录。
 2. 同一问题沿用 E，独立问题新建 E。能单独复用、查找或需要保管的东西才建 A。仓库和环境的长期操作说明由库主发布到 A。历史 K 可用 `show` 读取。正文用 `@A001`、`@E001/R2` 提及记录，实际输入在 `inputs` 中写角色与编号。
-3. 用 MCP `submit` 提交事实，收到校验错误时按回执修正。报告摘要可选，建议写实际观察，原文件位置填在 `location`。只用 `suggest` 提 Research Box 工具本身的改进建议。每次新动作使用唯一 `request_id`，超时后用原号原样重发。变更已有记录要带刚查到的 `rev`。正式编号由服务分配。账本和生成副本由服务维护。字段见 [接口](docs/interface.md)。
+3. 用 MCP `submit` 提交事实，收到校验错误时按回执修正。报告摘要可选，建议写实际观察，原文件位置填在 `location`。用 `suggest` 提 Research Box 工具改进建议或规则提案。每次新动作使用唯一 `request_id`，超时后用原号原样重发。变更已有记录要带刚查到的 `rev`。正式编号由服务分配。账本和生成副本由服务维护。字段见 [接口](docs/interface.md)。
 
 用 `list(project="口语识别", input="A005", query="长静音")` 按实际输入查 R。将 `match.show` 原样传给 `show` 读取命中版本。写入前另查当前编号和最新 rev。记得片段用 `list(project="口语识别", query="吞掉句首")`，列某实验的运行用 `list(parent="E001")`，将返回的完整编号传给 `show(id="E001/R1")`。用 show 读取 markdown 和 rev。编辑时合并保留的内容，提交 changes.markdown 替换全文。
 
@@ -24,7 +24,9 @@
 {"op":"experiment","request_id":"ex-01","project":"虚构听评","markdown":"# 长静音会影响识别吗？"}
 ```
 
-回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+
+要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
 ## 做实验
 

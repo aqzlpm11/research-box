@@ -18,7 +18,7 @@ import sys
 import webbrowser
 import zipfile
 
-from . import VERSION, autocheck, questions, review_log, settings
+from . import VERSION, autocheck, questions, review_log, rule_proposals, settings
 from .catalogue import attachments
 from .commands import commit, set_pin
 from .environment import check_binding, run_check, web_checks
@@ -36,7 +36,7 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
-UI_FILES = ("controls.js", "editor.js", "autocheck.js", "review-log.js", "questions.js", "charts/index.js", "charts/engine.js")
+UI_FILES = ("controls.js", "editor.js", "autocheck.js", "review-log.js", "rule-proposals.js", "questions.js", "charts/index.js", "charts/engine.js")
 CONNECT_FILES = {
     "/connect": ("connect.html", "text/html", None),
     "/connect.md": ("connect.md", "text/plain", None),
@@ -516,9 +516,15 @@ class Handler(BaseHTTPRequestHandler):
                 with locked():
                     saved = autocheck.add_model(data_dir(), req, atomic, update_effort=path.endswith("/effort"))
                 self.emit(200, saved)
+            elif path in ("/api/owner/autocheck/proposals/read", "/api/owner/autocheck/proposals/decide"):
+                with locked():
+                    result = (rule_proposals.read(data_dir(), req, owner=True) if path.endswith("/read")
+                              else rule_proposals.decide(data_dir(), req))
+                self.emit(200, result)
             elif path == "/api/owner/autocheck/save":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要设置对象")
                 with locked():
+                    rule_proposals.recover(data_dir())
                     saved = autocheck.settings(data_dir(), req, atomic)
                 self.emit(200, saved)
             elif path == "/api/owner/preview":
