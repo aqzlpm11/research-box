@@ -494,7 +494,7 @@ class AutoCheckTests(ServiceFixture):
             receipt = self.submit()
             self.assertEqual(self.submit(),receipt)
         rb.atomic(self.base / review_log.FILE,"bad")
-        self.post("owner/autocheck/history",{},409)
+        self.assertIn("warning", self.post("owner/autocheck/history", {}))
         self.submit(request_id="fresh",markdown="# 其他实验")
         self.totals(4,2)
 
@@ -514,20 +514,79 @@ class AutoCheckTests(ServiceFixture):
         self.totals(0,1)
 
     def test_history_limits(self):
-        for i in range(52):
+        path = "owner/autocheck/history"
+        for i in range(201):
             record = review_log.Attempt()
-            record.begin(dict(self.req,request_id=str(i)),self.project)
+            record.begin(dict(self.req, request_id=str(i)), self.project)
             record.finish(self.base)
         rows = review_log._rows(self.base / review_log.FILE)
-        self.assertEqual(len(rows),50)
-        self.assertEqual(rows[-1]["request_id"],"2")
-        self.assertEqual(len({r["id"] for r in rows}),50)
-        with patch.object(review_log,"LIMIT", (self.base / review_log.FILE).stat().st_size+5):
-            record.data["messages"] = "x"*3000
-            record.finish(self.base)
-            rows = review_log._rows(self.base / review_log.FILE)
-            self.assertLess(len(rows),50)
-            self.assertEqual(len(rows[0]["messages"]),3000)
+        self.assertEqual(len(rows), 200)
+        self.assertEqual(rows[-1]["request_id"], "1")
+        for row in rows:
+            row.update(messages="x"*50000, elapsed_ms=12)
+        review_log._save(self.base / review_log.FILE, 200, rows)
+        rows = review_log._rows(self.base / review_log.FILE)
+        self.assertEqual(len(rows), 200)
+        self.assertTrue(rows[-1]["compact"])
+        self.assertEqual(rows[-1]["elapsed_ms"], 12)
+        self.assertIn("messages", rows[0])
+        self.assertEqual(self.post(path + "/limit", {"limit": 20})["limit"], 20)
+        for bad in (True, 1.2, "3", 0, 1001):
+            self.post(path + "/limit", {"limit": bad}, 400)
+        self.assertEqual(self.post(path, {})["limit"], 20)
+        self.post(path + "/limit", {"limit": 300})
+        self.assertEqual(len(self.post(path, {})["items"]), 20)
+
+    def test_fallback_failures_visible(self):
+        self.mode("required")
+        path = "owner/autocheck/history"
+        self.post("owner/autocheck/fallback", dict(enabled=True))
+        self.connect(timeout=0.15)
+        self.hold.set()
+        self.submit()
+        self.release.set()
+        self.hold.clear()
+        self.answer = "bad json"
+        self.submit(request_id="json", markdown="# 无效返回")
+        rb.atomic(self.base / ac.MODELS, rb.dump(dict(fake="bad")))
+        self.submit(request_id="unreachable", markdown="# 无连接")
+        rb.atomic(self.base / ac.POLICY, "{")
+        self.submit(request_id="policy", markdown="# 策略错误")
+        rows = self.post(path, {})["items"]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r["written"] and r["outcome"] == "fallback" for r in rows))
+        self.assertIn("超时", rows[-1]["error"])
+        self.totals(2, 4)
+        rb.atomic(self.base / rb.LOG, "bad")
+        self.post(path, {}, 409)
+
+    def test_ledger_only_fallback(self):
+        path = "owner/autocheck/history"
+        self.mode("required")
+        self.post("owner/autocheck/fallback", dict(enabled=True))
+        self.status = 429
+        self.submit()
+        file = self.base / review_log.FILE
+        row, = review_log._rows(file)
+        row.pop("seq")
+        rb.atomic(file, rb.dump([row]))
+        with patch.object(review_log, "atomic", side_effect=OSError):
+            receipt = self.submit(request_id="another", markdown="# 另一项")
+        rows = self.post(path, {})["items"]
+        self.assertEqual(len(rows), 2)
+        self.assertIn("429", rows[1]["error"])
+        detail = self.post(path, dict(id=rows[0]["id"]))
+        self.assertTrue(detail["ledger"])
+        self.assertEqual(detail["target"], receipt["id"])
+        self.assertNotIn("另一项", rb.dump(detail))
+        file.unlink()
+        self.assertTrue(all(r["ledger"] for r in self.post(path, {})["items"]))
+        rb.atomic(file, "bad")
+        bad = self.post(path, {})
+        self.assertIn("warning", bad)
+        self.assertEqual(len(bad["items"]), 2)
+        self.assertEqual(rb.read(file), "bad")
+        self.totals(2, 2)
 
     def test_t12_recovery(self):
         self.mode("required")

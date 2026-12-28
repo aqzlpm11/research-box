@@ -216,7 +216,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
     atomic(data_dir() / LOG, log.rstrip("\n") + ("\n" if log else "") + dump(event) + "\n")
     if "autocheck" in event:
         if attempt.data:
-            attempt.data.update(written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
+            attempt.data.update(seq=event["seq"], written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
         result = dict(result, autocheck=event["autocheck"])
         autocheck.clear_retry(data_dir(), key, atomic)
     try:
