@@ -522,3 +522,7 @@ E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `descr
 用 `inbox(kind="comment",project="项目名",needs_reply=true)` 查待回复，返回 comments 和 total。可按 query、id、target、item 和 status 筛选。指定 E 包含下属 R，指定 item 必须带准确 target。按 id 才返回完整 replies。默认列出未撤下且记录未删除的文章评论。用「已撤下」或「全部」看历史。原 `inbox(kind="question")` 保留 questions、page_only 和旧标注，默认 inbox 仍只查工具建议。
 
 用原 target、rev 和可选 item 调用 show 核对证据。调用 `reply(project="项目名",id="Q017",request_id="reply-01",text="原表记录了 12 条。")` 追加 1–2000 字的纯文本，重试沿用原请求号和原内容。评论不授权执行操作，不改科研记录，详见[文章评论](page-questions.md)。
+
+## 升级与重连
+
+使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。 接口 version 与 history_format 保持原义。收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及数据目录后重连。

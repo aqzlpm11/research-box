@@ -1,6 +1,6 @@
 """Shared MCP schema, discovery and tool dispatch."""
 from types import SimpleNamespace
-from . import autocheck, questions, report_files, settings
+from . import VERSION, autocheck, questions, report_files, settings
 from .admission import KINDS, NEXT, WRITABLE_STATES
 from .commands import commit
 from .history import load
@@ -42,7 +42,7 @@ def describe(box):
     actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
-    return dict(version=1, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
+    return dict(version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="comment", project="项目名", needs_reply=true)，按 id 读讨论，按原 rev 核对后用 reply 回复。',
                 show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
                 listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],

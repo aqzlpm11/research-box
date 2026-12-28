@@ -88,3 +88,7 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 ## 官方 Skill（可选）
 
 先核对当前客户端支持的技能目录和已有同名安装。首选目录链接指向仓库内的 skills/research-box，更新仓库后重载客户端。本机仓库安装可执行 python -B install_skill.py 目标技能父目录，复制安装或升级加 --copy。也可以下载 [v@@VERSION@@ 安装包](@@ORIGIN@@/connect/skill.zip)，解压到客户端技能目录。升级复制安装前核对旧版，发现未知来源或本地修改时保留文件并提示用户。重载后检查 research-box 和三份模板，再调用 describe。仅使用 MCP 时无需安装。
+
+## 升级与重连
+
+使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。 接口 version 与 history_format 保持原义。收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及数据目录后重连。

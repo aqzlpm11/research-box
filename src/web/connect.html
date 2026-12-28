@@ -49,6 +49,7 @@
       <h2 id="stdio-setup">由 Harness 自动启动 · stdio</h2>
       <p>网页关着、HTTP 服务未启动时，Agent 仍可记录。</p>
       <p>在 Research Box 仓库根目录用 PowerShell 运行。请先确认 Harness 能找到 Python 3.10+。命令会在本机解析脚本路径。</p>
+      <p>使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。</p>
       <pre id="codex-command" tabindex="0">codex mcp add research-box -- python -B (Resolve-Path -LiteralPath ./service.py).Path --stdio</pre>
       <div class="actions"><button type="button" data-copy="codex-command">复制 Codex 命令</button>
         <a class="button" href="/connect/research-box.stdio.cordis.yml">下载 DSH 自动启动配置</a></div>

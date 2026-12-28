@@ -7,7 +7,9 @@ from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
+from pathlib import Path
 import argparse
+import ast
 import base64
 import io
 import re
@@ -163,6 +165,10 @@ def rpc(app, msg):
         result = app.tool(name, params.get("arguments", {}))
     except (Rejected, OSError, ValueError) as exc:
         result = failure(exc)
+    return tool_reply(reply, result)
+
+
+def tool_reply(reply, result):
     blocks = []
     if isinstance(result, tuple):
         result, image = result
@@ -198,10 +204,59 @@ def parse_message(raw, path):
     return message
 
 
+WEB_VERSION = "web-version.local.json"
+INSTALL = Path(__file__).resolve().with_name("__init__.py")
+
+
+def version_parts(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", value):
+        raise ValueError
+    return tuple(map(int, value.split(".")))
+
+
+def restart_reason():
+    try:
+        if INSTALL.stat().st_size > 65536:
+            raise ValueError
+        tree = ast.parse(read(INSTALL))
+        version, = [ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "VERSION"]
+        version_parts(version)
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return "无法确定当前安装版本，请等待安装完成"
+    if version != VERSION:
+        return f"当前安装为 {version}"
+    try:
+        path = settings.current(settings.ROOT).data / WEB_VERSION
+        if path.is_symlink() or path.resolve() != path or path.stat().st_size > 256:
+            raise ValueError
+        marker = parse_json(read(path))
+        if not isinstance(marker, dict) or set(marker) != {"version"}:
+            raise ValueError
+        if version_parts(marker["version"]) > version_parts(VERSION):
+            return f"同库网页版本为 {marker['version']}"
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        return "同库网页版本标记异常，请核对安装与数据目录"
+
+
+def restart_reply(message, reason):
+    text = (f"Research Box stdio 正在运行 {VERSION}，{reason}。本次请求未执行。"
+            "请在 Agent 客户端重连 Research Box。若仍提示旧版本，请核对 service.py 的绝对路径。")
+    reply = dict(jsonrpc="2.0", id=message["id"])
+    code = "SERVER_RESTART_REQUIRED"
+    if message["method"] == "tools/call":
+        return tool_reply(reply, failure(Rejected(code, text)))
+    return dict(reply, error=dict(code=-32000, message=text, data=dict(code=code)))
+
+
 def serve_stdio():
     """Reserve stdout for newline-delimited MCP messages."""
     app = App()
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+    reason = None
     while line := stdin.readline(WIRE_LIMIT + 3):
         try:
             message = parse_message(line.removesuffix(b"\n").removesuffix(b"\r"), "/mcp")
@@ -212,13 +267,18 @@ def serve_stdio():
         except (ValueError, RecursionError):
             response = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))
         else:
-            response = rpc(app, message)
+            if (isinstance(message, dict) and message.get("jsonrpc") == "2.0"
+                    and isinstance(message.get("method"), str) and "id" in message):
+                reason = restart_reason()
+            response = restart_reply(message, reason) if reason else rpc(app, message)
         if response is not None:
             try:
                 stdout.write((dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
                 stdout.flush()
             except BrokenPipeError:
                 return
+        if reason:
+            return
 
 
 def skill_archive():
@@ -485,8 +545,17 @@ def make_server(port=None):
     if port is None:
         port = settings.current(settings.ROOT).port
     server = Server(("127.0.0.1", port), Handler)
-    server.app = App()
-    return server
+    try:
+        server.app = App()
+        with locked():
+            marker = data_dir() / WEB_VERSION
+            ensure(not marker.is_symlink() and marker.resolve() == marker,
+                   "STORE_CONFLICT", "网页版本标记不接受重定向")
+            atomic(marker, dump(dict(version=VERSION)))
+        return server
+    except BaseException:
+        server.server_close()
+        raise
 
 
 def main(open_browser=False):
