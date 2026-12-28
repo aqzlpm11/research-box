@@ -2,10 +2,10 @@
 from . import settings
 from .admission import require
 from .catalogue import Box, report_at
-from .projections import inspect_page, projection
+from .projections import inspect_page, legacy_view, projection
 from .relations import references
 from .storage import FOLDERS, FORMAT, LOG, check_legacy, checksum, data_dir, read
-from .validation import Rejected, ensure, parse_json
+from .validation import Rejected, ensure, parse_json, short
 
 
 def scope_assets(rows, projects):
@@ -26,6 +26,34 @@ def scope_assets(rows, projects):
             candidates = assets[row["id"]] or projects
             if len(candidates) == 1:
                 row["project"] = next(iter(candidates))
+
+
+def legacy_location(box, req):
+    if req["op"] != "location" or not req.keys() & {"status", "basis"}:
+        return req, False
+    status = req.get("status")
+    require(status in ("未核验", "已核验", "暂不可达", "已失效")
+            and (status == "未核验" or "basis" in req), "旧位置状态异常")
+    if "basis" in req:
+        short("basis", req["basis"])
+    prior = box.legacy_places.get(req["target"], {}).get(req["location"], [])
+    changed = not prior or (prior[-1]["status"], prior[-1]["basis"]) != (status, req.get("basis", ""))
+    return {k: v for k, v in req.items() if k not in ("status", "basis")}, changed
+
+
+def remember_places(box, key, req, at, changed):
+    """Only for byte-exact comparisons with pre-0.0.28 projections."""
+    old = box.legacy_places.get(key, {})
+    current = {}
+    for item in box.sections[key].get("locations", []):
+        path = item["location"]
+        checks = old.get(path, [])
+        explicit = changed and path == req.get("location")
+        if not checks or explicit:
+            checks.append(dict(at=at, status=req["status"] if explicit else "未核验",
+                               basis=req.get("basis", "") if explicit else ""))
+        current[path] = checks
+    box.legacy_places[key] = current
 
 
 def load(until=None, *, storage=None):
@@ -67,10 +95,10 @@ def load(until=None, *, storage=None):
                 box.scoped = True
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
-            old_view = projection(old) if old else None
+            old_view = (projection(old), legacy_view(box, old)) if old else None
             if req["op"] == "edit" and "parent" in req["changes"]:
                 box.previous_views[target] = old_view
-                old_view = projection(box.records[req["changes"]["parent"]])
+                old_view = (projection(box.records[req["changes"]["parent"]]),)
             if ver == 1:
                 result = box.apply(channel, req, at)
                 if req["op"] in {"suggest", "decide"}:
@@ -84,7 +112,9 @@ def load(until=None, *, storage=None):
                 require(event["seq"] == i, "操作顺序不连续")
                 key = (event.get("source", channel), req["request_id"])
                 require(key not in box.requests, "重复请求号")
-                result = dict(box.apply_current(channel, req, at, finding=event.get("finding"),
+                clean, changed = legacy_location(box, req)
+                result = dict(box.apply_current(channel, clean, at, legacy_change=changed,
+                                                finding=event.get("finding"),
                                                 tool_only=event.get("tool_only", False)),
                               ok=True, request_id=key[1])
                 if "document" in event:
@@ -93,6 +123,8 @@ def load(until=None, *, storage=None):
                 receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
                 box.requests[key] = (req, receipt)
                 attach_source(box, event, result)
+                if result.get("id", "").startswith("A") and req["op"] in ("asset", "edit", "location"):
+                    remember_places(box, result["id"], req, at, changed)
             record_revision(box, result, i, event, old_view)
             previous = digest
             box.checkpoint = digest

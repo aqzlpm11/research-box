@@ -9,7 +9,7 @@ from .retrieval import list_records
 from .storage import FORMAT, data_dir
 from .validation import (
     ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
-    LOCATION_STATES, ROLES, SCHEMAS, SUBMIT_TYPES, ensure, parse_json
+    ROLES, SCHEMAS, SUBMIT_TYPES, ensure, parse_json
 )
 
 
@@ -38,7 +38,7 @@ def describe(box):
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
-    actions["submit"]["location"]["usage"] = "按完整地址追加或更新。省略状态保留历史，非默认状态须附 basis。"
+    actions["submit"]["location"]["usage"] = "按完整地址追加或更新简称和说明。"
     actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
@@ -58,7 +58,7 @@ def describe(box):
                 markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
                 limits=dict(default=500, markdown="一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB", body="按整条 MCP 请求限制 128 KiB", **LIMITS), enums=dict(kind=KINDS, role=ROLES, state=WRITABLE_STATES,
                 transitions={state: sorted(targets) for state, targets in NEXT.items()},
-                location_status=LOCATION_STATES, decision=DECISIONS, type=ATTACHMENT_TYPES,
+                decision=DECISIONS, type=ATTACHMENT_TYPES,
                 submit_attachment_types=SUBMIT_TYPES),
                 inputs=dict(ref_rev="只读，登记时资产修订。现场版本写 detail，替换输入时移除 ref_rev。", required=["role"], optional=["ref", "detail", "guide_rev"]))
 
@@ -92,7 +92,7 @@ def action_schema(channel):
                  markdown=dict(type="string", minLength=1, description="完整 Markdown 文档。标题从文档提取，不与旧写作字段混用。一般请求 128 KiB，report 的 markdown 另限 UTF-8 1 MiB"),
                  body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
-                 state=dict(type="string", enum=WRITABLE_STATES), status=dict(type="string", enum=LOCATION_STATES))
+                 state=dict(type="string", enum=WRITABLE_STATES))
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
     changes["locations"] = location_schema(editing=True)
     for field in CLEARABLE:
@@ -130,7 +130,7 @@ def action_schema(channel):
                                  "else": {"anyOf": [{"required": ["location"]}, {"required": ["locations"]}],
                                           "properties": {"locations": {"minItems": 1}}}})
         if op == "location":
-            branches[-1]["description"] = "按完整地址追加或更新，省略状态保留历史。非默认状态须附 basis，不能单传 basis。"
+            branches[-1]["description"] = "按完整地址追加或更新简称和说明。"
         combined.update(props)
     if len(branches) > 1:
         combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}

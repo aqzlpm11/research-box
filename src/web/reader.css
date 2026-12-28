@@ -67,7 +67,6 @@ nav small{font-size:12px;margin-left:5px}#list{max-height:calc(100vh - 220px);ov
 .place-role.primary{color:var(--green);font-weight:600}
 .place-address{white-space:pre-wrap;user-select:all;overflow-wrap:anywhere}
 .copy-place{margin-left:8px;color:var(--green);font-size:12px}
-.place-warning{color:#9f3929;font-size:13px}
 .table-scroll:has(.place){container-type:inline-size}
 @container(max-width:460px){
   .compact:has(.place) thead{display:none}

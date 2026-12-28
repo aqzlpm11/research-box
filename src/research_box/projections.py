@@ -10,7 +10,7 @@ from .validation import Rejected, ensure
 PAGE_SEAL = "\n<!-- Research Box snapshot "
 
 
-def markdown(row, focus=None):
+def markdown(row, focus=None, *, legacy=None):
     lines = [f"# {row['id']} {row['title']}", "", f"> 只读 · rev {row['rev']} · 通过 rb.py 提交"]
     if row.get("deleted"):
         lines.append("> 已移入回收站 · " + row["deleted_at"])
@@ -37,15 +37,15 @@ def markdown(row, focus=None):
         places = s.get("locations", [])
         annotated = any("name" in item or "description" in item for item in places)
         for i, item in enumerate(places):
-            status = item["history"][-1]["status"]
-            if annotated:
+            checks = legacy[item["location"]] if legacy else ()
+            if annotated or not checks:
                 role = "访问入口" if value(s, "类型") == "环境" else ("副本" if i else "主位置")
                 parts = [literal(item[k]) for k in ("name", "location", "description") if k in item]
                 lines.append(f"- {role}：" + " · ".join(parts))
             else:
-                # Preserve the byte representation of existing generated files.
+                status = checks[-1]["status"]
                 lines.append(f"- 位置：{literal(item['location'])} · {status}")
-            for check in item["history"]:
+            for check in checks:
                 if check.get("at"):
                     evidence = check.get("basis") or "初次登记"
                     lines.append(f"  - {check['at']} · {check['status']} · {evidence}")
@@ -94,7 +94,18 @@ def views(box, storage=None):
     return {base / row["path"]: projection(row) for row in box.records.values()}
 
 
-def inspect(expected, allow_missing=False, previous=None, storage=None):
+def legacy_view(box, row):
+    checks = box.legacy_places.get(row["id"])
+    return markdown(row, legacy=checks) if checks else None
+
+
+def legacy_views(box, storage=None):
+    base = storage or data_dir()
+    return {base / row["path"]: legacy_view(box, row) for row in box.records.values()
+            if row["id"] in box.legacy_places}
+
+
+def inspect(expected, allow_missing=False, previous=None, storage=None, legacy=None):
     """A handwritten file is never an input, even if its format is valid."""
     errors = []
     managed = {path.parent for path in expected}
@@ -127,7 +138,7 @@ def inspect(expected, allow_missing=False, previous=None, storage=None):
         except (OSError, UnicodeError):
             errors.append(f"副本无法读取 {path.relative_to(root)}")
             continue
-        if actual != content and actual != (previous or {}).get(path):
+        if actual not in (content, (legacy or {}).get(path)) and actual not in (previous or {}).get(path, ()):
             errors.append(f"副本缺失或被改写 {path.relative_to(root)}")
     ensure(not errors, "STORE_CONFLICT", "，".join(errors) + "。请先核对、移出冲突文件，再用 python rb.py 重建。")
 

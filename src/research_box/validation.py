@@ -12,7 +12,6 @@ RECORD_ID = r"[EAK][0-9]{3,}"
 RUN_ID = r"E[0-9]{3,}/R[1-9][0-9]*"
 REF = re.compile(rf"@({RUN_ID}|{RECORD_ID})(?![\w/])", re.ASCII)
 ROLES = ("代码", "环境", "数据", "模型", "测试集", "评测方法", "上次运行", "其他")
-LOCATION_STATES = ("未核验", "已核验", "暂不可达", "已失效")
 DECISIONS = ("采纳", "暂缓", "不采纳")
 SUBMIT_TYPES = ("document", "report", "image", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
@@ -27,7 +26,7 @@ SCHEMAS = {
     "submit": {
         "experiment": ("project", "markdown images files title purpose handoff body occurred_at"),
         "asset": ("kind", "project locations location markdown images files title purpose version body origin source"),
-        "location": ("target rev location", "name description status basis"),
+        "location": ("target rev location", "name description"),
         "run": ("target rev", "markdown images files title inputs method state result handoff body occurred_at"),
         "edit": ("target rev changes", ""),
         "delete": ("target rev", ""),
@@ -49,7 +48,7 @@ SCHEMAS = {
         "correct": ("target rev statement basis", ""),
     },
 }
-LIMITS = LIMIT | {"request_id": 100, "text": 4000, "ref": 32, "role": 12, "status": 12, "name": 80}
+LIMITS = LIMIT | {"request_id": 100, "text": 4000, "ref": 32, "role": 12, "name": 80}
 MENTION_FIELDS = {
     "purpose", "handoff", "method", "result", "summary", "description", "applies", "verify", "text", "statement",
 }
@@ -174,6 +173,8 @@ def validate(channel, req):
     if op in SCHEMAS["owner"] and channel != "owner":
         raise Rejected("FORBIDDEN", "该动作仅允许库主入口")
     ensure(op in schema, "INVALID_FIELD", "该入口可用动作：" + "、".join(schema), field="op")
+    if op == "location" and req.keys() & {"status", "basis"}:
+        raise Rejected("INVALID_FIELD", "位置核验已取消，请把实际情况写入 description")
     required, optional = schema[op]
     required = set(required.split()) | {"op", "request_id"}
     if op in CREATIONS and "markdown" not in req:

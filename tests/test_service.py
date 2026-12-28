@@ -472,7 +472,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertIn("补记", exp["sections"][1]["body"])
         for title in ("甲", "乙"):
             self.send("asset", kind="模型", title=title, location="lab:/same")
-        self.send("location", target="A002", rev=1, location="lab:/copy", status="未核验")
+        self.send("location", target="A002", rev=1, location="lab:/copy")
         self.send("edit", target="A002", rev=2, changes=dict(version="1", purpose="验证"))
         self.reject("DUPLICATE", op="edit", target="A003", rev=1, changes=dict(version="1"))
         self.send("edit", target="A002", rev=3, changes=dict(version=None, purpose=None))
@@ -509,7 +509,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(h.tool_ok("show", dict(id=receipt["id"], rev=4))[0]["body_text"], raw)
         self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["relations"]["incoming"],
                          [dict(kind="input", ref="E001/R2", role="模型")])
-        self.send("location", target="A001", rev=1, location="c", status="未核验")
+        self.send("location", target="A001", rev=1, location="c")
         for target, rev, body in [("A001", 2, "模型正文"), ("E001", 6, "实验正文"), ("E001/R1", 8, "新正文")]:
             def current():
                 record = h.tool_ok("show", dict(id=target))[0]
@@ -774,8 +774,8 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.send("run", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache), self.environment()])
         extra = "worker:/scratch"
         self.send("location", target="A001", rev=1, location=extra, name="工作区")
-        self.assertEqual(read_places()[-1]["history"][0]["status"], "未核验")
-        self.send("location", target="A001", rev=2, location=extra, status="暂不可达", basis="示例超时")
+        self.assertNotIn("history", read_places()[-1])
+        self.send("location", target="A001", rev=2, location=extra, description="示例超时")
         self.send("location", target="A001", rev=3, location=extra, name="训练机")
         self.reject("DUPLICATE", op="location", target="A001", rev=4, location=extra)
         self.reject("INVALID_FIELD", op="location", target="A001", rev=4, location=extra, basis="缺状态")
@@ -785,7 +785,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         current = read_places()
         self.assertEqual(current[1:], original)
         self.assertEqual(current[0]["name"], "训练机")
-        self.assertEqual([v["status"] for v in current[0]["history"]], ["未核验", "暂不可达"])
+        self.assertEqual(current[0]["description"], "示例超时")
         self.assertEqual(read_places(rev=1), original)
         self.assertEqual(h.tool_ok("show", dict(id="E001/R1"))[0]["inputs"][0]["detail"], cache)
         self.send("edit", target="A001", rev=5, changes=dict(locations=[
@@ -794,7 +794,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertNotIn("description", read_places()[2])
         self.assertFalse(h.tool_ok("list", dict(query="尚未回传"))[0]["total"])
         self.send("edit", target="A001", rev=6, changes=dict(location="new:/copy"))
-        self.assertEqual(read_places()[0]["history"][-1]["status"], "未核验")
+        self.assertNotIn("history", read_places()[0])
         self.assertEqual(read_places()[1], original[0])
         self.reject("DUPLICATE", op="asset", kind="代码", title="重复", version="v1", locations=["else", main])
 
@@ -909,14 +909,14 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.send("asset", kind="环境", markdown="# 共享训练池")
         self.reject("INVALID_FIELD", op="asset", kind="模型", markdown="# 模型")
         self.reject("INVALID_FIELD", op="asset", kind="环境", title="含签名", location="https://example.invalid/?sig=example")
-        self.send("location", target="A001", rev=1, location="west", status="未核验")
-        self.send("location", target="A001", rev=2, location="west", status="已核验", basis="示例")
+        self.send("location", target="A001", rev=1, location="west")
+        self.send("location", target="A001", rev=2, location="west", description="示例")
         self.send("edit", target="A001", rev=3, changes=dict(locations=["east", "west"]))
         self.send("edit", target="A001", rev=4, changes=dict(location="south"))
         self.send("edit", target="A001", rev=5, changes=dict(locations=[]))
         old = h.tool_ok("show", dict(id="A001", rev=5))[0]["sections"][0]["locations"]
         self.assertEqual(old[0]["location"], "south")
-        self.assertEqual(old[1]["history"][-1]["status"], "已核验")
+        self.assertEqual(old[1]["description"], "示例")
         self.assertFalse(h.tool_ok("list", dict(query="west"))[0]["total"])
         self.reject("INVALID_FIELD", op="edit", target="A001", rev=6, changes={"kind": "数据"})
         h.owner("attach_skill", target="A001", rev=6, name="查询", location="https://example.invalid/example.git")

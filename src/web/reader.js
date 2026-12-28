@@ -277,17 +277,12 @@ function renderLocations(s,plain){
   const named=locations.some(item=>item.name), described=locations.some(item=>item.description);
   const headers=[!environment&&'角色',named&&'简称',environment?'入口':'具体位置',described&&'说明'].filter(Boolean);
   return blockTable(environment?'访问入口':'存放位置',headers,locations.map((item,i)=>{
-    const latest=item.history.at(-1);
-    const warning={'暂不可达':'上次暂不可达','已失效':'已标记失效'}[latest?.status];
-    const history=item.history.filter(check=>check.at||check.basis).map(check=>'<p>'+
-      esc([check.at,check.status,check.basis].filter(Boolean).join(' · '))+'</p>').join('');
     return '<tr class="place">'+
       (environment?'':'<td class="place-role'+(i?'':' primary')+'">'+(i?'副本':'主位置')+'</td>')+
       (named?'<td>'+esc(item.name||'')+'</td>':'')+
       '<td><span class="place-address">'+locationText(item.location)+'</span>'+
       '<button type="button" class="copy-place" aria-label="复制地址">复制</button>'+
-      (warning?'<div class="place-warning">'+warning+'</div>':'')+
-      (history?'<details><summary>登记历史</summary>'+history+'</details>':'')+'</td>'+
+      '</td>'+
       (described?'<td class="place-description">'+esc(item.description||'')+'</td>':'')+'</tr>';
   }).join(''));
 }

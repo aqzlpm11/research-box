@@ -7,7 +7,7 @@ from . import autocheck, report_files, review_log
 from .admission import WRITABLE_STATES, require
 from .catalogue import value
 from .history import apply_document, attach_source, document_target, load, record_revision
-from .projections import inspect, inspect_page, publish, view_status, views
+from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
 from .reader import read_pins, reader
 from .relations import references
 from .storage import FORMAT, LOG, PIN_FILE, atomic, checksum, data_dir, dump, locked, read
@@ -128,8 +128,9 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
                "REQUEST_CONFLICT", "该请求号已用于不同内容")
         return view_status(box, receipt)
     before = views(box)
+    legacy = legacy_views(box)
     if not source:
-        inspect(before)
+        inspect(before, legacy=legacy)
     event = dict(v=FORMAT, seq=box.sequence + 1, scoped=True,
                  at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                  channel=channel, request=req)
@@ -181,7 +182,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
             except (OSError, UnicodeError):
                 raise Rejected("STORE_CONFLICT", f"受影响的记录副本无法读取 {row['id']}") from None
             ensure(not path.is_symlink() and path.resolve() == path
-                   and (not path.exists() or (current is not None and current == before.get(path))),
+                   and (not path.exists() or (current is not None and current in (before.get(path), legacy.get(path)))),
                    "STORE_CONFLICT", f"受影响的记录副本已改动 {row['id']}")
     page_conflict = False
     try:

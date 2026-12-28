@@ -503,19 +503,17 @@ class CliNormalTests(Base):
         lab = self.lab
         self.brief()
         loc = lab.send_ok("submit", {"op": "location", "target": "A001", "rev": 1,
-                                     "location": "lab-b:/copy", "status": "已核验",
-                                     "basis": "哈希一致。"})
+                                     "location": "lab-b:/copy", "description": "哈希一致。"})
         self.assertEqual((loc["id"], loc["rev"]), ("A001", 2))
         asset = lab.show("A001")
         items = asset["sections"][0]["locations"]
         self.assertEqual([i["location"] for i in items], ["lab-a:/data/v1", "lab-b:/copy"])
-        self.assertEqual(items[0]["history"][-1]["status"], "未核验")
-        self.assertEqual(items[1]["history"][-1]["status"], "已核验")
-        self.assertEqual(items[1]["history"][-1]["basis"], "哈希一致。")
+        self.assertNotIn("history", items[0])
+        self.assertNotIn("history", items[1])
+        self.assertEqual(items[1]["description"], "哈希一致。")
         self.assertIn("lab-b:/copy", lab.show_text("A001", "--markdown"))
         lab.send_error("submit", {"op": "location", "target": "A001", "rev": 2,
-                                  "location": "lab-b:/copy", "status": "已核验",
-                                  "basis": "哈希一致。"}, "DUPLICATE")
+                                  "location": "lab-b:/copy", "description": "哈希一致。"}, "DUPLICATE")
         lab.send_error("submit", {"op": "location", "target": "A001", "rev": 2,
                                   "location": "lab-b:/copy", "status": "已核验"}, "INVALID_FIELD")
         lab.send_error("submit", {"op": "location", "target": "A001", "rev": 2,

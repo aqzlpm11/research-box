@@ -4,7 +4,7 @@ import re
 
 from .admission import Box as LegacyBox, KINDS, NEXT, norm
 from .validation import (ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, DOCUMENT_FIELDS,
-                        EDIT_FIELDS, LOCATION_HINT, LOCATION_STATES, MENTION_FIELDS, ROLES, RUN_ID,
+                        EDIT_FIELDS, LOCATION_HINT, MENTION_FIELDS, ROLES, RUN_ID,
                         SKILL_ACTIONS, Rejected, address, check_body, check_date, check_files,
                         check_location, document_fields, ensure, mentions, positive, set_body, short, validate)
 
@@ -134,7 +134,7 @@ def locations(row):
     top = row["sections"][0]
     if "locations" not in top:
         top["locations"] = [
-            dict(location=line.removeprefix("- 位置："), history=[dict(status="未核验")])
+            dict(location=line.removeprefix("- 位置："))
             for line in top["body"].splitlines() if line.startswith("- 位置：")
         ]
     return top["locations"]
@@ -155,6 +155,7 @@ class Box(LegacyBox):
         self.revisions = {}
         self.moved = {}  # Previous full run IDs point directly to the current ID.
         self.previous_views = {}
+        self.legacy_places = {}
         self.sequence = 0
         self.checkpoint = ""
 
@@ -234,7 +235,7 @@ class Box(LegacyBox):
                "RECORD_DELETED", "实验已移入回收站，请先恢复 " + row["id"], id=row["id"])
         return row
 
-    def apply_current(self, channel, req, at, *, finding=None, tool_only=False):
+    def apply_current(self, channel, req, at, *, finding=None, tool_only=False, legacy_change=False):
         op = validate(channel, req)
         if op in CREATIONS or op == "update":
             req = document_fields(req)
@@ -260,7 +261,7 @@ class Box(LegacyBox):
             return dict(id=key, rev=1)
         if op == "asset":
             return self.create_asset(req, at, who)
-        return self.change(req, at, who)
+        return self.change(req, at, who, legacy_change)
 
     def review(self, req, at, actor, finding, tool_only):
         if req["op"] == "suggest":
@@ -299,7 +300,7 @@ class Box(LegacyBox):
             ensure(project, "INVALID_FIELD", "请先开放项目并在 asset 中指定 project", field="project")
             ensure(project in self.projects, "PROJECT_CLOSED", "项目未开放 " + project, field="project")
         self.duplicate_title("A", req["title"], project)
-        entries = self.asset_locations(req, req["kind"], req.get("version"), at, who, project)
+        entries = self.asset_locations(req, req["kind"], req.get("version"), project)
         key = self.add("A", req["title"], f"- 类型：{req['kind']}\n- 用途：{req.get('purpose', '')}\n- 版本：{req.get('version', '')}", project)
         top = self.sections[key]
         set_body(top, req)
@@ -308,7 +309,7 @@ class Box(LegacyBox):
             top["locations"] = entries
         return dict(id=key, rev=1)
 
-    def change(self, req, at, who):
+    def change(self, req, at, who, legacy_change):
         op, target = req["op"], req["target"]
         asset = r"A[0-9]{3,}"
         experiment = r"E[0-9]{3,}"
@@ -364,7 +365,7 @@ class Box(LegacyBox):
             ensure(old_title != row["title"] or old_section != section or req["changes"].keys() & {"images", "files"},
                    "DUPLICATE", "记录没有变化", id=target)
         elif op == "location":
-            self.save_location(row, req, at, who)
+            self.save_location(row, req, legacy_change)
         elif op == "attach" or op in SKILL_ACTIONS:
             receipt["item"] = change_attachment(section, req)
         elif op == "report":
@@ -469,13 +470,13 @@ class Box(LegacyBox):
             ensure(final_kind == "环境" or location_names(row), "INVALID_FIELD", LOCATION_HINT, field="locations")
             return
         version = changes.get("version", value(section, "版本"))
-        entries = self.asset_locations(changes, final_kind, version, at, who, row["project"], row)
+        entries = self.asset_locations(changes, final_kind, version, row["project"], row)
         if "location" in changes or "locations" in changes:
             section["locations"] = entries
             section["body"] = "\n".join(line for line in section["body"].splitlines()
                                          if not line.startswith("- 位置："))
 
-    def asset_locations(self, fields, kind, version, at, who, project, row=None):
+    def asset_locations(self, fields, kind, version, project, row=None):
         ensure(not ("location" in fields and "locations" in fields), "INVALID_FIELD", "位置字段请二选一")
         names = location_names(row) if row else []
         raw = fields.get("locations", names)
@@ -505,29 +506,21 @@ class Box(LegacyBox):
                 field = f"locations[{i}]." + details.get("field", "location")
                 details.update(field=field, message=f"{field}：{exc}")
                 raise Rejected(**details) from None
-            entry = dict(old.get(path) or dict(location=path, history=[
-                dict(status="未核验", at=at, who=who, basis="")]))
+            entry = dict(old.get(path) or dict(location=path))
             entry.update(meta)
             entries[path] = {k: v for k, v in entry.items() if v is not None}
         return list(entries.values())
 
-    def save_location(self, row, req, at, who):
-        status, path = req.get("status", "未核验"), req["location"]
-        ensure(status in LOCATION_STATES, "INVALID_FIELD", "位置状态未开放", field="status")
-        ensure("basis" not in req or "status" in req, "INVALID_FIELD", "提交依据时请补充状态", field="status")
-        ensure(status == "未核验" or "basis" in req, "INVALID_FIELD", "位置状态需要依据", field="basis")
+    def save_location(self, row, req, legacy_change):
+        path = req["location"]
         meta = location_metadata(req)
         entries = locations(row)
         item = next((entry for entry in entries if entry["location"] == path), None)
         if item is None:
             self.duplicate_location(path, value(row["sections"][0], "版本"), row["project"], row["id"])
-            item = dict(location=path, history=[])
+            item = dict(location=path)
             entries.append(item)
-        fact = dict(status=status, basis=req.get("basis", ""))
-        history = item["history"]
-        if not history or ("status" in req and any(history[-1].get(k, "") != v for k, v in fact.items())):
-            history.append(dict(fact, at=at, who=who))
-        else:
+        elif not legacy_change:
             ensure(any(item.get(k) != v for k, v in meta.items()), "DUPLICATE", "位置无变化", id=row["id"])
         item.update(meta)
         top = row["sections"][0]

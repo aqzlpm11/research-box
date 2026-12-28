@@ -16,7 +16,7 @@ from .history import (
 )
 from .projections import (
     PAGE_SEAL, inspect, inspect_page, literal, markdown, projection, publish, sealed_page,
-    view_status, views
+    legacy_views, view_status, views
 )
 from .reader import (
     document, examples, inbox, public_row, public_section, read_document, read_pins, reader,
@@ -31,7 +31,7 @@ from .storage import (
 )
 from .tools import describe
 from .validation import (
-    ATTACHMENT_TYPES, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE, LOCATION_STATES,
+    ATTACHMENT_TYPES, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
     ROLES, Rejected, SCHEMAS, SKILL_ACTIONS, SUBMIT_TYPES, check_location, ensure, parse_json, short
 )
 
@@ -69,7 +69,7 @@ def migrate_data():
             stage = Path(tmp) / "data"
             shutil.copytree(source, stage, ignore=check_entries, copy_function=shutil.copyfile)
             box, _, _ = load(storage=stage)
-            inspect(views(box, stage), allow_missing=True, storage=stage)
+            inspect(views(box, stage), legacy=legacy_views(box, stage), allow_missing=True, storage=stage)
             inspect_page(box, allow_missing=True, allow_stale=True, storage=stage)
             if not (stage / LOG).exists():
                 atomic(stage / LOG, "")
@@ -90,7 +90,7 @@ def migrate():
         ensure(not any(p.name != ".rb.lock" for p in dest.iterdir()),
                "STORE_CONFLICT", "目标目录非空，未合并或覆盖任何记录")
         box, _, _ = load(storage=settings.ROOT)
-        inspect(views(box, settings.ROOT), allow_missing=True, storage=settings.ROOT)
+        inspect(views(box, settings.ROOT), legacy=legacy_views(box, settings.ROOT), allow_missing=True, storage=settings.ROOT)
         inspect_page(box, allow_missing=True, allow_stale=True, storage=settings.ROOT)
         with tempfile.TemporaryDirectory(dir=dest) as folder:
             stage = Path(folder)
@@ -172,7 +172,7 @@ def main():
             before = views(box)
             recover = args.cmd is None
             previous = {data_dir() / box.records[key]["path"]: content for key, content in box.previous_views.items()}
-            inspect(before, allow_missing=recover, previous=previous if recover else None)
+            inspect(before, legacy=legacy_views(box), allow_missing=recover, previous=previous if recover else None)
             inspect_page(box, allow_missing=recover, allow_stale=recover)
             if args.cmd is None:
                 actual = {path: read(path) for path in before if path.is_file()}
