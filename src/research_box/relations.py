@@ -1,5 +1,5 @@
 """Derive links from admitted records without reading any registered location."""
-from .catalogue import actual_run, attachments, numbered_reports
+from .catalogue import actual_run, deletion, attachments, numbered_reports
 from .validation import MENTION_LABELS, mentions
 
 
@@ -54,7 +54,7 @@ def index(rows, *, scoped=True, moved=None):
         for section in row["sections"]:
             projects[section["key"]] = row.get("project", "")
             links[section["key"]] = {"outgoing": [], "incoming": []}
-            if row.get("deleted"):
+            if deletion(row, section):
                 deleted.add(section["key"])
 
     def add(source, target, kind, **extra):

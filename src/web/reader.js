@@ -10,7 +10,7 @@ const richLabels=new Set(['目的','交接','用途','做法','结果','使用',
 let mode,rows,tab,selected,byId,links;
 let projectFilter=null;
 let trash=false, timeline=false;
-const deleted=key=>data.deleted_ids.includes(key.split('/')[0]);
+const deleted=key=>data.deleted_ids.includes(key)||data.deleted_ids.includes(key.split('/')[0]);
 const dateLabel=r=>(r.display_date||'时间未知')+(r.date_inferred?' · 据运行推算':'');
 function chronological(items,when,reverse=false){
   const date=i=>when(i)&&when(i)!=='未知'?when(i):'';
@@ -41,12 +41,14 @@ const assetType=r=>field(r,'类型')||'其他';
 function ref(key, options){
   key=data.moved?.[key]||key;
   if(!links[key])return esc(key);
-  const mark=deleted(key)?' · 来源实验已删除':'';
+  const kind=key.includes('/')?'来源运行':key.startsWith('A')?'资产':'来源实验';
+  const mark=deleted(key)?' · '+kind+'已移入回收站':'';
   if(mark&&!data.web)return esc(key+mark);
   return '<a class="ref" href="'+esc(url(key,options))+'">'+esc(key+mark)+'</a>';
 }
 function locationText(text){
   const marker=/^@(A\d+)(?=\s|$)/.exec(text);
+  if(marker&&deleted(marker[1]))return ref(marker[1])+esc(text.slice(marker[0].length));
   if(!marker||!byId[marker[1]])return esc(text);
   return '<a class="ref" data-compact-preview aria-haspopup="dialog" href="'+esc(url(marker[1]))+'">'+
     marker[0]+'</a>'+esc(text.slice(marker[0].length));
@@ -129,6 +131,7 @@ function* visibleFields(r,s){
   for(const move of s.moves||[])yield [move.previous_id];
   yield [run?s.label.slice(s.label.indexOf(' ')+1):r.title];
   if(!run)yield [r.project];
+  if(r.id.includes('/'))yield [r.title];
   const labels=run?['状态','做法','结果','经手']:r.id.startsWith('A')?['类型','用途','版本']:['目的','交接'];
   for(const name of labels)yield [sectionField(s,name)];
   for(const text of [s.origin,s.source,s.occurred_at])yield [text];
@@ -146,10 +149,10 @@ function* visibleFields(r,s){
     for(const text of [a.name,a.description,a.location,a.path])yield [text,{report:i+1}];
   }
 }
-function searchDirectory(q){
+function searchDirectory(q,scope=projectRows()){
   const hits=[];
-  for(const r of projectRows()){
-    if(!names[r.id[0]])continue;
+  for(const r of scope){
+    if(!names[r.id[0]]||(trash&&tab!==r.id[0]))continue;
     for(const s of r.sections){
       for(const [text,options] of visibleFields(r,s)){
         if(!text)continue;
@@ -220,14 +223,21 @@ function showList(){
     names[k]+'<small>'+data.records.filter(r=>r.id.startsWith(k)&&r.project===projectFilter).length+
     '</small></button>').join('');
   $('tabs').hidden=!projectFilter&&tab==='A';
-  $('ordering').hidden=tab==='A';
-  $('trash-link').hidden=!data.web||data.starter||tab!=='E';
-  $('trash-link').textContent=trash?'返回实验':'回收站';
-  $('trash-link').href=directoryUrl(projectFilter,'E',!trash);
+  $('ordering').hidden=tab==='A'&&(!data.web||data.starter);
+  $('order').hidden=$('order').labels[0].hidden=tab==='A';
+  $('trash-link').hidden=!data.web||data.starter||!projectFilter;
+  $('trash-link').textContent=trash?'返回'+names[tab]:'回收站';
+  $('trash-link').href=directoryUrl(projectFilter,tab,!trash);
   $('order').labels[0].textContent=trash?'回收站排序':'实验排序';
   $('asset-types').hidden=true;
-  const directory=q?searchDirectory(q):trash?experimentDirectory(experiments):
-    tab==='A'?assetDirectory(assets):experimentDirectory(experiments);
+  let directory;
+  if(trash&&tab==='E'){
+    const parents=experiments.filter(r=>!r.id.includes('/'));
+    const runs=experiments.filter(r=>r.id.includes('/'));
+    const group=(name,content)=>content?'<h3>'+name+'</h3>'+content:'';
+    directory=group('已删除的实验',q?searchDirectory(q,parents):experimentDirectory(parents))+
+      group('单独删除的运行',searchDirectory(q,orderedExperiments(runs)));
+  }else directory=q?searchDirectory(q):tab==='A'?assetDirectory(assets):experimentDirectory(experiments);
   $('list').innerHTML=directory||'<p class="muted empty">'+(q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
 }
 function facts(entries){
@@ -380,7 +390,7 @@ function detail(r,focus,guideRev,from){
     if(focus){
       $('detail').innerHTML='<h2>没有这条记录</h2><p>请从工作台选择记录。</p>';
     }else if(trash){
-      $('detail').innerHTML='<h2>回收站为空</h2><p>移入回收站的实验可在这里恢复。</p>';
+      $('detail').innerHTML='<h2>回收站为空</h2><p>移入回收站的记录可在这里恢复。</p>';
     }else if(online&&!data.starter&&!$('query').value.trim()&&projectFilter&&!Object.keys(byId).length){
       $('detail').innerHTML='<div class="empty"><h1>'+esc(projectFilter)+'</h1><p>把项目名交给 Agent，实际运行后就能登记第一次实验。</p></div>';
       online.startProject('empty');
@@ -397,17 +407,19 @@ function detail(r,focus,guideRev,from){
     return;
   }
   const [top,...items]=r.sections;
-  const isExp=r.id[0]==='E';
+  const solo=r.id.includes('/');
+  const isExp=r.id[0]==='E'&&!solo;
   $('detail').innerHTML=(from?'<a href="'+url(from)+'">← 返回 '+from+'</a>':'')+
     '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+'</div><div id="record-title" tabindex="-1">'+(top.markdown?'':'<h1>'+esc(r.title)+'</h1>')+'</div>'+
     (r.deleted?'<p class="handoff">已移入回收站 · '+esc(r.deleted_at)+' · 恢复后可编辑</p>':'')+
     (isExp&&$('order').value==='date'?'<p class="note">发生时间 · '+esc(dateLabel(r))+'</p>':'')+
-    renderSection(top,focus,guideRev,from)+(isExp&&items.length?'<h2 class="divider">运行记录 <small> &nbsp;'+items.length+' 次</small> '+
+    (solo?'<p>所属实验 '+ref(r.id.split('/')[0])+' · '+esc(r.title)+'</p>':'')+
+    renderSection(top,solo?r.id:focus,guideRev,from)+(isExp&&items.length?'<h2 class="divider">运行记录 <small> &nbsp;'+items.length+' 次</small> '+
       (items.length?'<button class="action-button" id="timeline">'+(timeline?'按登记顺序':'按发生时间')+'</button>':'')+'</h2>':'')+
     (timeline&&isExp?chronological(items,s=>s.occurred_at):items).map((s,i,all)=>{
       const unknown=item=>!item.occurred_at||item.occurred_at==='未知';
       return (timeline&&isExp&&unknown(s)&&(!i||!unknown(all[i-1]))?'<h3>时间未知</h3>':'')+renderSection(s,focus);
-    }).join('')+renderRelations(top);
+    }).join('')+(solo?'':renderRelations(top));
   if($('timeline'))$('timeline').onclick=()=>{timeline=!timeline;detail(r,focus,guideRev,from)};
   document.title=r.id+' · '+r.title+' | Research Box';
   online?.detail(r);
@@ -428,7 +440,7 @@ function openAssetDrawer(link,compact=link.hasAttribute('data-compact-preview'))
   const [path,query]=link.hash.split('?');
   const match=path.match(/^#records\/(A\d+)(?:\/guide\/(\d+))?$/);
   const record=match&&byId[match[1]];
-  if(!record)return false;
+  if(!record||record.deleted)return false;
   const guideRev=Number(match[2]);
   const from=new URLSearchParams(query).get('from')||undefined;
   prepareDrawer(record.id,from,guideRev,compact,false);
@@ -531,7 +543,7 @@ function projectMenu(choices){
   select.onchange=()=>{
     assetKind='';
     const kind=select.value?tab:'A';
-    history.pushState(null,'',directoryUrl(select.value,kind,trash&&kind==='E'));
+    history.pushState(null,'',directoryUrl(select.value,kind,trash&&!!select.value));
     route();
   };
   const label=document.createElement('label');
@@ -556,12 +568,12 @@ function route(){
   const all=[...data.records,...data.trash];
   const choices=[...workspaceProjects()];
   if(all.some(r=>r.id.startsWith('A')&&!r.project))choices.push('');
-  const ident=focus?.split('/')[0];
+  const ident=trash&&data.deleted_ids.includes(focus)?focus:focus?.split('/')[0];
   const requested=params.get('project')??all.find(r=>r.id===ident)?.project;
   if(choices.includes(requested))projectFilter=requested;
   if(!choices.includes(projectFilter))projectFilter=choices[0]||'';
   byId=Object.fromEntries(all.filter(r=>r.project===projectFilter).map(r=>[r.id,r]));
-  links=Object.fromEntries(Object.entries(data.links).filter(([key])=>byId[key.split('/')[0]]));
+  links=Object.fromEntries(Object.entries(data.links).filter(([key])=>byId[key.split('/')[0]]||(!data.web&&deleted(key))));
   for(const [old,current] of Object.entries(data.moved||{}))if(links[current])links[old]=links[current];
   if(ident?.startsWith('A')&&byId[ident]&&assetKind)assetKind=assetType(byId[ident]);
   const fromKey=params.get('from');

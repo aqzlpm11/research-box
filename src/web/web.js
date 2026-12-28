@@ -238,7 +238,8 @@ function detail(record) {
   $('record-title').after(actions);
   actions.append(button('历史版本', () => revisions(record)));
   if (record.deleted) {
-    actions.prepend(button('恢复实验', () => moveRecord(record, 'restore'), true));
+    const kind=record.id.includes('/')?'运行':record.id.startsWith('A')?'资产':'实验';
+    actions.prepend(button('恢复'+kind, () => moveRecord(record, 'restore'), true));
     return;
   }
   if (record.id.startsWith('A') && !record.project && rbReader.projects.length) {
@@ -277,6 +278,11 @@ function detail(record) {
       if (current) actions.append(button('撤下说明', () => ownerForm('withdraw_guide', record.id, record.rev,
         [['reason', {required: true, limit: 500}]])));
     }
+    if (record.project) {
+      const bottom = bar();
+      bottom.append(button('移入回收站', () => moveRecord(record, 'delete')));
+      $('detail').append(bottom);
+    }
   } else if (record.id.startsWith('E')) {
     for (const section of record.sections) {
       for (const entry of section.attachments || []) {
@@ -293,7 +299,8 @@ function detail(record) {
     for (const section of record.sections.slice(1)) {
       $(section.key).querySelector('.flex').append(button('编辑', () => editRecord(record, section)),
         button('历史版本', () => revisions(record, section.key)),
-        button('追加更正', () => correct(section.key)));
+        button('追加更正', () => correct(section.key)),
+        button('移入回收站', () => moveRecord(record, 'delete', record.rev, section.key)));
     }
   }
 }

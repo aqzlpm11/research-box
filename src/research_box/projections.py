@@ -15,8 +15,12 @@ def markdown(row, focus=None, *, legacy=None):
     if row.get("deleted"):
         lines.append("> 已移入回收站 · " + row["deleted_at"])
     for s in row["sections"]:
+        if not focus and s.get("deleted"):
+            continue
         if focus and s["key"] != focus:
             continue
+        if focus and not row.get("deleted") and s.get("deleted"):
+            lines.append("> 已移入回收站 · " + s["deleted_at"])
         if s["label"]:
             lines.extend(("", "## " + s["label"]))
         for move in s.get("moves", []):
@@ -96,7 +100,7 @@ def views(box, storage=None):
 
 def legacy_view(box, row):
     checks = box.legacy_places.get(row["id"])
-    return markdown(row, legacy=checks) if checks else None
+    return markdown(row, legacy=checks) if checks and not row.get("deleted") else None
 
 
 def legacy_views(box, storage=None):

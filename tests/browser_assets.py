@@ -30,11 +30,14 @@ def main():
 
         try:
             case.input_assets()
+            case.harness.owner("project", project="空项目")
             shutil.copyfile(Path(__file__).with_name("assets.browser.js"), Path(tmp)/"assets.js")
             cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001/R1", "--browser=chrome")
             try:
                 cli("resize", "1400", "900")
                 cli("run-code", "--filename=assets.js")
+                shutil.copyfile(Path(__file__).with_name("trash.browser.js"), Path(tmp)/"trash.js")
+                cli("run-code", "--filename=trash.js")
                 # The browser CLI blocks file URLs. Serve only the generated offline bytes.
                 class Offline(BaseHTTPRequestHandler):
                     def do_GET(self):
@@ -59,7 +62,7 @@ def main():
                     throw Error('offline asset reference');
                 }""", encoding="utf8")
                 cli("run-code", "--filename=offline.js")
-                print("Asset preview passed")
+                print("Asset preview, trash and restore passed")
             finally:
                 cli("close")
         finally:

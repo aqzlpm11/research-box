@@ -130,6 +130,14 @@ def location_metadata(item, editing=False):
     return result
 
 
+def deletion(row, section):
+    """The parent takes precedence, without clearing a run's own marker."""
+    if row.get("deleted"):
+        return row
+    if section.get("deleted"):
+        return section
+
+
 def locations(row):
     top = row["sections"][0]
     if "locations" not in top:
@@ -215,7 +223,7 @@ class Box(LegacyBox):
         if not version:
             return
         for row in self.records.values():
-            if (row["project"] == project and row["id"].startswith("A") and row["id"] != exclude
+            if (not row.get("deleted") and row["project"] == project and row["id"].startswith("A") and row["id"] != exclude
                     and value(row["sections"][0], "版本") == version and location in location_names(row)):
                 raise Rejected("DUPLICATE", "相同位置与版本已有 " + row["id"], id=row["id"])
 
@@ -231,8 +239,12 @@ class Box(LegacyBox):
         ensure(re.fullmatch(pattern, key), "INVALID_FIELD", "目标类型不适用 " + key, field="target")
         rev = row.get("rev", 1)
         ensure(req["rev"] == rev, "REV_CONFLICT", f"{row['id']} 已更新，请重读", current_rev=rev)
-        ensure(not row.get("deleted") or req["op"] in ("delete", "restore"),
-               "RECORD_DELETED", "实验已移入回收站，请先恢复 " + row["id"], id=row["id"])
+        if not suggestion:
+            hidden = deletion(row, self.sections[key])
+            if hidden:
+                blocked = hidden.get("id", key)
+                ensure(blocked == key and req["op"] in ("delete", "restore"),
+                       "RECORD_DELETED", f"记录已移入回收站，请先恢复 {blocked}", id=blocked)
         return row
 
     def apply_current(self, channel, req, at, *, finding=None, tool_only=False, legacy_change=False):
@@ -314,10 +326,11 @@ class Box(LegacyBox):
         asset = r"A[0-9]{3,}"
         experiment = r"E[0-9]{3,}"
         patterns = dict(location=asset, guide=asset, withdraw_guide=asset,
-                        edit=f"(?:{asset}|{experiment}|{RUN_ID})", delete=experiment, restore=experiment,
+                        edit=f"(?:{asset}|{experiment}|{RUN_ID})",
                         attach=f"(?:{asset}|{experiment}|{RUN_ID})",
                         correct=f"(?:{asset}|{RUN_ID})", report=f"(?:{experiment}|{RUN_ID})",
                         run=experiment, update=RUN_ID, handoff=experiment)
+        patterns.update(delete=patterns["edit"], restore=patterns["edit"])
         patterns.update(dict.fromkeys(SKILL_ACTIONS, asset))
         row = self.target(req, patterns[op])
         section, top = self.sections[target], row["sections"][0]
@@ -331,12 +344,15 @@ class Box(LegacyBox):
         if op in ("delete", "restore"):
             deleted = op == "delete"
             receipt["deleted"] = deleted
-            running = [s["key"] for s in row["sections"][1:] if value(s, "状态") == "进行中"]
+            ensure(not target.startswith("A") or row["project"], "INVALID_STATE", "请库主先为资产确认项目")
+            subject = section if "/" in target else row
+            runs = [section] if "/" in target else row["sections"][1:]
+            running = [s["key"] for s in runs if not s.get("deleted") and value(s, "状态") == "进行中"]
             if deleted and running:
                 receipt.update(running=running, warning="仍有进行中的运行，删除记录不会停止任务")
-            if bool(row.get("deleted")) == deleted:
+            if bool(subject.get("deleted")) == deleted:
                 return dict(receipt, rev=row["rev"], changed=False)
-            row.update(deleted=deleted, deleted_at=at if deleted else None)
+            subject.update(deleted=deleted, deleted_at=at if deleted else None)
         elif op == "edit" and "project" in req["changes"]:
             project = req["changes"]["project"]
             ensure(target.startswith("A") and not row["project"] and set(req["changes"]) == {"project"},
@@ -499,7 +515,8 @@ class Box(LegacyBox):
                 if "locations" in fields:
                     check_location(path)
                 ensure(path not in entries, "DUPLICATE", "资产位置重复", field="location")
-                self.duplicate_location(path, version, project, row["id"] if row else None)
+                if not row or path not in names or version != value(row["sections"][0], "版本"):
+                    self.duplicate_location(path, version, project, row["id"] if row else None)
             except Rejected as exc:
                 if "locations" not in fields:
                     raise

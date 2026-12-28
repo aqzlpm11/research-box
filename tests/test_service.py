@@ -1012,6 +1012,13 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(h.tool_ok("show", dict(id="A001"))[0]["rev"], 3)
         self.assertIn("进行中", h.tool_ok("show", dict(id="E001/R1"))[0]["body"])
 
+        ticket = preview()
+        self.send("delete", target="A001", rev=3)
+        with patch.object(service, "run_check", side_effect=AssertionError):
+            self.assertFalse(confirm(ticket)["ok"])
+            req["rev"] = 4
+            self.assertFalse(preview()["ok"])
+
     def test_check_busy(self):
         self.open_project()
         self.send("asset", kind="环境", title="共享池")

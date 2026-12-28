@@ -37,7 +37,7 @@
 
 - 补录历史运行可填 `occurred_at`，补录不改 E 的文档。编辑用 `changes` 只传变化的字段。编号、系统时间和历史版本不可改写。
 - 运行放错实验时，先 `show` 当前 R 和目标 E。用 `edit` 带当前 R 的 `rev`，在 `changes` 填 `parent`（同项目目标 E 编号）和 `parent_rev`（目标 E 的 rev）。后续用回执的新编号。撤销时查 `moves`，重读两边最新版本后移回，保留历史。
-- 删除和恢复只针对整份 E，先 `show` 核对编号和最新 rev，再提交 `delete` 或 `restore`。删除不停止任务。用 `list(kind="E", deleted=true)` 查回收站。详见[编辑与删除](docs/edit-and-delete.md)。
+- 删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。详见[编辑与删除](docs/edit-and-delete.md)。
 - 正式数据默认在 `~/.research_box/data/`，由 `~/.research_box/config.json` 的 `data_dir` 选择。环境变量 `RESEARCH_BOX_DATA_DIR` 优先。升级仓库内旧库见[记录与恢复](README.md#记录与恢复)。业务 Agent 通过 MCP 读写，不手改账本和副本。
 
 ## 报告交接

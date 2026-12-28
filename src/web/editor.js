@@ -32,7 +32,7 @@ function inputControls(form, original, project, creating) {
     }
     if (item.role === '环境' && item.ref) {
       if (![...environment.options].some(option => option.value === item.ref))
-        environment.add(new Option(item.ref, item.ref));
+        environment.add(new Option(item.ref + (rbReader.record(item.ref)?.deleted ? ' · 已移入回收站' : ''), item.ref));
       environment.value = item.ref;
     }
     function showReference() {
@@ -67,16 +67,26 @@ function notice(message, undo) {
   host.append(button('关闭', () => host.replaceChildren()));
 }
 
-async function moveRecord(record, op, rev = record.rev) {
-  const target = record.id;
+async function moveRecord(record, op, rev = record.rev, target = record.id) {
   try {
     const result = await api('/api/submit', {op, target, rev, request_id: crypto.randomUUID()});
-    history.pushState(null, '', result.deleted ? '#records' : '#records/' + target);
+    const asset = target.startsWith('A');
+    const project = encodeURIComponent(record.project);
+    const back = target.includes('/') ? '#records/' + target.split('/')[0] :
+      '#records?project=' + project + (asset ? '&kind=A' : '');
+    history.pushState(null, '', result.deleted ? back : '#records/' + result.id);
     await refresh();
     notice((result.deleted ? target + ' 已移入回收站' : target + ' 已恢复') +
+      (result.deleted && asset ? '，外部文件不受影响' : '') +
       (result.warning ? ' · ' + result.warning : '') + (result.view_status ? ' · 副本待刷新' : ''),
-      result.deleted ? () => moveRecord(record, 'restore', result.rev) : null);
-  } catch (error) { notice(error.message); }
+      result.deleted ? () => moveRecord(record, 'restore', result.rev, result.id) : null);
+  } catch (error) {
+    if (error.response?.error?.code === 'REV_CONFLICT') {
+      try { await refresh(); }
+      catch (readError) { notice(readError.message); return; }
+    }
+    notice(error.message);
+  }
 }
 
 function locationControls(parent, kind, places) {
@@ -337,7 +347,8 @@ function revisions(record, id = record.id, item = null) {
       row.textContent = [move.previous_id+' → '+move.id,move.at.slice(0,19).replace('T',' '),actor].join(' · ');
       historyBox.append(row);
     }
-    if (parent && !parent.deleted) {
+    if (record.deleted) historyBox.append('请先恢复运行。');
+    else if (parent && !parent.deleted) {
       historyBox.append(button('撤销上次移动，移回 '+recent.previous_id,
         ()=>undoMove(id,record.rev,recent.previous_id,parent.rev,panel)));
     } else historyBox.append('原实验已删除，请先恢复。');

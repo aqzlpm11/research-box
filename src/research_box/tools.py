@@ -38,6 +38,8 @@ def describe(box):
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
+    for op in ("delete", "restore"):
+        actions["submit"][op]["usage"] = "先 show 核对编号和 rev。删除单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。"
     actions["submit"]["location"]["usage"] = "按完整地址追加或更新简称和说明。"
     actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
@@ -150,7 +152,7 @@ TOOLS = {
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
-               '实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               'delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('提出工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'

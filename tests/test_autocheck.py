@@ -119,6 +119,19 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
         return result
 
+    def test_trash_policy(self):
+        asset = self.send("asset", kind="环境", title="临时")
+        self.send("experiment", project=self.project, title="实验")
+        self.send("run", target="E001", rev=1, title="运行", inputs=[dict(role="环境", ref=asset["id"])])
+        self.mode("required")
+        self.answer = DENY
+        for target, rev in (("A001", 1), ("E001/R1", 2)):
+            req = dict(op="delete", target=target, rev=rev, request_id=target)
+            self.submit("AUTOCHECK_REJECTED", request=req)
+            self.assertTrue(self.post("submit", req)["deleted"])
+            self.assertFalse(self.post("submit", dict(req, rev=rev+1, op="restore", request_id="undo"+target))["deleted"])
+        self.assertEqual(len(self.calls), 2)
+
     def test_t01_off(self):
         with patch.object(ac, "chat", side_effect=AssertionError):
             self.assertEqual(self.submit()["autocheck"]["outcome"], "off")

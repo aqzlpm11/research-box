@@ -78,3 +78,7 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 ~~~json
 {"op":"asset","project":"口语识别","request_id":"env-pool-01","kind":"环境","markdown":"# 共享训练池"}
 ~~~
+
+## 回收站
+
+删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。

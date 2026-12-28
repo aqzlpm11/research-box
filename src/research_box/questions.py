@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from . import report_files
-from .catalogue import attachments, report_at
+from .catalogue import attachments, deletion, report_at
 from .history import at_revision, load
 from .storage import atomic, data_dir, dump, locked, read
 from .validation import Rejected, ensure, number, parse_json, positive, short
@@ -131,7 +131,7 @@ def add(box, req, key, now):
     section = article(box, req, {})
     ensure(section, "INVALID_FIELD", "只能评论已保存的 Markdown 正文、图片和图表")
     ref = box.moved.get(target, target)
-    ensure(not box.records[ref.split("/")[0]].get("deleted"), "INVALID_STATE", "记录已删除")
+    ensure(not deletion(box.records[ref.split("/")[0]], box.sections[ref]), "INVALID_STATE", "记录已删除")
     result = dict(req, id=key, status="待处理", created_at=now)
     del result["request_id"]
     digest = validate_anchor(anchor, section, req.get("item"), result)
@@ -148,7 +148,7 @@ def reply(box, entry, req, by, now):
     target = entry.get("target", "")
     ref = box.moved.get(target, target)
     row = box.records.get(ref.split("/")[0])
-    ensure(not entry.get("removed_at") and row and not row.get("deleted") and row["project"] == req["project"]
+    ensure(not entry.get("removed_at") and row and not deletion(row, box.sections[ref]) and row["project"] == req["project"]
            and discussion(box, entry, {}), "INVALID_STATE", "此评论不能继续回复")
     return dict(by=by, text=req["text"].strip(), created_at=now)
 
@@ -178,6 +178,11 @@ def change(action, req, *, by="owner"):
             key = req.get("id")
             ensure(set(req) == {"request_id", "id"} and isinstance(key, str) and key in entries,
                    "UNKNOWN_REF", "评论不存在")
+            if target := entries[key].get("target"):
+                box = load()[0]
+                ref = box.moved.get(target, target)
+                ensure(not deletion(box.records[ref.split("/")[0]], box.sections[ref]),
+                       "INVALID_STATE", "记录已删除")
             event = dict(id=key)
             if "removed_at" not in entries[key]:
                 event["removed_at"] = now
@@ -230,7 +235,7 @@ def inbox(box, args):
             row = box.records.get(ref.split("/")[0])
             if not row or row["project"] != project:
                 continue
-            if row.get("deleted"):
+            if deletion(row, box.sections[ref]):
                 if status == "待处理":
                     continue
                 item["deleted"] = True

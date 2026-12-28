@@ -452,6 +452,19 @@ class LineQuestions(ServiceFixture):
             self.send("edit", target="E001", rev=3, changes=dict(markdown="~~~\n![图](a.line.json)\n~~~\n[图](a.line.json)"))
         self.assertEqual(before, list((rb.data_dir() / "images").iterdir()))
 
+    def test_trashed_run_keeps_chart_evidence(self):
+        self.post()
+        doc = dict(id=self.run_id, item=1, file=PATH)
+        before = self.tool(**doc)["series"]
+        self.send("delete", target=self.run_id, rev=3)
+        self.assertFalse(self.inbox())
+        self.assertEqual(self.tool(**doc)["series"], before)
+        q = self.inbox(status="全部")[0]
+        self.assertTrue(q["deleted"])
+        self.assertEqual(self.tool(**doc, rev=q["rev"])["series"], before)
+        self.send("restore", target=self.run_id, rev=4)
+        self.assertEqual(self.inbox()[0]["anchor"], q["anchor"])
+
     def test_questions_and_transfer(self):
         history = rb.data_dir() / rb.LOG
         old = history.read_bytes()

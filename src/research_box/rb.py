@@ -122,7 +122,7 @@ def main():
         sub.add_parser(name, help=help_text)
     listing = sub.add_parser("list", help="按项目、类别和关键词查正式记录")
     listing.add_argument("--project")
-    listing.add_argument("--deleted", action="store_true", help="只查实验回收站")
+    listing.add_argument("--deleted", action="store_true", help="只查回收站中的实验、运行或资产")
     listing.add_argument("--kind", choices=["E", "R", "A"])
     listing.add_argument("--input", help="实际输入的 A 或完整 R 编号")
     listing.add_argument("--query", "--keyword", default="")

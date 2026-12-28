@@ -5,7 +5,7 @@ import re
 
 from . import autocheck, report_files, review_log
 from .admission import WRITABLE_STATES, require
-from .catalogue import value
+from .catalogue import deletion, value
 from .history import apply_document, attach_source, document_target, load, record_revision
 from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
 from .reader import read_pins, reader
@@ -40,6 +40,12 @@ def set_pin(req):
                 pins.remove(key)
             atomic(data_dir() / PIN_FILE, dump(sorted(pins)))
         return dict(ok=True, pinned=key in pins)
+
+
+def dependencies(box, section):
+    refs = {item.get("ref") for item in section.get("inputs", [])}
+    refs.add(section.get("origin"))
+    return {box.moved.get(ref, ref) for ref in refs if ref}
 
 
 def has_environment(box, section):
@@ -150,9 +156,14 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
     converting = check_run_state(req, section)
     keep_env = "/" in target and has_environment(box, section)
     was_env = target.startswith("A") and section and value(section, "类型") == "环境"
+    existing = dependencies(box, section) if not converting and req["op"] in ("edit", "update") else set()
     previous_refs = set(references(old_row)) if old_row else set()
     result = dict(box.apply_current(channel, req, event["at"], tool_only=event.get("tool_only", False)),
                   ok=True, request_id=key[1])
+    if req["op"] in ("run", "asset", "edit", "update"):
+        for ref in dependencies(box, box.sections[result["id"]]) - existing:
+            ensure(not deletion(box.records[ref.split("/")[0]], box.sections[ref]), "RECORD_DELETED",
+                   f"{ref} 已移入回收站，请先恢复或选择其他记录", ref=ref)
     if req["op"] == "run" or converting or (keep_env and req["op"] in ("edit", "update")):
         ensure(has_environment(box, box.sections[result["id"]]),
                "INVALID_FIELD", "运行须在 inputs 中登记环境，role 填环境，ref 填本项目环境资产编号", field="inputs")

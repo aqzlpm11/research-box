@@ -4,7 +4,7 @@ import re
 
 from . import VERSION, report_files, settings
 from .admission import KINDS, REF as LEGACY_REF, WRITABLE_STATES, require
-from .catalogue import attachments, is_tool_suggestion, numbered_reports, report_at, value
+from .catalogue import attachments, deletion, is_tool_suggestion, numbered_reports, report_at, value
 from .history import at_revision, scope_assets
 from .projections import markdown, sealed_page
 from .relations import index
@@ -113,12 +113,15 @@ def document(row, section):
 
 
 def public_row(row, legacy=False, reading=False):
-    result = dict(row, sections=[public_section(s, legacy, reading) for s in row["sections"]])
+    result = dict(row, sections=[public_section(s, legacy, reading) for s in row["sections"] if not s.get("deleted")])
     if row["id"][0] in "EA":
         for section in result["sections"]:
             section["markdown"] = document(row, section)
     if row["id"].startswith("E"):
         result.update(experiment_meta(row))
+    elif row["id"].startswith("A"):
+        result.setdefault("deleted", False)
+        result.setdefault("deleted_at", None)
     return result
 
 
@@ -151,12 +154,28 @@ def reader_data(box, web=False, checks=()):
                 row["pinned"] = row["id"] in pins
             if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
                 row["check_bound"] = checks is None or row["id"] in checks
+    trash = []
+    deleted_ids = []
+    for row in rows:
+        if row.get("deleted"):
+            deleted_ids.append(row["id"])
+            if web:
+                trash.append(public_row(row, reading=True))
+        elif row["id"].startswith("E"):
+            for s in row["sections"][1:]:
+                if s.get("deleted"):
+                    deleted_ids.append(s["key"])
+                    if web:
+                        run = public_section(s, reading=True)
+                        run["markdown"] = document(row, s)
+                        trash.append(dict(id=s["key"], title=row["title"], project=row["project"],
+                                          rev=row["rev"], sections=[run], updated_at=s["updated_at"],
+                                          deleted=True, deleted_at=s["deleted_at"]))
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
                 records=records,
                 plugins={name: handler.anchor_kind for name, handler in
                          report_files.installed(settings.ROOT / "src/web").items()} if web else {},
-                trash=[public_row(r, reading=True) for r in rows if r.get("deleted")] if web else [],
-                deleted_ids=[r["id"] for r in rows if r.get("deleted")],
+                trash=trash, deleted_ids=deleted_ids,
                 enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),
                 starter=bool(starter), moved={} if starter else box.moved, links=index(rows, moved=box.moved),
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
@@ -237,10 +256,13 @@ def show(box, args, *, legacy=True):
         histories = [entry for ident in ids for entry in box.records[ident.split("/")[0]].get("history", [])
                      if entry["target"] == ident and "moved_to" not in entry]
         histories.sort(key=lambda h: box.revisions[h["target"].split("/")[0], h["rev"]])
+        hidden = deletion(row, box.sections[focus])
         record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
-                      project=row["project"], rev=row["rev"], deleted=row.get("deleted", False),
-                      deleted_at=row.get("deleted_at"), title=box.sections[focus]["label"].partition(" ")[2],
+                      project=row["project"], rev=row["rev"], deleted=bool(hidden),
+                      deleted_at=hidden["deleted_at"] if hidden else None, title=box.sections[focus]["label"].partition(" ")[2],
                       history=histories)
+        if row.get("deleted"):
+            record["restore_first"] = key
         record["markdown"] = document(row, box.sections[focus])
         record["asset_guides"] = [
             dict(ref=item["ref"], selected=item["guide_rev"], current=box.sections[item["ref"]].get("guide_rev"),
@@ -255,7 +277,7 @@ def show(box, args, *, legacy=True):
         record["files"] = record["sections"][0].get("files", [])
     record["attachments"] = record["sections"][0].pop("attachments")
     if key.startswith("E"):
-        record["run_relations"] = {s["key"]: links[s["key"]] for s in row["sections"][1:]}
+        record["run_relations"] = {s["key"]: links[s["key"]] for s in record["sections"][1:]}
     return dump(record)
 
 

@@ -1,13 +1,13 @@
 """Project-scoped record listings, matching and snippets."""
 import re
 
-from .catalogue import actual_run, attachments, ensure, location_names, numbered_reports, value
+from .catalogue import actual_run, attachments, deletion, ensure, location_names, numbered_reports, value
 from .validation import RUN_ID
 
 
 def experiment_meta(row):
     explicit = row["sections"][0].get("occurred_at")
-    known = [s["occurred_at"][:10] for s in row["sections"][1:] if s.get("occurred_at") not in (None, "", "未知")]
+    known = [s["occurred_at"][:10] for s in row["sections"][1:] if not s.get("deleted") and s.get("occurred_at") not in (None, "", "未知")]
     inferred = explicit in (None, "", "未知")
     return dict(deleted=row.get("deleted", False), deleted_at=row.get("deleted_at"),
                 occurred_at=explicit, display_date=min(known, default=None) if inferred else explicit,
@@ -110,11 +110,12 @@ def list_item(row, section):
                 summary=excerpt(preferred or section.get("body_text", "")),
                 created_at=source.get("created_at"), updated_at=source.get("updated_at"))
     if kind == "E":
-        item.update(experiment_meta(row), run_count=len(row["sections"]) - 1)
+        item.update(experiment_meta(row), run_count=sum(not s.get("deleted") for s in row["sections"][1:]))
     elif kind == "R":
         item.update(experiment=row["id"], state=value(section, "状态"),
-                    occurred_at=section.get("occurred_at"), deleted=row.get("deleted", False),
-                    deleted_at=row.get("deleted_at"))
+                    occurred_at=section.get("occurred_at"))
+    hidden = deletion(row, section)
+    item.update(deleted=bool(hidden), deleted_at=hidden["deleted_at"] if hidden else None)
     return item
 
 
@@ -147,14 +148,16 @@ def list_records(box, args):
     for row in box.records.values():
         if row["id"][0] not in ("E", "A") or (parent and row["id"] != parent):
             continue
-        if bool(row.get("deleted")) != getattr(args, "deleted", False):
-            continue
         if row["project"] != project:
             continue
         for section in row["sections"]:
             key = section["key"]
             current = "R" if "/" in key else key[0]
             aggregate = q and kind == "E" and current == "R"
+            if aggregate and section.get("deleted"):
+                continue
+            if bool(deletion(row, section)) != getattr(args, "deleted", False):
+                continue
             if kind and kind != current and not aggregate:
                 continue
             if current == "R" and not q and kind != "R":
