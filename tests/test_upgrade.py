@@ -1,4 +1,6 @@
 import json
+import sys
+from unittest.mock import patch
 from pathlib import Path
 
 import rb
@@ -6,11 +8,27 @@ from .service_fixture import ServiceFixture
 
 
 class Upgrade(ServiceFixture):
-    def test_saved_027(self):
+    def install_fixture(self):
         fixture = json.loads(Path(__file__).with_name("legacy27.json").read_text(encoding="utf8"))
         rb.atomic(self.storage / rb.LOG, fixture["log"])
         for path, content in fixture["views"].items():
             rb.atomic(self.storage / path, content)
+        return fixture
+
+    def test_rebuild(self):
+        fixture = self.install_fixture()
+        with patch.object(sys, "argv", ["rb.py"]):
+            rb.main()
+        with patch.object(sys, "argv", ["rb.py", "check"]):
+            rb.main()
+        self.assertEqual(rb.read(self.storage / rb.LOG), fixture["log"])
+        for name in ("assets/A001.md", "index.html"):
+            content = rb.read(self.storage / name)
+            self.assertNotIn("虚构旧依据", content)
+            self.assertNotIn("未核验", content)
+
+    def test_saved_027(self):
+        fixture = self.install_fixture()
         h = self.harness
         def places(rev):
             return h.tool_ok("show", dict(id="A001", rev=rev))[0]["sections"][0]["locations"]

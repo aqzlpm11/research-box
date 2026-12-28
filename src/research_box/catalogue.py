@@ -4,7 +4,7 @@ import re
 
 from .admission import Box as LegacyBox, KINDS, NEXT, norm
 from .validation import (ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, DOCUMENT_FIELDS,
-                        EDIT_FIELDS, LOCATION_HINT, MENTION_FIELDS, ROLES, RUN_ID,
+                        EDIT_FIELDS, LOCATION_HINT, check_place_fields, MENTION_FIELDS, ROLES, RUN_ID,
                         SKILL_ACTIONS, Rejected, address, check_body, check_date, check_files,
                         check_location, document_fields, ensure, mentions, positive, set_body, short, validate)
 
@@ -260,7 +260,7 @@ class Box(LegacyBox):
                 self.sections[key]["occurred_at"] = req["occurred_at"]
             return dict(id=key, rev=1)
         if op == "asset":
-            return self.create_asset(req, at, who)
+            return self.create_asset(req)
         return self.change(req, at, who, legacy_change)
 
     def review(self, req, at, actor, finding, tool_only):
@@ -286,7 +286,7 @@ class Box(LegacyBox):
         item.update(change, rev=req["rev"] + 1)
         return dict(id=item["id"], rev=item["rev"], decision=item["decision"])
 
-    def create_asset(self, req, at, who):
+    def create_asset(self, req):
         ensure(req["kind"] in KINDS, "INVALID_FIELD", "资产类型未开放", field="kind")
         ensure(not ("origin" in req and "source" in req), "INVALID_FIELD", "origin 和 source 至多提供一项")
         if "origin" in req:
@@ -435,7 +435,7 @@ class Box(LegacyBox):
                     self.duplicate_title(kind, changes["title"], row["project"], target)
                 row["title"] = changes["title"]
         if kind == "A":
-            self.edit_asset(row, section, changes, at, who)
+            self.edit_asset(row, section, changes)
         if "state" in changes:
             ensure(changes["state"] in NEXT, "INVALID_STATE", "运行状态未开放")
         fields = {"purpose": "用途" if kind == "A" else "目的", "handoff": "交接", "kind": "类型",
@@ -451,7 +451,7 @@ class Box(LegacyBox):
         lines.extend(f"- {label}：{content}" for label, content in replacements.items() if content)
         section["body"] = "\n".join(lines)
 
-    def edit_asset(self, row, section, changes, at, who):
+    def edit_asset(self, row, section, changes):
         if "kind" in changes:
             ensure(changes["kind"] in KINDS, "INVALID_FIELD", "资产类型未开放", field="kind")
         for field in ("origin", "source"):
@@ -490,6 +490,7 @@ class Box(LegacyBox):
         for i, part in enumerate(raw):
             item = part if isinstance(part, dict) else {"location": part}
             try:
+                check_place_fields(item)
                 extra = item.keys() - {"location", "name", "description"}
                 ensure(not extra, "INVALID_FIELD", "位置仅接受 location、name、description",
                        field=min(extra, default="location"))

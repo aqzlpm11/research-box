@@ -45,7 +45,10 @@ def remember_places(box, key, req, at, changed):
     """Only for byte-exact comparisons with pre-0.0.28 projections."""
     old = box.legacy_places.get(key, {})
     current = {}
-    for item in box.sections[key].get("locations", []):
+    section = box.sections[key]
+    if "locations" not in section and any(line.startswith("- 位置：") for line in section["body"].splitlines()):
+        return
+    for item in section.get("locations", []):
         path = item["location"]
         checks = old.get(path, [])
         explicit = changed and path == req.get("location")
@@ -112,6 +115,12 @@ def load(until=None, *, storage=None, on_fallback=None):
                 require(event["seq"] == i, "操作顺序不连续")
                 key = (event.get("source", channel), req["request_id"])
                 require(key not in box.requests, "重复请求号")
+                # Format 1 embedded the initial address in the body without a timestamp.
+                if old and target.startswith("A") and target not in box.legacy_places:
+                    box.legacy_places[target] = {
+                        line.removeprefix("- 位置："): [dict(status="未核验", basis="")]
+                        for line in old["sections"][0]["body"].splitlines() if line.startswith("- 位置：")
+                    }
                 clean, changed = legacy_location(box, req)
                 result = dict(box.apply_current(channel, clean, at, legacy_change=changed,
                                                 finding=event.get("finding"),

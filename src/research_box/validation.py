@@ -163,6 +163,11 @@ def mentions(text):
     yield from REF.findall(re.sub(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)", "", plain, flags=re.S))
 
 
+def check_place_fields(fields):
+    ensure(not fields.keys() & {"status", "basis"}, "INVALID_FIELD",
+           "位置核验已取消，请把实际情况写入 description")
+
+
 def validate(channel, req):
     ensure(isinstance(req, dict), "INVALID_FIELD", "请提交一个 JSON 对象")
     op = req.get("op")
@@ -173,8 +178,8 @@ def validate(channel, req):
     if op in SCHEMAS["owner"] and channel != "owner":
         raise Rejected("FORBIDDEN", "该动作仅允许库主入口")
     ensure(op in schema, "INVALID_FIELD", "该入口可用动作：" + "、".join(schema), field="op")
-    if op == "location" and req.keys() & {"status", "basis"}:
-        raise Rejected("INVALID_FIELD", "位置核验已取消，请把实际情况写入 description")
+    if op in ("location", "asset"):
+        check_place_fields(req)
     required, optional = schema[op]
     required = set(required.split()) | {"op", "request_id"}
     if op in CREATIONS and "markdown" not in req:

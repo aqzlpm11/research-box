@@ -271,7 +271,7 @@ function renderGuides(s,guideRev,from){
   }).join('');
 }
 function renderLocations(s,plain){
-  const locations=[...(s.locations||[]),...plain.map(location=>({location,history:[]}))];
+  const locations=[...(s.locations||[]),...plain.map(location=>({location}))];
   if(!locations.length)return '';
   const environment=sectionField(s,'类型')==='环境';
   const named=locations.some(item=>item.name), described=locations.some(item=>item.description);
