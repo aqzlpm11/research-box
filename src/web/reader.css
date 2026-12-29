@@ -304,9 +304,7 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .owner-field input[type=checkbox]{order:-1;accent-color:var(--green)}
 .owner-field[hidden]{display:none}
 
-.chart-scroll{display:block;overflow:auto;max-width:100%;overscroll-behavior:contain}
-.chart-surface{display:block}
-.ec-view{display:block;position:sticky;top:0;left:0;height:290px}
+.ec-view{display:block;position:relative;height:290px}
 .ec-view:focus-visible{outline:1px solid var(--green);outline-offset:2px}
 .chart-cursor{position:absolute;top:30px;bottom:56px;border-left:1px dashed #48877a;pointer-events:none}
 .chart-dot{position:absolute;left:-1px;transform:translate(-50%,-50%);width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1px white}

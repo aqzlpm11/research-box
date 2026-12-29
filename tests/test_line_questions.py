@@ -75,12 +75,12 @@ class LineQuestions(ServiceFixture):
         folder = self.workspace / "mixed"
         shutil.copytree(self.old_root / "examples/charts", folder)
         self.send("attach", target=self.run_id, rev=3, name="参数", type="document", location="lab:/cfg")
-        self.send("report", target=self.run_id, rev=4, title="六种图表", location=str(folder/"report.md"), save=True)
+        self.send("report", target=self.run_id, rev=4, title="七种图表", location=str(folder/"report.md"), save=True)
         return folder, dict(id=self.run_id, rev=5, item=3)
 
     def test_chart_discovery_and_inline(self):
         plugins = self.tool("describe")["plugins"]
-        self.assertEqual(plugins.keys(), {"bar", "scatter", "heatmap", "histogram", "boxplot", "line"})
+        self.assertEqual(plugins.keys(), {"bar", "scatter", "heatmap", "histogram", "pie", "boxplot", "line"})
         self.assertEqual(plugins, self.stdio("describe")["plugins"])
         files = {}
         docs = []
@@ -96,12 +96,12 @@ class LineQuestions(ServiceFixture):
         self.stdio("submit", op="run", request_id="examples", target="E002", rev=1,
                    inputs=[dict(role="环境", ref="A002")], **req)
         for key in ("E002", "A002", "E002/R1"):
-            self.assertEqual(len(self.tool(id=key)["files"]), 6)
+            self.assertEqual(len(self.tool(id=key)["files"]), 7)
 
     def test_chart_pages_and_history(self):
         folder, where = self.mixed()
         files = self.tool(**where)["files"]
-        self.assertEqual(len(files), 6)
+        self.assertEqual(len(files), 7)
         self.assertNotIn("S3", rb.dump(files))
         self.assertNotIn("91.2", rb.dump(files))
         self.assertEqual(self.tool("list", query="未经归一化")["records"][0]["match"]["show"], where)
@@ -151,6 +151,7 @@ class LineQuestions(ServiceFixture):
     def test_chart_anchors(self):
         folder, where = self.mixed()
         axes = [
+            ("composition.pie", dict(index=1,series="样本数"), "远场"),
             ("ablation.bar", dict(index=0,series="增强"), "5.9"),
             ("speed.scatter", dict(index=2,series="小模型"), "S3"),
             ("errors.heatmap", dict(index=0,column=1), "样本数 8"),
@@ -167,7 +168,7 @@ class LineQuestions(ServiceFixture):
             for invalid in (dict(index=-1), dict(index=99), dict(index=True), dict(series="fake")):
                 self.post(status=400, **dict(req, request_id="invalid", anchor={**a, **coords, **invalid}))
             self.post(status=400, **dict(req, request_id="half", anchor=dict(a,index=0)))
-        self.assertEqual(len(self.inbox()), 10)
+        self.assertEqual(len(self.inbox()), 12)
         self.post(status=400, **dict(req, request_id="missing", anchor=dict(kind="chart", path="figs/ablation.bar.json",
                                                                          series="增强", index=1)))
         self.assertEqual(self.tool(id=self.run_id)["rev"], 5)
@@ -184,6 +185,9 @@ class LineQuestions(ServiceFixture):
         bad = self.source/"bad.json"
         before = list((rb.data_dir()/"images").iterdir())
         for kind, data in [
+            *[("pie", dict(categories=["a","b"],series={"s":v})) for v in
+              ([0,0], [True,1], [-1,1], [None,2], [1], [1e308,1e308])],
+            ("pie", dict(categories=["a"],series={"s":[1],"t":[2]})),
             ("bar", "{"), ("bar", '{"categories":["x"],"series":{"a":[1],"a":[2]}}'),
             ("bar", '{"categories":["x"],"series":{"a":[1e999]}}'),
             ("bar", dict(categories=["x","x"],series={"a":[1,2]})),

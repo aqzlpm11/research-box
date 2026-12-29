@@ -27,7 +27,9 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 
 ## 报告与插图
 
-先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot，少量互斥类别的整体构成用 pie。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+
+饼图用 `![样本构成](figs/composition.pie.json)`，文件如 `{"categories":["近讲","远场","车内"],"series":{"样本数":[45,30,25]}}`。只交一个系列的非负原值，类别唯一且等长，合计有限且大于零。不要把不同模型的独立评分拼成百分比。零值保留在表格中，可在表格评论。
 
 按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
 

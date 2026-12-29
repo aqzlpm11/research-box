@@ -4,6 +4,19 @@ export const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 export const numeric=range=>({type:'value',scale:true,boundaryGap:['4%','4%'],min:range?.[0],max:range?.[1]});
 export const style=(s,v)=>({color:s.color,opacity:v.opacity(s)});
 
+// Compute bounds from the complete active series, independent of the visible window.
+export function valueAxis(groups,zero=true){
+  let min=zero?0:Infinity,max=zero?0:-Infinity;
+  for(const group of groups)for(const value of group.values){
+    if(value==null)continue;
+    min=Math.min(min,Array.isArray(value)?value[0]:value);
+    max=Math.max(max,Array.isArray(value)?value[4]:value);
+  }
+  if(!Number.isFinite(min))return numeric();
+  const pad=(max-min)*.04 || Math.abs(min)*.04 || 1;
+  return numeric([zero && min===0?0:min-pad,zero && max===0 && min<0?0:max+pad]);
+}
+
 export function columnHits(v,a,b,exact,index=v.first+v.unX(a)){
   return v.groups.map(s=>({series:s.name,index})).filter(h=>!exact || v.hit(h,a,b));
 }
@@ -37,26 +50,28 @@ export function mountChart(host,data,plugin){
   head.append(node('strong','',host.dataset.title));
   const legend = node('span','chart-legend');
   const plot = node('span','chart-plot');
-  const viewport = node('span','chart-scroll');
-  viewport.style.maxHeight='306px';
-  const surface = node('span','chart-surface');
   const view=node('span','ec-view');
   view.tabIndex=0;
   view.setAttribute('aria-label',host.dataset.title+'，展开查看数据可读取原值');
   const tip = node('output','chart-tip chart-values');
   tip.hidden = true;
-  surface.append(view);
-  viewport.append(surface);
-  plot.append(viewport,tip);
+  plot.append(view,tip);
   const download = node('a','chart-action','↓');
   download.download = host.dataset.path.split('/').pop();
   download.href = host.dataset.src;
   download.title = '下载原始数据';
   download.setAttribute('aria-label',download.title);
-  plugin.controls?.({head,legend,viewport,node,series,render});
-  const horizontal=plugin.zoom==='x';
-  if(plugin.zoom){
-    const reset=button('↺',()=>{zoom=null;render();});
+  const zoomMode=plugin.zoom || (plugin.columns?.length && (plugin.rows?'xy':'x'));
+  let highlighted,zoom,drag,remainder=0;
+  function setRange(range){
+    zoom=range;
+    remainder=0;
+    render();
+  }
+  plugin.controls?.({head,legend,node,series,render,setRange});
+  const horizontal=zoomMode==='x';
+  if(zoomMode){
+    const reset=button('↺',()=>{setRange(null);});
     reset.title=plugin.resetTitle||'还原缩放';
     reset.setAttribute('aria-label',reset.title);
     reset.className='chart-action';
@@ -89,9 +104,8 @@ export function mountChart(host,data,plugin){
   }
   table.ontoggle=()=>{if (table.open) tablePage();};
 
-  let highlighted,zoom,drag;
   const active=()=>series.filter(s=>s.visible);
-  for (const s of series) {
+  if(!plugin.radial)for (const s of series) {
     const item=button(s.name,()=>{
       s.visible=!s.visible;
       item.setAttribute('aria-pressed',String(s.visible));
@@ -115,7 +129,7 @@ export function mountChart(host,data,plugin){
   const py=v=>chart.convertToPixel({yAxisIndex:0},v);
   const unX=v=>chart.convertFromPixel({xAxisIndex:0},v);
   const unY=v=>chart.convertFromPixel({yAxisIndex:0},v);
-  const inside=(a,b)=>a>=left-.1 && a<=width-22+.1 && b>=top-.1 && b<=bottom+.1;
+  const inside=(a,b)=>plugin.radial || a>=left-.1 && a<=width-22+.1 && b>=top-.1 && b<=bottom+.1;
   const selection=node('span','chart-selection'),cursor=node('span','chart-cursor');
   selection.hidden=cursor.hidden=true;
   plot.append(selection,cursor);
@@ -123,36 +137,34 @@ export function mountChart(host,data,plugin){
 
   function render(){
     hide();
-    if(chart.isDisposed() || !host.isConnected || !viewport.clientWidth)return;
-    width=viewport.clientWidth;
+    if(chart.isDisposed() || !host.isConnected || !plot.clientWidth)return;
+    width=plot.clientWidth;
     const span=Math.max(1,width-left-22);
-    // Only materialize the visible category window. Anchors retain original indices.
-    const n=Math.min(count,Math.max(1,Math.floor(span/Math.max(64,series.length*14))));
-    const m=Math.min(rowLabels.length,6);
-    const dx=n?span/n:1,dy=m?(bottom-top)/m:1;
-    const first=clamp(Math.round(viewport.scrollLeft/dx),0,count-n);
-    const start=clamp(Math.round(viewport.scrollTop/dy),0,rowLabels.length-m);
-    const columns=labels.slice(first,first+n),rows=rowLabels.slice(start,start+m);
-    surface.style.width=(width+Math.ceil((count-n)*dx))+'px';
-    surface.style.height=(height+Math.ceil((rowLabels.length-m)*dy))+'px';
+    const first=count && zoom ? zoom.x[0] : 0;
+    const start=rowLabels.length && zoom ? zoom.y[0] : 0;
+    const columns=labels.slice(first,count && zoom ? zoom.x[1]+1 : count);
+    const rows=rowLabels.slice(start,rowLabels.length && zoom ? zoom.y[1]+1 : rowLabels.length);
+    const n=columns.length,dx=span/(n||1),dy=(bottom-top)/(rows.length||1);
     view.style.width=width+'px';
     if(chart.getWidth()!==width)chart.resize({width,height});
     const axis={axisLine:{onZero:false},splitLine:{lineStyle:{color:'#e6eeea'}},
       axisLabel:{hideOverlap:true,overflow:'truncate',color:'#49635f'},nameTextStyle:{color:'#396258'}};
     const groups=active();
-    current={groups,zoom,span,opacity,first,start,columns,rows,dx,dy,px,py,unX,unY,hit,
+    current={groups,zoom,span,width,palette,opacity,first,start,columns,rows,dx,dy,px,py,unX,unY,hit,
       top,cursor,node,show,hide,
       layout({series,index}){
         const g=groups.findIndex(s=>s.name===series);
-        if(g<0 || index<first || index>=first+n || groups[g].values[index]==null)return;
+        if(g<0 || index<first || (n && index>=first+n) || groups[g].values[index]==null)return;
         return chart.getModel().getSeriesByIndex(g).getData().getItemLayout(index-first);
       }};
     const {xAxis,yAxis,series:plots,...extra}=plugin.option(current);
-    chart.setOption({animation:false,tooltip:{show:false},...extra,
+    const axes=plugin.radial?{}:{
       grid:{left,right:22,top,bottom:height-bottom,outerBoundsMode:'none'},
       xAxis:{...axis,name:plugin.x,nameLocation:'middle',nameGap:34,...xAxis,
-        axisLabel:{...axis.axisLabel,width:n?dx-3:70}},
+        axisLabel:{...axis.axisLabel,width:n?Math.max(52,dx-3):70}},
       yAxis:{...axis,name:plugin.y,nameGap:10,axisLabel:{...axis.axisLabel,width:left-10},...yAxis},
+    };
+    chart.setOption({animation:false,tooltip:{show:false},...extra,...axes,
       series:plots.map(s=>({...s,progressive:0,emphasis:{disabled:true}}))
     },{notMerge:true});
     host.dispatchEvent(new Event('chartdraw',{bubbles:true}));
@@ -204,7 +216,7 @@ export function mountChart(host,data,plugin){
   chart.getZr().on('mousemove',e=>{if(!drag)hover(e.offsetX,e.offsetY);});
   view.onkeydown=e=>{
     if(e.key==='Escape')return hide();
-    if(e.key==='Home'){e.preventDefault();zoom=null;render();return;}
+    if(e.key==='Home'){e.preventDefault();setRange(null);return;}
     plugin.keydown?.(current,e);
   };
   view.onblur=hide;
@@ -217,7 +229,7 @@ export function mountChart(host,data,plugin){
   };
   view.onpointerleave=e=>{if(e.pointerType!=='touch')hide();};
   view.onpointerdown=e=>{
-    if(!plugin.zoom || e.button!==0 || host.classList.contains('picking') || !inside(...coords(e)))return;
+    if(!zoomMode || e.button!==0 || host.classList.contains('picking') || !inside(...coords(e)))return;
     drag=coords(e);hide();view.setPointerCapture(e.pointerId);
   };
   view.onpointercancel=()=>{drag=null;selection.hidden=true;};
@@ -229,11 +241,27 @@ export function mountChart(host,data,plugin){
     const sorted=(a,b)=>[Math.min(a,b),Math.max(a,b)];
     const end=clamp(a,left,width-22);
     if(Math.abs(end-start[0])<6)return;
-    zoom={x:sorted(unX(start[0]),unX(end)),y:horizontal?undefined:sorted(unY(start[1]),unY(b))};
-    render();
+    if(count){
+      const column=x=>current.first+clamp(unX(x),0,current.columns.length-1);
+      const row=y=>current.start+clamp(unY(clamp(y,top,bottom)),0,current.rows.length-1);
+      setRange({x:sorted(column(start[0]),column(end)),y:horizontal?undefined:sorted(row(start[1]),row(b))});
+    }else setRange({x:sorted(unX(start[0]),unX(end)),y:horizontal?undefined:sorted(unY(start[1]),unY(b))});
   };
-  viewport.onscroll=render;
-  const observer=new ResizeObserver(()=>{if(!host.clientWidth || width!==viewport.clientWidth)render();});
+  if(count)view.addEventListener('wheel',e=>{
+    const delta=e.deltaX || (e.shiftKey?e.deltaY:0);
+    if(!delta || (!e.shiftKey && Math.abs(e.deltaY)>Math.abs(delta)) || !zoom || current.columns.length===count || e.ctrlKey)return;
+    e.preventDefault();
+    const {first,columns,dx}=current, last=count-columns.length;
+    remainder+=delta*(e.deltaMode===1?16:e.deltaMode===2?width:1)/dx;
+    const steps=Math.trunc(remainder);
+    const next=clamp(first+steps,0,last);
+    remainder-=steps;
+    if((next===0 && remainder<0)||(next===last && remainder>0))remainder=0;
+    if(next===first)return;
+    zoom.x=[next,next+columns.length-1];
+    render();
+  },{passive:false});
+  const observer=new ResizeObserver(()=>{if(!host.clientWidth || width!==plot.clientWidth)render();});
   observer.observe(host);
   host.disposeChart=()=>{
     observer.disconnect();

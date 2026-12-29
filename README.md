@@ -36,7 +36,7 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 {"op":"run","target":"E001","rev":1,"request_id":"run-01","state":"进行中","inputs":[{"role":"环境","ref":"A003"}],"markdown":"# 抽听任务 18372 已启动"}
 ```
 
-升级前备份整个数据目录。v0.0.32 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。首次删除 A 或单次 R 前请同步升级所有写入端，旧版本可能无法重放新事件。旧资产副本会在编辑时转换，运行 `python rb.py` 可重建全库副本。旧位置事件保留原修订，新提交的异常说明请填 description。
+升级前备份整个数据目录。v0.0.33 可读取格式 1 和 2，无需迁移。写入新字段或省略旧必填项后，旧程序可能无法重放。首次删除 A 或单次 R 前请同步升级所有写入端，旧版本可能无法重放新事件。旧资产副本会在编辑时转换，运行 `python rb.py` 可重建全库副本。旧位置事件保留原修订，新提交的异常说明请填 description。
 
 **首次升级请手动断开各客户端的旧 stdio。** 更新安装后重启工作台（如使用），再重连每个客户端并刷新工具列表。不能单独重连时完全退出并重开客户端。用 `describe.server_version` 核对运行版本，旧版没有此字段时看握手。若仍不一致，请核对 service.py 的绝对路径、解释器和 RESEARCH_BOX_DATA_DIR。新版 stdio 可独立运行，检测到安装变化或同库网页版本更新时会拒绝本次请求并退出。不同数据目录间无法互相发现。回退时请先启动回退版本的工作台，再重连。
 
@@ -91,11 +91,15 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 ## 随文科研图表
 
-在仓库根目录运行 `python -B examples/charts/preview.py`，浏览器会打开六种图表的虚构示例。示例使用临时库和随机回环端口，按 Ctrl+C 退出并清除改动。
+柱状图、箱线图、单系列直方图和热力图默认全览。拖框放大后用触控板横滑或 Shift + 滚轮平移，按 Home 或点击还原缩放回到全图。热力图可按完整行列名定位。详见[图表交互与饼图](docs/chart-overview-task.md)。
+
+在仓库根目录运行 `python -B examples/charts/preview.py`，浏览器会打开七种图表的虚构示例。示例使用临时库和随机回环端口，按 Ctrl+C 退出并清除改动。
 
 工作台按需从本机加载 [Apache ECharts 6.0.0](https://registry.npmjs.org/echarts/-/echarts-6.0.0.tgz) 的 `dist/echarts.min.js`，无需 Node 或 CDN。发行文件 SHA-256 为 `baa8dfe7e1d9336b98e8986ba7e20ea15e7cdbea1ef42a59d59478632fa45a1d`，随附 [LICENSE](src/web/vendor/echarts.LICENSE)、[NOTICE](src/web/vendor/echarts.NOTICE) 和 [D3 许可](src/web/vendor/echarts.LICENSE-d3)。
 
-先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot，少量互斥类别的整体构成用 pie。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。
+
+饼图用 `![样本构成](figs/composition.pie.json)`，文件如 `{"categories":["近讲","远场","车内"],"series":{"样本数":[45,30,25]}}`。只交一个系列的非负原值，类别唯一且等长，合计有限且大于零。不要把不同模型的独立评分拼成百分比。零值保留在表格中，可在表格评论。
 
 在 Markdown 里写 `![消融对比](figs/ablation.bar.json)`，将以下数据单独保存为 `figs/ablation.bar.json`。
 
@@ -103,7 +107,7 @@ python -B install_skill.py "<客户端技能目录>" --copy
 {"x":"测试集","y":"WER (%)","categories":["近讲","远场"],"series":{"基线":[6.2,12],"增强":[5.9,null]}}
 ```
 
-直接提交时用 `files` 将相对名映射到本机绝对路径，导入本机 Markdown 报告时用 `save:true`。在工作台展开图表查看数据或下载原件。参见[六图混排报告](examples/charts/report.md)、[数据格式](docs/research-charts-task.md)和[分页与标注](docs/interface.md#随文可视化与文章评论)。
+直接提交时用 `files` 将相对名映射到本机绝对路径，导入本机 Markdown 报告时用 `save:true`。在工作台展开图表查看数据或下载原件。参见[七图混排报告](examples/charts/report.md)、[数据格式](docs/research-charts-task.md)和[分页与标注](docs/interface.md#随文可视化与文章评论)。
 
 ## 项目隔离
 

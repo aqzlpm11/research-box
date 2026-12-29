@@ -74,6 +74,8 @@ class Chart:
 
         series = data["series"]
         valid(isinstance(series, dict) and series, "需要非空 series")
+        if kind == "pie":
+            valid(len(series) == 1, "饼图只接受一个系列")
         for name, values in series.items():
             valid(label(name), "系列名需要可见文字")
             valid(isinstance(values, list) and values, name + " 需要非空数组")
@@ -87,6 +89,8 @@ class Chart:
                           where + " 需要 [x,y] 或 [x,y,点名]，坐标须为有限数")
                 elif kind == "histogram":
                     valid(type(value) is int and value >= 0 and number(value), where + " 计数应为非负整数")
+                elif kind == "pie":
+                    valid(number(value) and value >= 0, where + " 需要非负有限数")
                 elif value is None:
                     continue
                 elif kind == "boxplot":
@@ -95,6 +99,9 @@ class Chart:
                 else:
                     valid(number(value), where + " 需要有限数或 null")
                 actual = True
+        if kind == "pie":
+            total = sum(map(float, next(iter(series.values()))))
+            valid(math.isfinite(total) and total > 0, "饼图合计须有限且大于零")
         valid(actual, "至少需要一个观测值")
         return data
 
@@ -168,6 +175,8 @@ class Chart:
 
 
 PLUGINS = {c.name: c for c in (
+    Chart("pie", "饼图", ("类别", "值"), "少量互斥类别的整体构成。categories 唯一，series 单系列等长非负原值，合计有限且大于零。按类别分页。",
+          {"categories": ["近讲","远场","车内"], "series": {"样本数": [45,30,25]}}),
     Chart("bar", "分组柱状图", ("类别", "值"), "categories 类别数组，series 各组等长，缺失用 null。按类别分页。",
           {"categories": ["近讲"], "series": {"基线": [6.2]}}),
     Chart("scatter", "散点图", ("X", "Y"), "series 各组为 [x,y] 或 [x,y,点名] 数组，可重复。各组独立按点分页。",

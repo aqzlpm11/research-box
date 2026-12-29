@@ -24,7 +24,7 @@
 | 版本、配置与本机检查 | `service.py`（stdio 请求前检查安装与同库网页标记）、`__init__.py`、`settings.py`、`environment.py` | `rb.py` 保留维护命令和兼容导出。导入模块不创建库。环境检查只在库主确认后执行 |
 | 页面交互、设置和标注 | `web.js`、`controls.js`、`editor.js`、`autocheck.js`、`questions.js` 及对应后端 | 离线阅读独立工作。密钥和本机私有配置不进入页面数据、MCP、账本或日志 |
 | 随文文件与图表证据 | `report_files.py`、`charts.py`、`line.py`、`questions.py` | `report_files.PLUGINS` 是唯一名单。按原修订解析证据，处理器的 `chart_value` 解释真实下标和原值 |
-| 图表显示 | `charts/index.js`、`charts/engine.js`、`charts/<类型>.js` | index 管加载和释放，engine 管视口、按钮和手势，类型的 `create(data)` 管绘制、说明、命中和定位 |
+| 图表显示 | `charts/index.js`、`charts/engine.js`、`charts/<类型>.js` | index 管加载和释放，engine 按原始序号管理分类范围，处理按钮和手势，饼图在 `charts/pie.js` 按扇形判断，类型的 `create(data)` 管绘制、说明、命中和定位 |
 
 ## 写代码时
 

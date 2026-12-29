@@ -38,8 +38,8 @@ test('missing samples break the trend, including at high smoothing', async () =>
   assert.equal(result[3][1], -4);
 });
 
-test('all six chart modules load independently', async () => {
-  for (const name of ['line','bar','scatter','heatmap','histogram','boxplot']) {
+test('all seven chart modules load independently', async () => {
+  for (const name of ['line','bar','scatter','heatmap','histogram','boxplot','pie']) {
     const plugin = await import('../src/web/charts/'+name+'.js');
     assert.equal(typeof plugin.create, 'function');
   }

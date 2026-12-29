@@ -1,4 +1,4 @@
-import {clamp,columnHits,rectangleCenter,numeric,style} from './engine.js';
+import {clamp,columnHits,rectangleCenter,numeric,style,valueAxis} from './engine.js';
 
 export function create(data){
   const {edges,series,x='区间',y='计数'}=data;
@@ -18,12 +18,12 @@ export function create(data){
       return [name,x+' '+interval(i),y+' '+series[name][i]];
     },
     option(v){
-      return {xAxis:stepped?numeric():{type:'category',data:v.columns},yAxis:{type:'value'},
+      return {xAxis:stepped?numeric():{type:'category',data:v.columns},yAxis:stepped?{type:'value'}:valueAxis(v.groups),
         series:v.groups.map(s=>{
           const base={name:s.name,itemStyle:style(s,v)};
           if(stepped)return {...base,type:'line',step:'end',showSymbol:false,lineStyle:base.itemStyle,
             data:edges.map((edge,i)=>[edge,s.values[Math.min(i,count-1)]])};
-          return {...base,type:'bar',barMinHeight:1,barWidth:'100%',
+          return {...base,type:'bar',barMinWidth:0,barWidth:'100%',
             data:s.values.slice(v.first,v.first+v.columns.length)};
         })};
     },

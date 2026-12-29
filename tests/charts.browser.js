@@ -26,6 +26,7 @@ async page => {
   await report.locator('summary').first().click();
   await chart('line').locator('canvas').waitFor({state:'attached'});
   const samples={
+    pie:[{series:'样本数',index:1},'30'],
     bar:[{series:'增强',index:0},'5.9'],
     scatter:[{series:'小模型',index:2},'S3'],
     heatmap:[{index:0,column:1},'样本数 8'],
@@ -44,7 +45,7 @@ async page => {
     await dialog.getByText('保存评论').click();
     await dialog.waitFor({state:'hidden'});
   }
-  const types={line:'line',bar:'bar',scatter:'scatter',heatmap:'heatmap',histogram:'line',boxplot:'boxplot'};
+  const types={pie:'pie',line:'line',bar:'bar',scatter:'scatter',heatmap:'heatmap',histogram:'line',boxplot:'boxplot'};
   const options=host=>host.evaluate(el=>echarts.getInstanceByDom(el.querySelector('.ec-view')).getOption().series);
   for(const [kind,type] of Object.entries(types)){
     await chart(kind).locator('canvas').waitFor({state:'attached'});
@@ -130,7 +131,7 @@ async page => {
     await host.getByText('查看数据',{exact:true}).click();
     check((await host.locator('table').innerText()).includes(expected),kind+' table');
     await host.locator('summary').click();
-    if(anchor.series){
+    if(anchor.series && kind!=='pie'){
       const toggle=host.getByRole('button',{name:anchor.series,exact:true});
       await toggle.click();
       check(!await point(host,anchor),kind+' hidden');
@@ -189,7 +190,7 @@ async page => {
     await view.waitFor({state:'hidden'});
     await summary.click();
     await view.waitFor();
-    check(await report.locator('canvas').count()===6 && !await tip.isVisible(),'reopen');
+    check(await report.locator('canvas').count()===7 && !await tip.isVisible(),'reopen');
   }
   const download=page.waitForEvent('download');
   await line.locator('a[download]').click();

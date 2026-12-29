@@ -1,4 +1,4 @@
-import {columnHits,numeric,style} from './engine.js';
+import {columnHits,valueAxis,style} from './engine.js';
 
 const five=['下须','Q1','中位数','Q3','上须'];
 export function create(data){
@@ -10,9 +10,9 @@ export function create(data){
       return [name,x+' '+categories[i],y+' '+(values?values.map((n,k)=>five[k]+' '+n).join(' / '):'缺失')];
     },
     option(v){
-      return {xAxis:{type:'category',data:v.columns},yAxis:numeric(),
-        series:v.groups.map(s=>({type:'boxplot',name:s.name,
-          itemStyle:{...style(s,v),borderColor:s.color,color:s.color+'40',borderWidth:2},
+      return {xAxis:{type:'category',data:v.columns},yAxis:valueAxis(v.groups,false),
+        series:v.groups.map(s=>({type:'boxplot',name:s.name,boxWidth:[0,Math.min(48,v.dx*.75/v.groups.length)],
+          itemStyle:{...style(s,v),borderColor:s.color,color:s.color+'40',borderWidth:Math.min(2,v.dx*.15/v.groups.length)},
           data:s.values.slice(v.first,v.first+v.columns.length).map(p=>p??Array(5).fill('-'))}))};
     },
     hits(v,a,b,exact){
