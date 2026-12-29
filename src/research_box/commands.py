@@ -76,7 +76,11 @@ def commit(channel, req, confirm=None, *, source=None):
                "INVALID_FIELD", "skip_autocheck 仅接受 Agent 提交的布尔值")
     key = (source or channel, short("request_id", req.get("request_id")))
     reviewed = None
+    if "override_reason" in req:
+        ensure(skip and source == "mcp.submit", "INVALID_FIELD", "override_reason 仅用于 Agent 显式强行写入")
+    reason = req.pop("override_reason", None)
     attempt = review_log.Attempt()
+    attempt.override_reason = reason
     while True:
         with locked():
             try:

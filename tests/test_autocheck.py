@@ -176,7 +176,7 @@ class AutoCheckTests(ServiceFixture):
         path = "owner/autocheck/proposals/"
         h = self.harness
         current = ac.policy_at(self.base)
-        bad = [dict(reason=" "), dict(policy_rev=True), dict(model="fake"), dict(skip_autocheck=True),
+        bad = [dict(reason=" "), dict(policy_rev=True), dict(model="fake"), dict(skip_autocheck=True, override_reason='已限定抽样范围'),
                dict(accept=True), dict(changes=[]), dict(changes=[dict(text="x")]*101)]
         bad.extend(dict(changes=changes) for changes in (
             [dict(text="a", enabled=True)], [dict(text="a", id="AC99")], [dict(text=" ")],
@@ -221,7 +221,7 @@ class AutoCheckTests(ServiceFixture):
         saved=(self.base/ac.POLICY).read_bytes()
         self.post("owner/autocheck/proposals/decide", dict(id="RP001",reject=True))
         self.assertEqual((self.base/ac.POLICY).read_bytes(),saved)
-        self.submit(skip_autocheck=True)
+        self.submit(skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(1,1)
 
     def test_proposal_capacity(self):
@@ -285,7 +285,7 @@ class AutoCheckTests(ServiceFixture):
         self.mode()
         receipt = self.submit()
         self.assertEqual(receipt["autocheck"]["outcome"], "passed")
-        self.assertEqual(receipt, self.submit(skip_autocheck=True))
+        self.assertEqual(receipt, self.submit(skip_autocheck=True, override_reason='已限定抽样范围'))
         self.submit("REQUEST_CONFLICT", markdown="其他")
         self.totals(1, 1)
 
@@ -297,7 +297,7 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(result["autocheck"]["issues"][0]["rule"], ac.DEFAULTS[2])
         self.totals(1, 0)
         self.assertNotIn(self.req["markdown"], rb.read(self.base / ac.RETRIES))
-        receipt = self.submit(skip_autocheck=True)
+        receipt = self.submit(skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(receipt["autocheck"]["outcome"], "overridden")
         self.assertEqual(receipt, self.submit())
         self.assertEqual(rb.load()[0].sections["E001"]["markdown"], self.req["markdown"])
@@ -307,7 +307,7 @@ class AutoCheckTests(ServiceFixture):
     def test_t04_no_implicit_skip(self):
         self.mode()
         self.answer = DENY
-        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         self.submit("AUTOCHECK_REJECTED")
         self.totals(2, 0)
 
@@ -332,14 +332,14 @@ class AutoCheckTests(ServiceFixture):
         self.assertFalse(self.submit("AUTOCHECK_REJECTED")["autocheck"]["can_skip"])
         self.connect(timeout=0.15)
         self.hold.set()
-        self.assertFalse(self.submit("AUTOCHECK_UNAVAILABLE", skip_autocheck=True)["autocheck"]["can_skip"])
+        self.assertFalse(self.submit("AUTOCHECK_UNAVAILABLE", skip_autocheck=True, override_reason='已限定抽样范围')["autocheck"]["can_skip"])
         self.totals(2, 0)
         self.answer = ALLOW
-        result = self.submit(skip_autocheck=True)
+        result = self.submit(skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(result, self.submit())
         self.assertEqual(result["autocheck"]["outcome"], "passed")
         self.totals(3, 1)
-        passed, timeout, denied = review_log._rows(self.base / review_log.FILE)
+        passed, timeout, denied = self.diagnostics()
         self.assertTrue(passed["written"])
         self.assertFalse(timeout["written"])
         self.assertIn("超时", timeout["error"])
@@ -363,7 +363,7 @@ class AutoCheckTests(ServiceFixture):
                    markdown="![图](chart.png)", images={"chart.png": str(path)})
         for change in ("space", "id", "image", "time", "model", "rule", "mode"):
             self.submit("AUTOCHECK_REJECTED", req)
-            other = dict(req, skip_autocheck=True)
+            other = dict(req, skip_autocheck=True, override_reason='已限定抽样范围')
             if change == "space":
                 other["markdown"] += " "
             if change == "id":
@@ -398,11 +398,11 @@ class AutoCheckTests(ServiceFixture):
                    markdown="![例](sample.WAV)",files={"sample.WAV":str(path)})
         self.submit("AUTOCHECK_REJECTED", req)
         path.write_bytes((self.workspace/"660.wav").read_bytes())
-        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertFalse((self.base/"images").exists())
-        self.submit(request=req, skip_autocheck=True)
+        self.submit(request=req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(2,2)
-        for data in (rb.dump(self.calls),rb.read(self.base/review_log.FILE)):
+        for data in (rb.dump(self.calls),self.diagnostic_text()):
             self.assertNotIn(str(path.parent.name),data)
             self.assertNotIn("UklGR",data)
 
@@ -416,11 +416,11 @@ class AutoCheckTests(ServiceFixture):
         path.write_bytes(b"<script>const private_value=45</script>")
         self.submit("AUTOCHECK_REJECTED", req)
         path.write_bytes(b"<script>const private_value=46</script>")
-        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertFalse((self.base/"images").exists())
-        self.submit(request=req, skip_autocheck=True)
+        self.submit(request=req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(2,2)
-        for data in (rb.dump(self.calls),rb.read(self.base/review_log.FILE),rb.read(self.base/rb.LOG)):
+        for data in (rb.dump(self.calls),self.diagnostic_text(),rb.read(self.base/rb.LOG)):
             self.assertNotIn("private_value",data)
 
     def test_attachment_review(self):
@@ -433,9 +433,9 @@ class AutoCheckTests(ServiceFixture):
                    location=str(path), name="文档", save=True)
         self.submit("AUTOCHECK_REJECTED", req)
         path.write_bytes(b"changed payload")
-        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertFalse((self.base/"images").exists())
-        receipt = self.submit(request=req, skip_autocheck=True)
+        receipt = self.submit(request=req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(receipt["autocheck"]["outcome"], "overridden")
         self.answer = ALLOW
         self.hold.set()
@@ -452,7 +452,7 @@ class AutoCheckTests(ServiceFixture):
         self.totals(3, 2)
         blob, = (self.base/"images").iterdir()
         self.assertEqual(blob.read_bytes(), b"changed payload")
-        for text in (rb.dump(self.calls), rb.read(self.base/review_log.FILE)):
+        for text in (rb.dump(self.calls), self.diagnostic_text()):
             for private in (path.name, blob.name, "payload"):
                 self.assertNotIn(private, text)
 
@@ -465,8 +465,8 @@ class AutoCheckTests(ServiceFixture):
         result = self.stdio("submit", self.req)
         self.assertTrue(result["isError"])
         self.assertTrue(result["structuredContent"]["autocheck"]["can_skip"])
-        self.post("submit", dict(self.req, skip_autocheck=True), 400)
-        receipt = self.submit(skip_autocheck=True)
+        self.post("submit", dict(self.req, skip_autocheck=True, override_reason='已限定抽样范围'), 400)
+        receipt = self.submit(skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(self.stdio("submit", self.req)["structuredContent"], receipt)
         self.totals(1, 1)
         other = self.workspace / "separate"
@@ -478,7 +478,7 @@ class AutoCheckTests(ServiceFixture):
             self.answer = ALLOW
             rb.commit("submit", dict(op="experiment", request_id="initial", title="另一库", project=self.project))
             self.answer = DENY
-            self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+            self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(3, 1)
 
     def test_t09_races(self):
@@ -507,7 +507,7 @@ class AutoCheckTests(ServiceFixture):
                 self.assertEqual(err.exception.error["code"], code)
         self.assertEqual(rb.load()[0].sections["E001"]["markdown"], "更快的修改")
         self.totals(4, 3)
-        rows = review_log._rows(self.base / review_log.FILE)
+        rows = self.diagnostics()
         self.assertEqual(len(rows), 4)
         slow = [r for r in rows if r["request_id"] == "slow"]
         self.assertEqual(len(slow), 2)
@@ -593,7 +593,7 @@ class AutoCheckTests(ServiceFixture):
         self.mode("required")
         self.post("owner/autocheck/models/test", dict(alias="fake"))
         self.submit("AUTOCHECK_REJECTED")
-        rejected = self.stdio("submit", dict(self.req, skip_autocheck=True))["structuredContent"]
+        rejected = self.stdio("submit", dict(self.req, skip_autocheck=True, override_reason='已限定抽样范围'))["structuredContent"]
         self.assertFalse(rejected["autocheck"]["can_skip"])
         self.submit("AUTOCHECK_UNAVAILABLE", request_id="broken", markdown="# 模拟异常")
         self.totals(4, 0)
@@ -611,7 +611,7 @@ class AutoCheckTests(ServiceFixture):
         self.post(path, dict(enabled=1), 400)
         self.assertFalse(self.post("owner/autocheck/read", {})["fallback_enabled"])
         self.post(path, dict(enabled=True))
-        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         bad = dict(self.req, markdown="# 模拟异常")
         receipt = self.submit(request=bad)
         self.assertEqual(receipt["autocheck"]["outcome"], "fallback")
@@ -661,6 +661,15 @@ class AutoCheckTests(ServiceFixture):
         self.assertTrue(saved["fallback_enabled"])
         self.assertEqual(rb.read(self.base/ac.POLICY), "{")
 
+    def diagnostics(self):
+        with review_log.store.connect(self.base) as db:
+            review_log.checked(db,[],0)
+            return [review_log.detail(db,r[0]) if not r[1] else json.loads(r[2])
+                    for r in db.execute("SELECT id,bypass,summary FROM attempts ORDER BY n DESC")]
+
+    def diagnostic_text(self):
+        return (self.base/review_log.DB).read_bytes().decode("utf8","ignore")
+
     def test_review_history(self):
         path = "owner/autocheck/history"
         self.assertEqual(self.harness.json_request("POST", "/api/"+path, {})[0], 403)
@@ -669,14 +678,15 @@ class AutoCheckTests(ServiceFixture):
         self.usage = dict(prompt_tokens=420,completion_tokens=160,total_tokens=580)
         self.answer = DENY
         self.submit("AUTOCHECK_REJECTED")
-        self.stdio("submit", dict(self.req, skip_autocheck=True))
+        self.stdio("submit", dict(self.req, skip_autocheck=True, override_reason='已限定抽样范围'))
         self.submit()
         self.mode("required")
-        skipped, rejected = self.post(path, {})["items"]
-        self.assertNotIn("messages", rejected)
-        self.assertEqual((skipped["written"],skipped["outcome"],skipped["elapsed_ms"]), (True,"overridden",None))
-        self.assertIsNone(rejected["target"])
-        row = self.post(path, dict(id=rejected["id"]))
+        skipped, = self.post(path, {})["items"]
+        self.assertTrue(skipped["paired"])
+        self.assertNotIn("messages", skipped)
+        self.assertEqual((skipped["written"],skipped["outcome"],skipped["usage"]), (True,"overridden",self.usage))
+        row = self.post(path, dict(id=skipped["original_id"]))
+        self.assertIsNone(row["target"])
         self.assertEqual(row["messages"], self.calls[0]["messages"])
         self.assertEqual(row["usage"], self.usage)
         self.assertEqual(row["output"], json.loads(DENY))
@@ -699,7 +709,7 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(passed["usage"], {})
         self.assertTrue(passed["written"])
         self.assertEqual(self.post(path, dict(id=row["id"])), row)
-        self.assertNotIn("untrusted-upstream", rb.read(self.base / review_log.FILE))
+        self.assertNotIn("untrusted-upstream", self.diagnostic_text())
         self.totals(4,2)
 
     def test_history_is_private_and_best_effort(self):
@@ -708,12 +718,12 @@ class AutoCheckTests(ServiceFixture):
         self.submit("AUTOCHECK_UNAVAILABLE", markdown="# fake\nAuthorization: Bearer unsafe-material")
         self.answer = DENY
         self.submit("AUTOCHECK_REJECTED",markdown="# fake\nhttps://example.invalid/path?sig=fake-signature")
-        raw = rb.read(self.base / review_log.FILE)
+        raw = self.diagnostic_text()
         for secret in ("fictitious-test-only", "unsafe-material", "fake-signature", self.config["url"]):
             self.assertNotIn(secret,raw)
         self.assertIn(review_log.OMITTED,raw)
         self.answer = ALLOW
-        with patch.object(review_log,"atomic",side_effect=OSError):
+        with patch.object(review_log.store,"insert",side_effect=OSError):
             receipt = self.submit()
             self.assertEqual(self.submit(),receipt)
         rb.atomic(self.base / review_log.FILE,"bad")
@@ -727,7 +737,7 @@ class AutoCheckTests(ServiceFixture):
         self.submit("AUTOCHECK_UNAVAILABLE")
         self.post("owner/autocheck/fallback", dict(enabled=True))
         self.assertEqual(self.submit()["autocheck"]["outcome"], "fallback")
-        saved, blocked = review_log._rows(self.base / review_log.FILE)
+        saved, blocked = self.diagnostics()
         self.assertTrue(saved["written"])
         self.assertFalse(blocked["written"])
         for item in (saved, blocked):
@@ -774,8 +784,8 @@ class AutoCheckTests(ServiceFixture):
         self.answer = DENY
         self.usage = dict(total_tokens=580)
         self.submit("AUTOCHECK_REJECTED")
-        with patch.object(review_log, "atomic", side_effect=OSError):
-            saved = self.submit(skip_autocheck=True)
+        with patch.object(review_log.store, "insert", side_effect=OSError):
+            saved = self.submit(skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(saved, self.stdio("submit", self.req)["structuredContent"])
         self.totals(1, 1)
         forced, denied = self.post(path, {})["items"]
@@ -785,13 +795,15 @@ class AutoCheckTests(ServiceFixture):
         self.post("owner/autocheck/fallback", dict(enabled=True))
         self.submit(request_id="other", markdown="# 故障")
         file = self.base / review_log.FILE
-        fallback, reject = review_log._rows(file)
+        fallback, reject = self.diagnostics()
         fallback.pop("seq")
         fake = dict(fallback, outcome="overridden", id="fake")
+        (self.base/review_log.DB).unlink()
         rb.atomic(file, rb.dump([fake, fallback, reject]))
         rows = self.post(path, {})["items"]
         self.assertEqual([r["outcome"] for r in rows], ["fallback", "overridden", "blocked"])
         self.assertIn("429", rows[0]["error"])
+        (self.base/review_log.DB).unlink()
         rb.atomic(file, "bad")
         bad = self.post(path, {})
         self.assertIn("warning", bad)
@@ -801,51 +813,166 @@ class AutoCheckTests(ServiceFixture):
 
     def test_large_history(self):
         path = "owner/autocheck/history"
-        for n in (1001, 50000, 2**53-1, 5000):
-            self.post(path+"/limit", dict(limit=n))
-        file = self.base / review_log.FILE
         self.mode()
         self.answer = DENY
         self.submit("AUTOCHECK_REJECTED")
-        self.submit(skip_autocheck=True)
-        limit, (_, denied) = review_log._read(file)
-        self.assertEqual(limit, 5000)
-        rows = [dict(denied, id=str(i), at="2020-01-01T00:00:00+00:00", reason="例"*3000,
-                     messages="x"*9000, verdict="reject" if i%2 else "unavailable") for i in range(1005)]
-        review_log._save(file, limit, rows)
-        self.assertGreater(file.stat().st_size, review_log.LIMIT)
-        self.submit("AUTOCHECK_REJECTED", request_id="last", markdown="# 最后一项")
-        items = self.post(path, {})["items"]
-        self.assertEqual(len(items), 1007)
-        self.assertEqual(items[0]["verdict"], "reject")
-        self.assertTrue(items[-1]["compact"])
-        self.assertEqual([r["id"] for r in items[2:]], [r["id"] for r in rows])
-        self.post(path+"/limit", dict(limit=20))
-        self.assertEqual(self.post(path, {})["items"], items[:20])
+        denied, = self.diagnostics()
+        (self.base/review_log.DB).unlink()
+        rows = [dict(denied,id=str(i),at="2020-01-01T00:00:00+00:00",messages="x"*9000,
+                     verdict="reject" if i%2 else "unavailable") for i in range(1005)]
+        file = self.base/review_log.FILE
+        rb.atomic(file,rb.dump(dict(limit=200,items=rows)))
+        snapshot = file.read_bytes()
+        first = self.post(path,{})
+        self.assertEqual(first["migrated"],1005)
+        self.assertGreater(first["detail_bytes"],8*1024*1024)
+        self.submit("AUTOCHECK_REJECTED",request_id="last",markdown="# 最后一项")
+        page = first
+        ids = []
+        while True:
+            ids.extend(r["id"] for r in page["items"])
+            if "cursor" not in page:
+                break
+            page = self.post(path,dict(cursor=page["cursor"]))
+        self.assertEqual(ids,[r["id"] for r in rows])
+        self.assertEqual(self.post(path,dict(id="1004"))["messages"],"x"*9000)
+        self.assertEqual(self.post(path,{})["attempts"],1006)
+        self.assertEqual(file.read_bytes(),snapshot)
 
     def test_history_limits(self):
         path = "owner/autocheck/history"
         for i in range(201):
             record = review_log.Attempt()
-            record.begin(dict(self.req, request_id=str(i)), self.project)
+            record.begin(dict(self.req,request_id=str(i)),self.project)
+            record.data.update(messages="x"*50000,elapsed_ms=12)
             record.finish(self.base)
-        rows = review_log._rows(self.base / review_log.FILE)
-        self.assertEqual(len(rows), 200)
-        self.assertEqual(rows[-1]["request_id"], "1")
-        for row in rows:
-            row.update(messages="x"*50000, elapsed_ms=12)
-        review_log._save(self.base / review_log.FILE, 200, rows)
-        rows = review_log._rows(self.base / review_log.FILE)
-        self.assertEqual(len(rows), 200)
-        self.assertTrue(rows[-1]["compact"])
-        self.assertEqual(rows[-1]["elapsed_ms"], 12)
-        self.assertIn("messages", rows[0])
-        self.assertEqual(self.post(path + "/limit", {"limit": 20})["limit"], 20)
-        for bad in (True, 1.2, "3", 0, -1, None, "", 2**53):
-            self.post(path + "/limit", {"limit": bad}, 400)
-        self.assertEqual(self.post(path, {})["limit"], 20)
-        self.post(path + "/limit", {"limit": 300})
-        self.assertEqual(len(self.post(path, {})["items"]), 20)
+        rows = self.diagnostics()
+        self.assertEqual(len(rows),201)
+        self.assertEqual(rows[-1]["request_id"],"0")
+        self.assertEqual(rows[-1]["elapsed_ms"],12)
+        self.assertIn("messages",rows[-1])
+        for bad in (20,True,1.2,"3",0,-1,None,"",2**53):
+            self.post(path+"/limit",dict(limit=bad),400)
+        self.assertEqual(self.post(path,{})["total"],201)
+
+    def test_exact_review_link(self):
+        path = "owner/autocheck/"
+        self.mode()
+        self.answer = DENY
+        for action in ("stats","feedback","cases"):
+            self.assertEqual(self.harness.json_request("POST","/api/"+path+action,{})[0],403)
+        self.assertIn("override_reason",self.stdio("describe",{})["structuredContent"]["autocheck"]["skip"])
+        self.submit("INVALID_FIELD",override_reason="不应接收")
+        result = self.stdio("submit",self.req)["structuredContent"]
+        self.assertIn("override_reason",result["autocheck"]["retry"])
+        self.submit("INVALID_FIELD",skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED")
+        second,first = self.diagnostics()
+        for i in range(101):
+            attempt = review_log.Attempt()
+            attempt.begin(dict(self.req,request_id=str(i)),self.project)
+            attempt.finish(self.base)
+        saved = self.submit(skip_autocheck=True,override_reason="核实过了")
+        self.assertEqual(saved,self.submit(skip_autocheck=True))
+        self.assertEqual(saved,self.submit(skip_autocheck=True,override_reason="不能覆盖"))
+        h = self.post(path+"history",{})
+        self.assertEqual((h["total"],h["attempts"]),(103,104))
+        self.assertEqual(h["items"][0]["original_id"],second["id"])
+        self.assertEqual(h["items"][0]["override_reason"],"核实过了")
+        self.assertEqual(self.post(path+"history",dict(cursor=h["cursor"]))["items"][-1]["id"],first["id"])
+        self.totals(2,1)
+        self.submit("AUTOCHECK_REJECTED",request_id="old",markdown="# 模拟旧资格")
+        cache = ac.retry_cache(self.base/ac.RETRIES)
+        for item in cache.values():
+            item.pop("attempt_id")
+        rb.atomic(self.base/ac.RETRIES,rb.dump(cache))
+        old = dict(self.req,request_id="old",markdown="# 模拟旧资格",skip_autocheck=True)
+        self.assertTrue(self.stdio("submit",old)["isError"])
+        self.submit(request=old,override_reason="旧资格续交")
+        self.assertEqual(self.post(path+"stats",{})["unpaired"],{"AC03":1})
+        self.totals(3,2)
+
+    def test_review_day(self):
+        from datetime import datetime,timedelta
+        class Earlier(datetime):
+            @classmethod
+            def now(cls):
+                return datetime.now()-timedelta(days=9)
+
+        self.mode()
+        self.answer = DENY
+        with patch.object(review_log,"datetime",Earlier):
+            self.submit("AUTOCHECK_REJECTED")
+        self.submit(skip_autocheck=True,override_reason="沿用原文")
+        path = "owner/autocheck/"
+        self.assertTrue(self.post(path+"history",dict(days=7))["items"][0]["paired"])
+        for days,expected in [(7,0),(30,1)]:
+            versions = self.post(path+"stats",dict(days=days))["versions"]
+            current = next(v for v in versions if v["rule"]=="AC03")
+            self.assertEqual(current["overridden"],expected)
+            self.assertEqual(len(self.post(path+"cases",dict(rule="AC03",days=days))["items"]),expected)
+        # Recreate the previous JSON pair without a link or reason.
+        forced,denied = self.diagnostics()
+        forced.pop("original_id")
+        forced.pop("override_reason")
+        denied["at"] = forced["at"]
+        (self.base/review_log.DB).unlink()
+        rb.atomic(self.base/review_log.FILE,rb.dump(dict(limit=5000,items=[forced,denied])))
+        paired, = self.post(path+"history",{})["items"]
+        self.assertTrue(paired["paired"])
+        self.assertEqual(paired["override_reason"],"旧版未记录")
+
+    def test_rule_versions(self):
+        path = "owner/autocheck/"
+        p = self.mode()
+        self.answer = DENY
+        original = p["rules"][2]["text"]
+        for i,text in enumerate((original,"改写后",original)):
+            p["rules"][2]["text"] = text
+            p = self.post(path+"save",dict(policy_rev=p["policy_rev"],model="fake",mode="advisory",rules=p["rules"]))
+            self.submit("AUTOCHECK_REJECTED",request_id=str(i))
+        stats = self.post(path+"stats",dict(days=30))
+        found = {v["text"]:v for v in stats["versions"] if v["rule"]=="AC03"}
+        self.assertEqual(found[original]["participated"],2)
+        self.assertEqual(found["改写后"]["participated"],1)
+        self.assertEqual(len(self.post(path+"cases",dict(rule="AC03",version=found[original]["version"]))["items"]),2)
+        self.assertFalse(self.post(path+"cases",dict(rule="AC03",op="edit"))["items"])
+        self.assertEqual(self.post(path+"cases",dict(rule="AC03",project="另一项目"))["distribution"],{})
+        p["rules"].pop(2)
+        self.post(path+"save",dict(policy_rev=p["policy_rev"],model="fake",mode="advisory",rules=p["rules"]))
+        self.assertEqual(len(self.post(path+"cases",dict(rule="AC03"))["items"]),3)
+
+    def test_rule_statistics(self):
+        self.mode()
+        self.submit(request_id="accepted",markdown="# 已通过")
+        self.answer = rb.dump(dict(decision="reject",issues=[
+            dict(rule_id=rule, field=field,reason="抽样",suggestion="限定范围")
+            for rule,field in [("AC01","a"),("AC01","b"),("AC02","a")]]))
+        self.submit("AUTOCHECK_REJECTED")
+        cache = (self.base/ac.RETRIES).read_bytes()
+        for bad in (None,False," ", "a"*501,"password=hidden"):
+            self.submit("INVALID_FIELD",skip_autocheck=True,override_reason=bad)
+            self.assertEqual(cache,(self.base/ac.RETRIES).read_bytes())
+        result = self.stdio("submit",dict(self.req,skip_autocheck=True,override_reason="样本范围明确"))["structuredContent"]
+        self.assertEqual(result,self.submit())
+        self.assertNotIn("样本范围明确",rb.read(self.base/rb.LOG))
+        self.totals(2,2)
+        def call(action,status=200,**kw):
+            return self.post("owner/autocheck/"+action,kw,status)
+        h = call("history")
+        self.assertEqual((h["total"],h["attempts"]),(2,3))
+        self.assertEqual(h["items"][0]["override_reason"],"样本范围明确")
+        versions = call("stats",days=7,project=self.project,op="experiment")["versions"]
+        for row in versions:
+            if row["rule"] in ("AC01","AC02"):
+                self.assertEqual((row["participated"],row["triggered"],row["overridden"]),(2,1,1))
+        item, = call("cases",rule="AC01")["items"]
+        self.assertTrue(item["paired"])
+        args = dict(rule="AC01",id=item["hit_id"])
+        for mark,old,status in [("mistaken","",200),("mistaken","",200),("valid","",409),
+                                ("valid","mistaken",200),("","valid",200)]:
+            call("feedback",status,mark=mark,previous=old,**args)
+        self.assertEqual(call("cases",rule="AC02")["items"][0]["mark"],"")
 
     def test_fallback_failures_visible(self):
         self.mode("required")
@@ -877,10 +1004,11 @@ class AutoCheckTests(ServiceFixture):
         self.status = 429
         self.submit()
         file = self.base / review_log.FILE
-        row, = review_log._rows(file)
+        row, = self.diagnostics()
         row.pop("seq")
+        (self.base/review_log.DB).unlink()
         rb.atomic(file, rb.dump([row]))
-        with patch.object(review_log, "atomic", side_effect=OSError):
+        with patch.object(review_log.store, "insert", side_effect=OSError):
             receipt = self.submit(request_id="another", markdown="# 另一项")
         rows = self.post(path, {})["items"]
         self.assertEqual(len(rows), 2)
@@ -890,7 +1018,9 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(detail["target"], receipt["id"])
         self.assertNotIn("另一项", rb.dump(detail))
         file.unlink()
+        (self.base/review_log.DB).unlink()
         self.assertTrue(all(r["ledger"] for r in self.post(path, {})["items"]))
+        (self.base/review_log.DB).unlink()
         rb.atomic(file, "bad")
         bad = self.post(path, {})
         self.assertIn("warning", bad)
@@ -954,7 +1084,7 @@ class AutoCheckTests(ServiceFixture):
         with patch.object(ac, "save_cache", return_value=False):
             out = self.submit("AUTOCHECK_REJECTED")
             self.assertFalse(out["autocheck"]["can_skip"])
-        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(2, 0)
 
     def test_file_rechecked_and_identical_concurrent_request(self):
@@ -1151,7 +1281,7 @@ class AutoCheckTests(ServiceFixture):
         first = self.submit("AUTOCHECK_REJECTED")
         self.assertTrue(first["autocheck"]["can_skip"])
         self.post("owner/autocheck/models/effort", dict(alias="fake", previous="", reasoning_effort="high"))
-        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(2, 0)
 
     def test_probe_errors_never_echo_private_material(self):
@@ -1210,10 +1340,10 @@ class AutoCheckTests(ServiceFixture):
         req = dict(op="edit", target="E001/R2", changes=dict(markdown="# 修改"), request_id="edit-review", rev=3)
         self.answer = DENY
         self.submit("AUTOCHECK_REJECTED", req)
-        self.submit("AUTOCHECK_REJECTED", req, changes=dict(markdown="# 另一内容"), skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", req, changes=dict(markdown="# 另一内容"), skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(3, 1)
         self.submit("AUTOCHECK_REJECTED", req)
-        receipt = self.submit(request=req, skip_autocheck=True)
+        receipt = self.submit(request=req, skip_autocheck=True, override_reason='已限定抽样范围')
         self.assertEqual(receipt, self.submit(request=req))
         self.mode("required")
         self.answer = ALLOW
@@ -1280,7 +1410,7 @@ class AutoCheckTests(ServiceFixture):
         self.assertEqual(ac.models(self.base)["fake"], self.config)
         self.post(path+"update", change)
         self.assertEqual(ac.models(self.base)["fake"]["key_env"], "RB_FAKE_TOKEN")
-        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True)
+        self.submit("AUTOCHECK_REJECTED", skip_autocheck=True, override_reason='已限定抽样范围')
         self.totals(3, 0)
         self.post(path+"add", dict(alias="plain", url=self.config["url"], model="local"))
         plain = self.post(path+"read", dict(alias="plain"))

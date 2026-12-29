@@ -493,6 +493,7 @@ class LineQuestions(ServiceFixture):
                 self.assertNotIn(self.workspace.name, context)
                 self.assertIn("增强", context)
                 req["skip_autocheck"] = True
+                req["override_reason"] = "已核对原图"
             self.tool("submit", **req)
             self.tool("submit", **req)
             self.assertEqual(check.call_count, 2)

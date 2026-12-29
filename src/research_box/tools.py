@@ -131,6 +131,8 @@ def action_schema(channel):
         required = ["request_id", *need.split()]
         if channel == "submit":
             required.append("op")
+            props["override_reason"] = dict(type="string", minLength=1, maxLength=500,
+                                             description="建议档明确拒绝后强行写入必填，简述保留依据，不能含敏感材料")
             props["skip_autocheck"] = dict(type="boolean", description="仅建议档明确返回 can_skip=true 后原样续交")
         branches.append(schema(props, required))
         if op in CREATIONS:
@@ -185,7 +187,7 @@ TOOLS = {
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=dict(type="string",description="随文图表或音频的相对路径。"+AUDIO_HINT), raw=dict(type="boolean",description="附件或随文音频按字节分块"),
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
-               '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样仅加 skip_autocheck=true 强行写入。请确认成功回执，无法登记时报告阻塞。'
+               '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样加 skip_autocheck=true，明确拒绝须同时提供 override_reason，检查故障可省略。请确认成功回执，无法登记时报告阻塞。'
                'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'

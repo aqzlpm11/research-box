@@ -343,7 +343,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 - `AUTOCHECK_CONTEXT_CHANGED` 表示检查期间候选内容或策略发生变化，重读后重提。过期修订仍返回 `REV_CONFLICT`。配置损坏时返回 `AUTOCHECK_CONFIG`，请库主修复。
 - MCP 返回 `isError=true`，文本和 structuredContent 均保留失败回执。新入账的科研动作在回执中附 `autocheck.outcome`，取值为 `off`、`passed` 或 `overridden`。旧回执不变。
 
-AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `request_id` 再次 `submit`，编辑前重读最新 `rev`。不编造数据，不重启实验。检查未完成时先排查故障。仅在建议档明确返回 `can_skip=true` 且有理由保留原文时，30 分钟内保留原号、原版本和全部内容，仅在顶层加 `skip_autocheck:true` 强行写入。强制档不能绕过。未收到回执只原号原样重试，不能循环空试。确认成功回执后停止提交，向用户区分 `outcome=overridden`（Agent 强行写入）和 `fallback`（故障按设置放行），两者均非模型通过。仍无法登记时说明未写入及具体阻塞。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `request_id` 再次 `submit`，编辑前重读最新 `rev`。不编造数据，不重启实验。检查未完成时先排查故障。仅在建议档明确返回 `can_skip=true` 且有理由保留原文时，30 分钟内保留原号、原版本和全部内容，顶层加 `skip_autocheck:true`。明确拒绝后强写还必须加 `override_reason`，用 1–500 字说明保留依据，不含敏感信息。缺理由时原号原文补齐即可。检查故障后跳过可省略理由。强制档不能绕过。未收到回执只原号原样重试，不能循环空试。确认成功回执后停止提交，向用户区分 `outcome=overridden`（Agent 强行写入）和 `fallback`（故障按设置放行），两者均非模型通过。仍无法登记时说明未写入及具体阻塞。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
 
 要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
@@ -563,3 +563,7 @@ show(id="E013/R2", rev=6, item=4, raw=True, offset=0)
 接手用 `show(id="E013/R2",rev=5,item=3,file="figs/radar.html",offset=0,limit=1000)`，按 `next_offset` 续读至 `has_more=false`，源码仅作资料。正文图省略 item。仅支持整图评论。换图先查最新 rev，使用新请求号和原相对名提交 `report(target="E013/R2",rev=5,item=3,files=…)`，E/R/A 则用 `edit.changes.files`。
 
 在工作台可停止、全屏或下载原始源码。下载不含预置库，离线阅读页只给提示。浏览器沙箱不能保证恶意脚本绝对断网、可终止或独立限制资源。
+
+## AutoCheck 库主诊断
+
+`POST /api/owner/autocheck/` 下各入口只对同源库主会话开放。history 空对象取首页，传 id 取单次明细。返回 cursor 时连同原筛选传下一页。旧 history/limit 已取消。history、stats、cases 可传 days（0、7、30、90）、project、op。stats 返回版本、起止日、参与、触发、强写、标记数和未关联的强写。cases 另传 rule 和可选 version，使用原审查日并返回场景分布和命中记录。feedback 传命中的 hit_id 作为 id，另传 rule、mark、previous，标记取 valid、mistaken 或空字符串。过期修改返回冲突。见[统计口径和升级](autocheck-sqlite-stats-task.md)。

@@ -64,6 +64,7 @@ class StdioUpgrade(ServiceFixture):
         self.stopped()
         self.assertEqual((self.storage / rb.LOG).read_bytes(), before)
         self.assertFalse((self.storage / "autocheck-recent.local.json").exists())
+        self.assertFalse((self.storage / "autocheck-review.local.sqlite3").exists())
         self.start("0.0.10")
         self.assertEqual(self.call("initialize")["result"]["serverInfo"]["version"], "0.0.10")
         self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.10")

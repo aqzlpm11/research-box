@@ -1,5 +1,5 @@
 import { proposals } from './rule-proposals.js';
-import { reviewHistory } from './review-log.js';
+import { reviewHistory, statistics } from './review-log.js';
 import { $, api, button, bar, dialog, control, choice } from './controls.js';
 
 const modes = {off: '不检查', advisory: '建议', required: '强制', invalid: '配置损坏'};
@@ -304,6 +304,7 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
   const count = document.createElement('strong');
   count.setAttribute('aria-live','polite');
   form.append(count,table);
+  const stats=statistics(table,list,modes);
   const rules = () => [...list.rows].filter(row => !row.classList.contains('pending-delete'))
     .map(row => row.readRule());
   const save = document.createElement('button');
@@ -365,7 +366,14 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     text.rows = 2;
     text.placeholder = '输入规则';
     text.onfocus = () => text.classList.add('expanded');
-    row.insertCell().append(text);
+    const cell=row.insertCell();
+    cell.append(text);
+    row.savedText=rule.text;
+    row.stats=document.createElement('div');
+    row.stats.className='rule-stats';
+    cell.append(row.stats);
+    if(!rule.id)row.stats.textContent='保存后统计';
+    text.addEventListener('input',stats.paint);
     const remove = button('删除', () => {
       if (!rule.id) {row.remove();recount();return;}
       const pending = row.classList.toggle('pending-delete');
@@ -385,6 +393,7 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     }
   }
   policy.rules.forEach(add);
+  stats.refresh();
   recount();
   panel.el.focusRule = id => {
     const row = [...list.children].find(r => r.readRule().id === id);
@@ -406,6 +415,7 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     fallback.checked=saved.fallback_enabled;
     list.replaceChildren();
     saved.rules.forEach(add);
+    stats.refresh();
     $('policy-mode')?.refresh?.(saved);
     recount();
   }

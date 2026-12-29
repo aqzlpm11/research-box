@@ -61,7 +61,7 @@ def main():
                 case.answer = DENY
                 request = dict(case.req, request_id="forced", markdown="# 复核")
                 case.submit("AUTOCHECK_REJECTED", request)
-                case.submit(request=request, skip_autocheck=True)
+                case.submit(request=request, skip_autocheck=True,override_reason="已限定抽样范围")
                 case.post("owner/autocheck/fallback", dict(enabled=True))
                 case.status = 429
                 case.submit(request_id="failure", markdown="# 故障")

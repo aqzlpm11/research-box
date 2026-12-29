@@ -521,9 +521,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/autocheck/history":
                 self.emit(200, review_log.history(data_dir(), req, load))
             elif path == "/api/owner/autocheck/history/limit":
-                with locked():
-                    result = review_log.set_limit(data_dir(), req)
-                self.emit(200, result)
+                raise Rejected("INVALID_FIELD", "审查记录已取消限额，请刷新页面")
+            elif path in ("/api/owner/autocheck/stats", "/api/owner/autocheck/cases", "/api/owner/autocheck/feedback"):
+                self.emit(200, review_log.query(data_dir(), req, load, path.rsplit("/", 1)[1]))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))

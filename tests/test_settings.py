@@ -77,7 +77,8 @@ class SettingsTests(ServiceFixture):
         source.write_bytes(b"preserved")
         self.send("attach", target="E001", rev=1, type="document", name="材料", location=str(source), save=True)
         source.unlink()
-        for name in ("questions.jsonl", ".starter-samples-dismissed", "images/fixture", "autocheck-policy.json"):
+        for name in ("questions.jsonl", ".starter-samples-dismissed", "images/fixture", "autocheck-policy.json",
+                     "autocheck-review.local.sqlite3", "autocheck-recent.local.json"):
             rb.atomic(self.storage / name, "fixture")
         old = self.root / "data"
         self.storage.rename(old)

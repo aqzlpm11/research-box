@@ -28,7 +28,9 @@ pinned-experiments.local.json
 autocheck-policy.json
 autocheck-models.local.json
 autocheck-fallback.local.json
-autocheck-recent.local.json
 autocheck-rule-proposals.local.json
 .autocheck-retries.json
 questions.jsonl
+
+autocheck-review.local.sqlite3*
+autocheck-recent.local.json*

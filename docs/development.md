@@ -17,7 +17,7 @@
 | E、R、A 字段、状态与引用 | `validation.py`、`catalogue.py`、`relations.py` | 规则在服务端定义。界面提示和 MCP 说明与它对齐 |
 | 提交、重试、审查 | `commands.py`、`autocheck.py` | 正式记录统一经过 commit。重放已成功请求不再调用模型 |
 | 规则提案 | `rule_proposals.py`、`rule-proposals.js` | 提案独立保存。库主审批和手动保存共用策略校验。锁内先核对中断决定，再改策略 |
-| 审查记录 | `review_log.py`、`review-log.js` | 仅库主可见。诊断失败不影响入账，放行用已校验事件补齐 |
+| 审查记录 | `review_log.py`、`review_store.py`、`review-log.js` | SQLite 连接、建表、迁移和增量汇总归 review_store，审查语义、核账和筛选归 review_log。仅库主可见。诊断失败不影响入账，放行用已校验事件补齐 |
 | 文件、旧账本、生成副本 | `storage.py`、`history.py`、`projections.py`、`report_files.py` | 已入账事实优先。历史读取不访问导入源，副本冲突不覆盖 |
 | 查询与阅读 | `retrieval.py`、`reader.py`、`reader.js` | MCP 与页面使用相同的编号、修订、报告序号和关系语义 |
 | 工具、传输、库主动作 | `tools.py`、`service.py`、`environment.py` | 两种 MCP 共用分派。库主权限、来源校验、操作确认留在入口 |
