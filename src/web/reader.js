@@ -330,6 +330,19 @@ function renderRelations(s){
       '">'+esc(name)+'</a>'+(state?'<small class="summary">上次登记为'+esc(state)+'</small>':'')+'</td><td>'+esc(labels[edge.kind]+(edge.role?' · '+edge.role:''))+'</td></tr>';
   }).join('')+'</tbody></table></div></details>';
 }
+function attachmentView(entry,id,rev){
+  const file=entry.file;
+  if(!file)return [entry.saved?'已存报告':entry.type==='skill'?'skill':entry.type+' · 仅位置',''];
+  if(!file.available)return ['已存文件缺失或损坏',''];
+  if(!data.web)return ['已保存原件，请回工作台查看或下载',''];
+  const url=esc('/api/attachment?'+new URLSearchParams({id,rev,item:entry.item}));
+  const image=file.mime.startsWith('image/');
+  const preview=image?'<button type="button" aria-label="放大图片"><img loading="lazy" src="'+url+
+    '&amp;preview=1" alt="'+esc(entry.name)+'"></button>':'';
+  const link='<a href="'+url+'" download="'+esc(file.name)+'">下载原件</a>';
+  const status=entry.type==='image'&&!image?'已保存，仅可下载':'已保存';
+  return [status,'<div class="attachment-file illustration">'+preview+link+'</div>'];
+}
 function renderSection(s,focus,guideRev,from,historical){
   const run=s.key.includes('/');
   const sections=[], entries=[], locations=[], meta=[];
@@ -369,13 +382,14 @@ function renderSection(s,focus,guideRev,from,historical){
     text+='<h3>附件 · '+s.attachments.length+' 份</h3>';
     s.attachments.forEach((a,i)=>{
       const fields=[];
+      const [status,controls]=attachmentView(a,s.key,record.rev);
       if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
       if(a.location)fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
       if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
       text+='<details data-item="'+(i+1)+'" id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
-        esc(a.name)+' · '+(a.saved?'已存报告':esc(a.type))+'</summary>'+facts(fields)+
-        (a.saved?'<article class="md">'+renderMarkdown(a.markdown,s.key,false,
-          {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>':'')+'</details>';
+        esc(a.name)+' · '+esc(status)+'</summary>'+facts(fields)+
+        (a.saved&&!a.file?'<article class="md">'+renderMarkdown(a.markdown,s.key,false,
+          {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>':'')+'</details>'+controls;
     });
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';

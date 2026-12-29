@@ -25,7 +25,7 @@ from .environment import check_binding, run_check, web_checks
 from .history import at_revision, load
 from .projections import markdown
 from .reader import public_row, read_document, reader, reader_data, show, starter_records
-from .report_files import MIB, installed
+from .report_files import FORMATS, MIB, installed, mime_type
 from .storage import SAMPLES_DISMISSED, SKILL_FILES, atomic, data_dir, dump, locked, read
 from .tools import TOOLS, dispatch, read_args
 from .validation import Rejected, ensure, parse_json
@@ -318,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def emit(self, status, content=b"", content_type="application/json; charset=utf-8", cookie=False, filename=None):
+    def emit(self, status, content=b"", content_type="application/json; charset=utf-8", cookie=False, filename=None, original=None):
         if isinstance(content, (dict, list)):
             content = dump(content).encode()
         elif isinstance(content, str):
@@ -330,7 +330,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        if filename:
+        if original:
+            self.send_header("Content-Disposition", "attachment; filename=\"download\"; filename*=UTF-8''" + quote(original, safe=""))
+        elif filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         if cookie:
             self.send_header("Set-Cookie", f"{COOKIE}={self.app.owner_cookie}; Path=/; HttpOnly; SameSite=Strict")
@@ -414,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, read(web / file), "text/javascript; charset=utf-8")
             elif path == "/api/data":
                 self.emit(200, reader_data(load()[0], web=True, checks=web_checks()))
-            elif path in ("/api/asset", "/api/document", "/api/image", "/api/file"):
+            elif path in ("/api/asset", "/api/document", "/api/image", "/api/file", "/api/attachment"):
                 args = parse_qs(target.query, keep_blank_values=True)
                 ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
                 fields = {k: v[0] for k, v in args.items()}
@@ -425,6 +427,20 @@ class Handler(BaseHTTPRequestHandler):
                 ensure("rev" in fields and ("image" in fields) == (path == "/api/image") and
                        ("file" in fields) == (path == "/api/file"),
                        "INVALID_FIELD", "请提供修订及对应的图片名")
+                if path == "/api/attachment":
+                    preview = fields.pop("preview", "0")
+                    ensure(preview in ("0", "1") and "item" in fields and
+                           fields.keys() <= {"id", "rev", "project", "item"}, "INVALID_FIELD", "请指定附件编号、修订和序号")
+                    query = read_args("show", fields, {})
+                    file, data = read_document(load()[0], query, download=True)
+                    if preview == "1":
+                        ensure(file["mime"] in FORMATS.values() and
+                               mime_type(data, "item") == file["mime"], "INVALID_FIELD", "仅支持静态图片预览")
+                        self.emit(200, data, file["mime"])
+                    else:
+                        self.emit(200, data, "application/octet-stream", original=file["name"])
+                    return
+                ensure("raw" not in fields, "INVALID_FIELD", "此接口不支持原件参数")
                 query = read_args("show", fields, {})
                 if path == "/api/asset":
                     ensure(set(fields) == {"id", "rev", "project"} and re.fullmatch(r"A[0-9]{3,}", query.id)

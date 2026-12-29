@@ -1,4 +1,5 @@
 """Public records, reports and standalone reader assembly."""
+import base64
 from datetime import datetime
 import re
 
@@ -10,7 +11,7 @@ from .projections import markdown, sealed_page
 from .relations import index
 from .retrieval import experiment_meta
 from .storage import FOLDERS, PIN_FILE, SAMPLES_DISMISSED, data_dir, dump, read
-from .validation import ROLES, ensure, parse_json
+from .validation import ROLES, Rejected, ensure, parse_json
 
 
 def tool_suggestions(box):
@@ -72,8 +73,67 @@ def starter_records(box):
     return rows
 
 
+def public_attachment(entry, number, *, check=True):
+    if entry["type"] == "skill":
+        return dict(entry)
+    result = dict(entry, item=number, saved="file" in entry)
+    if result["saved"]:
+        file = entry["file"]
+        available = True
+        if check:
+            try:
+                report_files.stored(data_dir(), file)
+            except Rejected:
+                available = False
+        result["file"] = dict(name=file["name"], mime=file["mime"], size=file["size"], available=available)
+    return result
+
+
+def read_attachment(section, args, details, metadata, download):
+    items = attachments(section)
+    ensure(1 <= args.item <= len(items), "UNKNOWN_REF", "此修订没有该附件")
+    entry = items[args.item - 1]
+    ensure(not vars(args).keys() & {"image", "file", "limit"}, "INVALID_FIELD", "普通附件不支持随文取图或图表参数")
+    if metadata:
+        return dict(details, item=args.item, attachment=public_attachment(entry, args.item))
+    details.update(public_attachment(entry, args.item, check=False))
+    if "file" not in entry:
+        ensure(not download and not vars(args).keys() & {"offset", "raw"}, "INVALID_FIELD", "此附件仅登记位置")
+        return details
+    ensure(args.rev is not None, "INVALID_FIELD", "请先 show 查询附件清单，再带 rev 和 item 读取原件")
+    file = entry["file"]
+    data = report_files.stored(data_dir(), file)
+    if download:
+        return details["file"], data
+    offset = getattr(args, "offset", 0)
+    raw = getattr(args, "raw", False)
+    if raw:
+        source, size = data, 24 * 1024
+    elif file["mime"] in report_files.FORMATS.values():
+        ensure(not hasattr(args, "offset"), "INVALID_FIELD", "读取图片不支持 offset，按字节读取请加 raw=true")
+        return dict(details, mime=file["mime"]), data
+    else:
+        try:
+            source = data.decode("utf-8")
+        except UnicodeDecodeError:
+            source = None
+        if data.startswith(b"%PDF-") or source is None or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", source):
+            ensure(not hasattr(args, "offset"), "INVALID_FIELD", "二进制附件分块请加 raw=true")
+            return dict(details, next=f'取原件用 show(id="{args.id}",rev={args.rev},item={args.item},raw=true,offset=0)')
+        size = 4096
+    ensure(offset <= len(source), "INVALID_FIELD", "offset 超过附件末尾")
+    chunk = source[offset:offset+size]
+    end = offset + len(chunk)
+    details.update(offset=offset, next_offset=end, total=len(source), has_more=end < len(source))
+    if raw:
+        details["base64"] = base64.b64encode(chunk).decode("ascii")
+    else:
+        details["text"] = chunk
+    return details
+
+
 def public_section(section, legacy=False, reading=False):
-    result = dict(section, attachments=attachments(section))
+    result = dict(section, attachments=[public_attachment(a, i) for i, a in enumerate(attachments(section), 1)])
     revisions = result.pop("_input_revs", {})
     if revisions:
         result["inputs"] = [dict(item, ref_rev=revisions[item["ref"]]) if item.get("ref") in revisions
@@ -87,7 +147,6 @@ def public_section(section, legacy=False, reading=False):
     elif "reports" in result:
         result["reports"] = [{k: v for k, v in r.items() if k != "figures"} for r in section["reports"]]
     if section["key"].startswith("E"):
-        result["attachments"] = [dict(a, item=i, saved=False) for i, a in enumerate(result["attachments"], 1)]
         for number, report in numbered_reports(section):
             entry = result["attachments"][number - 1]
             entry.update(title=report["title"], saved="markdown" in report)
@@ -199,16 +258,16 @@ def sorted_records(box):
     return sorted(by_id, key=lambda r: r.get("updated_at", ""), reverse=True)
 
 
-def read_document(box, args, *, raw=False, include_attachment=False):
+def read_document(box, args, *, raw=False, include_attachment=False, download=False):
     box = at_revision(box, args)
     section = box.sections[args.id]
     row = box.records[args.id.split("/")[0]]
     details = dict(id=args.id, rev=row["rev"], project=row["project"])
     if getattr(args, "item", None):
-        if include_attachment and not any(i == args.item for i, _ in numbered_reports(section)):
-            items = attachments(section)
-            ensure(1 <= args.item <= len(items), "UNKNOWN_REF", "此修订没有该附件")
-            return dict(details, item=args.item, attachment=items[args.item - 1])
+        if not any(i == args.item for i, _ in numbered_reports(section)):
+            return read_attachment(section, args, details, include_attachment, download)
+        ensure(not download and not hasattr(args, "raw") and
+               (hasattr(args, "file") or not hasattr(args, "offset")), "INVALID_FIELD", "报告不支持普通附件取件参数")
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
                        summary=entry.get("summary", ""))

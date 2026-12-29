@@ -226,8 +226,10 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 | `edit` | E、E/R 或 A | `changes` | 直接修订提供的业务字段，包括终态和实际发生时间。保留旧版，无需审批 |
 | `delete` | E、A、R | 无额外字段 | 仅移入回收站。保留编号、运行、引用、资产及外部文件 |
 | `restore` | E、A、R | 无额外字段 | 恢复指定对象，沿用原编号 |
-| `attach` | E、E/R 或 A | `name, type, location, [description], [path]` | 名称至多 80 字。普通类型为 document、report、image、script、other。同一父对象按类型、位置和相对子路径去重 |
+| `attach` | E、E/R 或 A | `name, type, location, [description], [path], [save]` | 名称至多 80 字。普通类型为 document、report、image、script、other。同一父对象按类型、位置和相对子路径去重 |
 | `report` | E 或 E/R | `[item], [title], [location], [save], [summary], [markdown], [images]` | 新增需要标题和位置或正文。带 item 修订同一条，使用当前父记录 rev。普通 attach 不能当作已存报告修改 |
+
+**普通附件。** 普通 `attach` 默认只登记位置。获准保存原件时才加 `save:true`，`location` 须为服务本机可读的单文件绝对路径，最大 16 MiB。确认文件可留存且不含凭据或敏感原始数据。先 `show(id)` 查看 `attachments`。有 `file` 的普通附件用 `show(id="E013/R2",rev=5,item=3)` 取图或读 UTF-8 文本。文本每页最多 4096 字符，按 `next_offset` 传下一页的 `offset`。取任意原件用 `show(id="E013/R2",rev=5,item=3,raw=true,offset=0)`，程序逐块解码 `base64` 后依次拼接，每块最多 24 KiB，按字节续读至 `has_more=false`。始终固定编号、修订和序号。只拿到元数据时不声称已读内容，不执行附件。 仅位置时 `saved=false`。已存原件缺失或损坏时 `file.available=false`，不回读源地址。补存和回退边界见[附件说明](attachments.md)。
 
 **报告和图片。** `show(id)` 返回 E/R 的附件目录，`item` 从 1 起并计入普通附件，`saved` 表示报告是否保存了正文。`show(id,item,rev)` 按版本取该报告。`show(id,rev,image)` 读取自身插图，读报告图另加 `item`。两种传输都返回文本和一张 MCP 原生图片，结构化结果不含图片字节。
 

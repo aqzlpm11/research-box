@@ -550,7 +550,11 @@ class LineQuestions(ServiceFixture):
         response = self.harness.request("GET", "/api/document?id=E001/R1&item=2&rev=4")
         self.assertEqual(response[0], 200)
         self.assertEqual(json.loads(response[2])["attachment"]["name"], "参数")
-        self.assertTrue(self.harness.tool_call("show", dict(id=self.run_id, item=2, rev=4))[1])
+        args = dict(id=self.run_id, item=2, rev=4)
+        info = self.tool("show", **args)
+        self.assertEqual((info["name"], info["location"], info["saved"]), ("参数", "lab:/exports", False))
+        self.assertFalse(info.keys() & {"file", "text", "base64", "markdown"})
+        self.assertTrue(self.harness.tool_call("show", dict(args, raw=True))[1])
 
     def test_isolation(self):
         self.harness.owner("project",project="乙")

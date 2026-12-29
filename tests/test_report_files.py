@@ -12,6 +12,161 @@ from .service_fixture import ServiceFixture
 
 
 class ReportTests(ServiceFixture):
+    def test_supplement_attachment(self):
+        self.open_project()
+        h = self.harness
+        asset = self.environment()["ref"]
+        h.owner("attach_skill", target=asset, rev=1, name="测试", location="https://example.invalid/demo.git")
+        path = self.workspace / "test.txt"
+        req = dict(target=asset, name="手册", type="document", location=str(path), path="docs")
+        with patch("src.research_box.report_files.local_file", side_effect=AssertionError):
+            self.send("attach", rev=2, description="旧说明", **req)
+            self.send("attach", rev=3, save=False, **dict(req, location="remote:/path"))
+        path.write_bytes(b"original")
+        self.reject("INVALID_FIELD", op="attach", rev=4, save=True, description="不同", **req)
+        receipt = self.send("attach", rev=4, save=True, **req)
+        self.assertEqual((receipt["item"], receipt["saved"]), (2, True))
+        self.reject("DUPLICATE", op="attach", rev=5, save=True, **req)
+        h.owner("withdraw_skill", target=asset, rev=5, item=1)
+        path.write_bytes(b"changed")
+        def read(rev, item):
+            return h.tool_ok("show", dict(id=asset, rev=rev, item=item))[0]
+        self.assertFalse(read(4, 2)["saved"])
+        self.assertEqual(read(5, 2)["text"], "original")
+        self.assertEqual(read(6, 1)["description"], "旧说明")
+        self.assertFalse(read(6, 2)["saved"])
+        self.assertEqual(h.tool_ok("show", dict(id=asset))[0]["attachments"][0]["item"], 1)
+        self.send("delete", target=asset, rev=6)
+        self.assertEqual(read(7, 1)["text"], "original")
+        self.send("restore", target=asset, rev=7)
+        self.assertEqual(read(8, 1)["text"], "original")
+
+    def test_attachment_guardrails(self):
+        self.open_project()
+        self.send("experiment", project=self.project, title="实验")
+        path = self.workspace / "x.html"
+        data = b"<script>alert(1)</script>"
+        path.write_bytes(data)
+        req = dict(op="attach", rev=1, name="测试", type="image", location=str(path), target="E001", save=True)
+        for value in (None, 1, "true"):
+            self.reject("INVALID_FIELD", **dict(req, save=value))
+        for loc in (self.workspace, "https://example.invalid/test", "relative"):
+            self.reject("INVALID_FIELD", **dict(req, location=str(loc)))
+        self.reject("FORBIDDEN", **dict(req, location=str(self.storage / rb.LOG)))
+        with patch.dict(os.environ, RESEARCH_BOX_IMPORT_DIR=str(self.root)):
+            self.reject("FORBIDDEN", **req)
+        with patch("src.research_box.report_files.IMAGE_LIMIT", 2):
+            self.reject("INVALID_FIELD", **req)
+        with patch("src.research_box.report_files.stat.S_ISLNK", return_value=True):
+            self.reject("INVALID_FIELD", **req)
+        with patch("src.research_box.commands.atomic", side_effect=OSError):
+            self.assertTrue(self.harness.tool_call("submit", dict(req, request_id="failed"))[1])
+        h = self.harness
+        result = h.tool_ok("submit", dict(req, request_id="ok"))[0]
+        self.assertIn("仅可下载", result["warning"])
+        url = "/api/attachment?id=E001&rev=2&item=1"
+        self.assertNotEqual(h.request("GET", url+"&preview=1")[0], 200)
+        blob, = (self.storage / "images").iterdir()
+        blob.write_bytes(b"x"*len(data))
+        self.reject("STORE_CONFLICT", **dict(req, rev=2, type="other"))
+        for missing in (False, True):
+            if missing:
+                blob.unlink()
+            self.assertFalse(h.tool_ok("show", dict(id="E001"))[0]["attachments"][0]["file"]["available"])
+            self.assertTrue(h.tool_call("show", dict(id="E001", item=1, rev=2))[1])
+            self.assertNotEqual(h.request("GET", url)[0], 200)
+
+    def test_attachment_handoff(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# 实验")
+        run = self.send("run", inputs=[self.environment()], target="E001", rev=1, markdown="# 运行")["id"]
+        source = self.workspace / "source"
+        source.mkdir()
+        png = self.fixture_image(source / "原 图.png", "blue")
+        csv = ("数据,测试\r\n" * 1300).encode()
+        pdf = b"%PDF-" + bytes(range(256))*225
+        files = {"原 图.png": png, "表.csv": csv, "文档.pdf": pdf, "空.txt": b""}
+        self.send("report", target=run, rev=2, title="文章", markdown="# 不串件")
+        h = self.harness
+        self.copy_runtime()
+
+        def stdio(name, args):
+            msg = dict(jsonrpc="2.0", method="tools/call", id=1, params=dict(name=name, arguments=args))
+            proc = subprocess.run([sys.executable, "-B", str(self.root / "service.py"), "--stdio"],
+                                  input=rb.dump(msg)+"\n", cwd=self.workspace, encoding="utf-8",
+                                  capture_output=True, check=True, timeout=20)
+            return json.loads(proc.stdout)["result"]
+
+        for i, (name, content) in enumerate(files.items(), 2):
+            path = source / name
+            path.write_bytes(content)
+            req = dict(op="attach", target=run, rev=i+1, name=name, type="other", location=str(path),
+                       save=True, request_id=f"file{i}")
+            result = stdio("submit", req)["structuredContent"] if i == 2 else h.tool_ok("submit", req)[0]
+            self.assertEqual((result["saved"], result["item"], result["rev"]), (True, i, i+2))
+        h.close()
+        self.thread.join(timeout=3)
+        shutil.rmtree(source)
+        self.start_server()
+        h = self.harness
+        self.assertEqual(h.tool_ok("submit", req)[0], result)
+        self.assertTrue(h.tool_call("submit", dict(req, save=False))[1])
+        directory = h.tool_ok("show", dict(id=run))[0]
+        self.assertNotIn("digest", rb.dump(directory))
+        self.assertNotIn("base64", rb.dump(directory))
+        self.assertEqual(directory, stdio("show", dict(id=run))["structuredContent"])
+        for show in (lambda args: h.rpc("tools/call", dict(name="show", arguments=args))["result"],
+                     lambda args: stdio("show", args)):
+            def page(item, **kwargs):
+                return show(dict(id=run, rev=7, item=item, **kwargs))
+            self.assertEqual(base64.b64decode(page(2)["content"][1]["data"]), png)
+            self.assertIn("raw", page(4)["structuredContent"]["next"])
+            for item, raw, expected in [(3, False, csv), (4, True, pdf), (2, True, png), (5, True, b"")]:
+                data, offset = b"", 0
+                while True:
+                    block = page(item, raw=raw, offset=offset)["structuredContent"]
+                    self.assertEqual(block["offset"], offset)
+                    data += base64.b64decode(block["base64"]) if raw else block["text"].encode()
+                    if not block["has_more"]:
+                        break
+                    self.assertGreater(block["next_offset"], offset)
+                    offset = block["next_offset"]
+                self.assertEqual(data, expected)
+        for extra in [dict(item=2), dict(item=3, rev=7, offset=99999), dict(item=2, rev=7, offset=-1),
+                      dict(item=2, rev=7, raw=1), dict(item=2, rev=7, file="a"), dict(item=1, raw=True, rev=7),
+                      dict(item=2, rev=7, image="test"), dict(item=3, rev=7, project="别处"),
+                      dict(item=4, rev=7, limit=1), dict(item=2, rev=3), dict(item=10, rev=7)]:
+            self.assertTrue(h.tool_call("show", dict(id=run, **extra))[1], extra)
+        self.assertEqual(h.tool_ok("show", dict(id=run, item=1))[0]["markdown"], "# 不串件")
+        for item, original in enumerate(files.values(), 2):
+            url = f"/api/attachment?id=E001%2FR1&rev=7&item={item}"
+            status, headers, payload = h.request("GET", url, binary=True)
+            self.assertEqual((status, payload), (200, original))
+            self.assertIn("filename*=", dict(headers)["Content-Disposition"])
+            self.assertEqual(h.request("GET", url+"&preview=1")[0] == 200, item == 2)
+            for suffix in ("&path=x", "&preview=2", "&item=1", "&raw=true"):
+                self.assertNotEqual(h.request("GET", url+suffix)[0], 200)
+
+    def test_moved_attachment(self):
+        self.open_project()
+        for title in ("实验", "新归属"):
+            self.send("experiment", project=self.project, title=title)
+        first = self.send("run", inputs=[self.environment()], target="E001", rev=1, title="运行")["id"]
+        path = self.workspace / "figure.png"
+        self.fixture_image(path, "green")
+        self.send("report", target=first, rev=2, title="图文", markdown="![图](figure.png)", images={path.name: str(path)})
+        self.send("attach", target=first, rev=3, name="图片", type="image", save=True, location=str(path))
+        self.assertEqual(len(list((self.storage / "images").iterdir())), 1)
+        path.unlink()
+        new = self.send("edit", target=first, rev=4, changes=dict(parent="E002", parent_rev=1))["id"]
+        self.send("delete", target=new, rev=2)
+        self.send("restore", target=new, rev=3)
+        for key, rev in [(first, 4), (new, 2), (new, 3), (new, 4)]:
+            args = dict(id=key, rev=rev)
+            attachment = self.harness.tool_ok("show", dict(args, item=2, raw=True))[0]
+            report = self.harness.rpc("tools/call", dict(name="show", arguments=dict(args, item=1, image=path.name)))
+            self.assertEqual(report["result"]["content"][1]["data"], attachment["base64"])
+
     def test_report_references(self):
         self.open_project()
         h = self.harness

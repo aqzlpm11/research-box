@@ -387,6 +387,39 @@ class AutoCheckTests(ServiceFixture):
         self.assertNotIn(str(path), rb.dump(self.calls))
         self.assertFalse(rb.load()[0].sections["E001"].get("reports"))
 
+    def test_attachment_review(self):
+        self.submit()
+        self.mode()
+        self.answer = DENY
+        path = self.workspace / "private.txt"
+        path.write_bytes(b"private payload")
+        req = dict(op="attach", request_id="attachment", target="E001", rev=1, type="document",
+                   location=str(path), name="文档", save=True)
+        self.submit("AUTOCHECK_REJECTED", req)
+        path.write_bytes(b"changed payload")
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.assertFalse((self.base/"images").exists())
+        receipt = self.submit(request=req, skip_autocheck=True)
+        self.assertEqual(receipt["autocheck"]["outcome"], "overridden")
+        self.answer = ALLOW
+        self.hold.set()
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(self.submit, "AUTOCHECK_CONTEXT_CHANGED", dict(req, request_id="next", rev=2, type="other"))
+            for _ in range(300):
+                if not self.hold.is_set():
+                    break
+                Event().wait(0.01)
+            self.assertFalse(self.hold.is_set())
+            path.write_bytes(b"another payload")
+            self.release.set()
+            future.result()
+        self.totals(3, 2)
+        blob, = (self.base/"images").iterdir()
+        self.assertEqual(blob.read_bytes(), b"changed payload")
+        for text in (rb.dump(self.calls), rb.read(self.base/review_log.FILE)):
+            for private in (path.name, blob.name, "payload"):
+                self.assertNotIn(private, text)
+
     def test_t08_stdio(self):
         self.submit()
         self.req = dict(op="edit", request_id="edit", target="E001", rev=1, changes=dict(markdown="复核内容"))

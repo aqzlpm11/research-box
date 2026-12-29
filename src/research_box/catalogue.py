@@ -88,6 +88,16 @@ def change_attachment(section, req):
                "INVALID_FIELD", "子路径必须为相对路径且不能包含 ..", field="path")
         if path.parts:
             entry["path"] = path.as_posix()
+    if req.get("save"):
+        matches = [(i, old) for i, old in enumerate(items, 1)
+                   if all(old.get(k) == entry.get(k) for k in ("type", "location", "path"))]
+        if matches:
+            i, old = matches[0]
+            ensure(len(matches) == 1 and "file" not in old and old["name"] == entry["name"]
+                   and i not in dict(numbered_reports(section)), "DUPLICATE", "该附件已登记", item=i)
+            ensure("description" not in entry or entry["description"] == old.get("description"),
+                   "INVALID_FIELD", "补存不能更改附件说明，请核对原条目", item=i)
+            return i
     for i, old in enumerate(items, 1):
         if i == number:
             ensure(old != entry, "DUPLICATE", "Skill 未变化", item=i)

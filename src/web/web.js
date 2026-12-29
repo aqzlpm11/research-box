@@ -287,7 +287,7 @@ function detail(record) {
   } else if (record.id.startsWith('E')) {
     for (const section of record.sections) {
       for (const entry of section.attachments || []) {
-        if (!entry.saved) continue;
+        if (!entry.saved || entry.file) continue;
         const host = $(section.key + '-report-' + entry.item);
         const controls = bar();
         controls.append(button('编辑报告', () => editRecord(record, section, false, entry)),

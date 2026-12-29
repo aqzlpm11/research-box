@@ -76,6 +76,8 @@ def markdown(row, focus=None, *, legacy=None):
                 lines.extend(("", r["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
         for item in s.get("attachments", []):
             lines.extend(("", "### " + literal(item["name"]) + " · " + item["type"], ""))
+            if "file" in item:
+                lines.append("- 已保存原件，请回工作台查看或下载")
             for key, label in (("description", "说明"), ("location", "位置"), ("path", "子目录")):
                 if key in item:
                     lines.append(f"- {label}：" + literal(item[key]))

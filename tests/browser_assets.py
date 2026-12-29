@@ -53,6 +53,34 @@ def open_offline(cli, html, target):
             worker.join()
 
 
+def check_attachments(case, cli, tmp):
+    from hashlib import sha256
+    run = "E001/R1"
+    rev = case.harness.tool_ok("show", dict(id=run))[0]["rev"]
+    rev = case.send("attach", rev=rev, target=run, name="索引", type="document", location="lab:/note")["rev"]
+    files = {"原 图.png": case.fixture_image(case.workspace/"原 图.png", "green"),
+             "样本 表.csv": "测试,数据".encode(), "附件.pdf": b"%PDF-"+bytes(range(256))*250,
+             "fake.html": b"<script>window.executed=true</script>", "fake.svg": b"<svg onload='window.executed=true'/>",
+             "missing.txt": b"removed"}
+    for name, data in files.items():
+        source = case.workspace / name
+        source.write_bytes(data)
+        kind = "image" if name.startswith("fake") else "report" if name.endswith(".pdf") else "other"
+        rev = case.send("attach", target=run, rev=rev, name=name, type=kind, location=str(source), save=True)["rev"]
+        source.rename(source.with_suffix(source.suffix+".bak"))
+    case.send("report", target=run, rev=rev, title="保留文章", markdown="# 正常报告")
+    missing = case.storage/"images"/sha256(files.pop("missing.txt")).hexdigest()
+    missing.write_bytes(b"corrupt")
+    shutil.copyfile(Path(__file__).with_name("attachments.browser.js"), Path(tmp)/"attachments.js")
+    cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/{run}")
+    cli("run-code", "--filename=attachments.js")
+    for i, data in enumerate(files.values()):
+        assert (Path(tmp)/f"attachment-{i}").read_bytes() == data
+    open_offline(cli, (case.storage/"index.html").read_text(encoding="utf8"), run)
+    cli("run-code", "--filename=attachments.js")
+    print("Attachment preview, original bytes and offline hints passed")
+
+
 def main():
     executable = shutil.which("playwright-cli")
     if not executable:
@@ -92,6 +120,7 @@ def main():
                 cli("run-code", "--filename=offline.js")
                 print("Asset preview, trash and restore passed")
                 check_order(case, cli, tmp)
+                check_attachments(case, cli, tmp)
             finally:
                 cli("close")
         finally:

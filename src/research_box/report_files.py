@@ -89,6 +89,17 @@ def mime_type(content, field):
         raise Rejected("INVALID_FIELD", "需要可解码的静态 PNG、JPEG 或 WebP，最多 2400 万像素", field=field) from None
 
 
+def prepare_attachment(storage, location):
+    path = Path(location)
+    data = local_file(path, IMAGE_LIMIT, "location", storage)
+    try:
+        mime = mime_type(data, "location")
+    except Rejected:
+        mime = "application/octet-stream"
+    digest = hashlib.sha256(data).hexdigest()
+    return dict(name=path.name, size=len(data), mime=mime, digest=digest), {digest: data}
+
+
 def nodes(text):
     if "![" not in text:
         return {}
@@ -135,10 +146,12 @@ def stored(storage, item):
         path = blob_path(storage, item["digest"])
         if path.is_file() and path.stat().st_size <= IMAGE_LIMIT:
             data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() == item["digest"]:
+            if len(data) == item.get("size", len(data)) and hashlib.sha256(data).hexdigest() == item["digest"]:
                 return data
     except OSError:
         pass
+    if "name" in item:
+        raise Rejected("UNKNOWN_REF", "已存文件缺失或损坏", field="item")
     if item.get("type"):
         raise Rejected("UNKNOWN_REF", "已存数据缺失或损坏：" + item["path"], field="file")
     raise Rejected("UNKNOWN_REF", "已存图片缺失或损坏：" + item["path"], field="image")

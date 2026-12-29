@@ -1,7 +1,9 @@
 """Read-only ledger replay and revision lookup."""
+import re
+
 from . import settings
 from .admission import require
-from .catalogue import Box, report_at
+from .catalogue import Box, attachments, report_at
 from .projections import inspect_page, legacy_view, projection
 from .relations import references
 from .storage import FOLDERS, FORMAT, LOG, check_legacy, checksum, data_dir, read
@@ -128,6 +130,8 @@ def load(until=None, *, storage=None, on_bypass=None):
                               ok=True, request_id=key[1])
                 if "document" in event:
                     apply_document(box, result, event)
+                if "attachment_file" in event or (req["op"] == "attach" and req.get("save")):
+                    apply_attachment(box, result, event)
                 require(result == event["receipt"], "回执不匹配")
                 receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
                 box.requests[key] = (req, receipt)
@@ -190,6 +194,23 @@ def attach_source(box, event, result):
 def document_target(box, receipt, op):
     section = box.sections[receipt["id"]]
     return report_at(section, receipt["item"]) if op == "report" else section
+
+
+def apply_attachment(box, receipt, event):
+    from .report_files import FORMATS, IMAGE_LIMIT
+    req, file = event["request"], event["attachment_file"]
+    require(req["op"] == "attach" and req.get("save") is True
+            and set(file) == {"name", "size", "digest", "mime"}
+            and type(file["size"]) is int and 0 <= file["size"] <= IMAGE_LIMIT
+            and isinstance(file["name"], str) and file["name"]
+            and isinstance(file["digest"], str) and re.fullmatch("[a-f0-9]{64}", file["digest"])
+            and (file["mime"] in FORMATS.values() or file["mime"] == "application/octet-stream"),
+            "附件原件描述无效")
+    entry = attachments(box.sections[receipt["id"]])[receipt["item"] - 1]
+    entry["file"] = file
+    receipt["saved"] = True
+    if entry["type"] == "image" and file["mime"] not in FORMATS.values():
+        receipt["warning"] = "已保存，仅可下载"
 
 
 def apply_document(box, receipt, event):

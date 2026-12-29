@@ -6,7 +6,7 @@ import re
 from . import autocheck, report_files, review_log
 from .admission import WRITABLE_STATES, require
 from .catalogue import deletion, value
-from .history import apply_document, attach_source, document_target, load, record_revision
+from .history import apply_attachment, apply_document, attach_source, document_target, load, record_revision
 from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
 from .reader import read_pins, reader
 from .relations import references
@@ -96,7 +96,10 @@ def _prepare_files(box, result, event, previous_text):
     op = req["op"]
     fields = req["changes"] if op == "edit" else req
     blobs = {}
-    if op in ("experiment", "asset", "run", "update", "edit", "report") and (
+    if op == "attach" and req.get("save"):
+        event["attachment_file"], blobs = report_files.prepare_attachment(data_dir(), req["location"])
+        apply_attachment(box, result, event)
+    elif op in ("experiment", "asset", "run", "update", "edit", "report") and (
             fields.get("save") or fields.keys() & {"images", "files", "markdown"}):
         doc = document_target(box, result, op)
         if op in ("run", "report"):
@@ -109,7 +112,7 @@ def _prepare_files(box, result, event, previous_text):
         path = report_files.blob_path(data_dir(), digest)
         if path.exists():
             ensure(path.stat().st_size == len(content) and path.read_bytes() == content,
-                   "STORE_CONFLICT", "已有同名图片损坏，请检查备份")
+                   "STORE_CONFLICT", "已有同名文件损坏，请检查备份")
     return blobs
 
 
@@ -212,7 +215,8 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt):
     if review:
         record = box.records[result["id"].split("/")[0]]
         decision = autocheck.admit(data_dir(), atomic, key, req, record["project"],
-                                   box.sections[result["id"]], prior, event.get("document"), skip, reviewed, box.records, attempt)
+                                   box.sections[result["id"]], prior, event.get("document") or event.get("attachment_file"),
+                                   skip, reviewed, box.records, attempt)
         if isinstance(decision, autocheck.Review):
             return decision
         event["autocheck"] = decision

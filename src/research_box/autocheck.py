@@ -563,7 +563,7 @@ def material(req, project, section, prior, document):
     if op in ("report", "attach") and "location" in fields:
         fields.pop("location")
         fields["has_location"] = True
-    if changes.get("save"):
+    if op == "report" and changes.get("save"):
         fields["markdown"] = document["markdown"]
     for figure in (document or {}).get("figures", []):
         key = "files" if figure.get("type") else "images"

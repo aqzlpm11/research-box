@@ -73,6 +73,10 @@ class SettingsTests(ServiceFixture):
     def test_migrate_preserves_library(self):
         self.open_project()
         self.send("experiment", project=self.project, markdown="# 可恢复")
+        source = self.workspace / "saved.txt"
+        source.write_bytes(b"preserved")
+        self.send("attach", target="E001", rev=1, type="document", name="材料", location=str(source), save=True)
+        source.unlink()
         for name in ("questions.jsonl", ".starter-samples-dismissed", "images/fixture", "autocheck-policy.json"):
             rb.atomic(self.storage / name, "fixture")
         old = self.root / "data"
@@ -86,6 +90,7 @@ class SettingsTests(ServiceFixture):
         for name, content in before.items():
             self.assertEqual((self.storage / name).read_bytes(), content)
             self.assertEqual((old / name).read_bytes(), content)
+        self.assertEqual(self.harness.tool_ok("show", dict(id="E001", rev=2, item=1))[0]["text"], "preserved")
         self.assertFalse((self.storage / ".rb.lock").exists())
         self.assertIn("已存在", self.command("migrate-data", ok=False))
         rb.atomic(old / rb.LOG, "changed")

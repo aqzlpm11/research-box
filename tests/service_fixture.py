@@ -58,7 +58,7 @@ class Harness:
     def __init__(self, server):
         self.server = server
 
-    def request(self, method, path, body=None, headers=None):
+    def request(self, method, path, body=None, headers=None, *, binary=False):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             payload = None
@@ -71,7 +71,7 @@ class Harness:
             conn.request(method, path, body=payload, headers=req_headers)
             resp = conn.getresponse()
             raw = resp.read()
-            return resp.status, resp.getheaders(), raw.decode("utf-8", "replace")
+            return resp.status, resp.getheaders(), raw if binary else raw.decode("utf-8", "replace")
         finally:
             conn.close()
 

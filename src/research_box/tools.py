@@ -39,6 +39,7 @@ def describe(box):
     run = actions["submit"]["run"]
     run["usage"] = "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
+    actions["submit"]["attach"]["usage"] = "默认仅位置。save:true 保存获准的本机绝对路径单文件，最大 16 MiB，同一普通附件可补存。用 show(id,rev,item) 读取。"
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
                                             "修订带 item 和最新 rev，只提交变化。images 将正文相对图名映射到本机绝对路径。")
     for op in ("delete", "restore"):
@@ -49,7 +50,7 @@ def describe(box):
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
     return dict(version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="comment", project="项目名", needs_reply=true)，按 id 读讨论，按原 rev 核对后用 reply 回复。',
-                show="先读 id 查看 attachments。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
+                show="先读 id 查看 attachments。普通文件带 rev 和 item 取图或分页读文本，raw=true 按字节取原件，按 next_offset 续读。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
                 listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
                              input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
@@ -91,7 +92,7 @@ def action_schema(channel):
     branches = []
     inputs = dict(type="array", items=schema(dict(role=dict(type="string", enum=ROLES),
                   ref=TEXT, detail=TEXT, guide_rev=POSITIVE), ["role"]))
-    typed = dict(parent_rev=POSITIVE, parent=dict(type="string", pattern="^E[0-9]{3,}$"), item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="仅本次从本机绝对路径导入 Markdown 及目录内插图"),
+    typed = dict(parent_rev=POSITIVE, parent=dict(type="string", pattern="^E[0-9]{3,}$"), item=POSITIVE, policy_rev=POSITIVE, rule_id=dict(type="string", pattern="^AC[0-9]{2,6}$"), save=dict(type="boolean", description="attach 保存本机单文件，report 导入本机 Markdown 及随文文件"),
                  files=dict(type="object", minProperties=1, additionalProperties=TEXT,
                             description="正文相对 图名.插件名.json到本机绝对路径的映射"),
                  images=dict(type="object", minProperties=1, additionalProperties=TEXT,
@@ -163,12 +164,12 @@ TOOLS = {
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}',
-             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT,
+    "show": ('读原文和图片清单，可带 project 校验归属。item 指定报告或附件。普通文件用 id、rev、item 读图片或 UTF-8 文本（每次 4096 字符），raw=true 分块取 Base64（每次 24 KiB 原始字节）。按 next_offset 续读。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}',
+             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=TEXT, raw=dict(type="boolean"),
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样仅加 skip_autocheck=true 强行写入。请确认成功回执，无法登记时报告阻塞。'
-               'delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
@@ -188,8 +189,11 @@ def read_args(name, args, defaults):
         ensure(set(args) <= {"id", "query", "status"} and args.get("status") not in ("待处理", "已撤下"),
                "INVALID_FIELD", '查询问题请指定 kind="question"')
     if name == "show":
-        ensure(not ("image" in args and "file" in args) and
-               ("file" in args or not args.keys() & {"offset", "limit"}), "INVALID_FIELD", "请检查取图或取数参数")
+        ordinary = "item" in args and "rev" in args and not args.keys() & {"image", "file"}
+        ensure(not ("image" in args and "file" in args) and ("raw" not in args or ordinary)
+               and ("limit" not in args or "file" in args)
+               and ("offset" not in args or ordinary or "file" in args),
+               "INVALID_FIELD", "请检查附件、取图或取数参数")
     props = TOOLS[name][1]["properties"]
     ensure(set(args) <= props.keys(), "INVALID_FIELD", "存在未开放的查询字段")
     ensure(set(TOOLS[name][1]["required"]) <= args.keys(), "INVALID_FIELD", "缺少查询字段")

@@ -34,7 +34,7 @@ SCHEMAS = {
         "update": ("target rev", "markdown images files state result handoff inputs method body"),
         "handoff": ("target rev handoff", ""),
         "report": ("target rev", "item title location summary save markdown images files"),
-        "attach": ("target rev name type location", "description path"),
+        "attach": ("target rev name type location", "description path save"),
     },
     "suggest": {"suggest": ("problem example proposal", "rule_id policy_rev")},
     "owner": {
