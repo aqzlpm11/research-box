@@ -152,7 +152,7 @@ export function installQuestions() {
       }
       for (const media of doc.querySelectorAll('.chart[data-path],.illustration[data-path]')) {
         if (media.pick) continue;
-        media.pick=questionButton(()=>picking(pickingNow===media?null:media));
+        media.pick=questionButton(()=>media.dataset.plugin==="html"?mediaComment(media):picking(pickingNow===media?null:media));
         media.whole=button('评论整图',()=>mediaComment(media));
         media.whole.hidden=true;
         const frame=document.createElement('span');

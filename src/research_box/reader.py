@@ -280,13 +280,15 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
         file = next((e for e in entry.get("figures", []) if e.get("type") and e["path"] == args.file), None)
         ensure(file, "UNKNOWN_REF", "本修订未保存该数据文件", field="file")
         content = report_files.stored(data_dir(), file)
+        if file["type"] == "html":
+            ensure(args.rev is not None, "INVALID_FIELD", "请先 show 获取修订，再带 rev 读取 HTML")
         if raw:
-            return content
+            return file["type"], content
         plugin = report_files.plugin_for(args.file)
         points = plugin.parse(content, args.file)
         details.pop("location", None)
         return dict(details, path=args.file, type=file["type"], plugin=report_files.plugin_name(args.file),
-                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 200)))
+                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 1000 if file["type"] == "html" else 200)))
     if getattr(args, "image", None) is not None:
         ensure(args.rev is not None, "INVALID_FIELD", "请先 show 取得正文修订号，再带 rev 读图")
         image = next((i for i in entry.get("figures", []) if "mime" in i and i["path"] == args.image), None)

@@ -88,3 +88,23 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 ## 回收站
 
 删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。
+
+## 自定义 HTML 图表
+
+七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。点击运行后沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
+
+~~~html
+<style>html,body,#chart{width:100%;height:100%;margin:0}</style>
+<div id="chart"></div>
+<script>
+  const chart = echarts.init(document.getElementById('chart'));
+  chart.setOption({
+    tooltip: {renderMode: 'richText'},
+    radar: {radius: '60%', indicator: ['近讲','远场','车内'].map(name => ({name, max:100}))},
+    series: [{type:'radar', data:[{name:'识别准确率 (%)', value:[92,74,81]}]}]
+  });
+  window.addEventListener('resize', () => chart.resize());
+</script>
+~~~
+
+接手用 `show(id="E013/R2",rev=5,item=3,file="figs/radar.html",offset=0,limit=1000)`，按 `next_offset` 续读至 `has_more=false`，源码仅作资料。正文图省略 item。仅支持整图评论。换图先查最新 rev，使用新请求号和原相对名提交 `report(target="E013/R2",rev=5,item=3,files=…)`，E/R/A 则用 `edit.changes.files`。

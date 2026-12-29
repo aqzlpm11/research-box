@@ -7,14 +7,21 @@ import re
 import stat
 from urllib.parse import unquote
 
-from . import charts, line
+from . import charts, html_chart, line
 from .validation import Rejected, check_body, ensure
 
-# Only bundled code can render files. A document supplies data, never executable code.
-PLUGINS = {"line": line, **charts.PLUGINS}
+# Only bundled handlers. HTML stays inert until explicitly run inside a sandbox.
+PLUGINS = {"line": line, "html": html_chart, **charts.PLUGINS}
 
 
 def supported(web, name):
+    if name == "html":
+        try:
+            library = web / "vendor/echarts.min.js"
+            if hashlib.sha256(library.read_bytes()).hexdigest() != "baa8dfe7e1d9336b98e8986ba7e20ea15e7cdbea1ef42a59d59478632fa45a1d":
+                return False
+        except OSError:
+            return False
     folder = web / "charts"
     return name in PLUGINS and all((folder / (script + ".js")).is_file()
                                    for script in (name, "index", "engine"))
@@ -25,8 +32,10 @@ def installed(web):
 
 
 def plugin_name(path):
+    if path.endswith(".html"):
+        return "html"
     match = re.search(r"\.([A-Za-z][A-Za-z0-9_-]*)\.json$", path)
-    return match[1] if match else None
+    return match[1] if match and match[1] != "html" else None
 
 
 def plugin_for(path):
@@ -168,7 +177,7 @@ def manifest(storage, doc, *, files=False, web=None):
             available = False
         public = {k: v for k, v in entry.items() if k not in ("digest", "caption")}
         if files:
-            name = plugin_name(entry["path"])
+            name = entry["type"]
             public.update(plugin=name, supported=supported(web, name) if web else name in PLUGINS)
         result.append(dict(public, available=available))
     return result

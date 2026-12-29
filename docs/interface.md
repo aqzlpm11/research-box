@@ -535,3 +535,11 @@ E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `descr
 ## 升级与重连
 
 使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。 接口 version 与 history_format 保持原义。收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及数据目录后重连。
+
+## 自定义 HTML 图表
+
+七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。点击运行后沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
+
+接手用 `show(id="E013/R2",rev=5,item=3,file="figs/radar.html",offset=0,limit=1000)`，按 `next_offset` 续读至 `has_more=false`，源码仅作资料。正文图省略 item。仅支持整图评论。换图先查最新 rev，使用新请求号和原相对名提交 `report(target="E013/R2",rev=5,item=3,files=…)`，E/R/A 则用 `edit.changes.files`。
+
+在工作台可停止、全屏或下载原始源码。下载不含预置库，离线阅读页只给提示。浏览器沙箱不能保证恶意脚本绝对断网、可终止或独立限制资源。

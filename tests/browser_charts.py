@@ -33,6 +33,73 @@ def dense(case):
               markdown="# 密集图表\n\n"+"\n\n".join(f"![{k}]({k})" for k in files))
 
 
+def sandbox(case, cli, output):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    hits = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+        do_POST = do_GET
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as receiver:
+        thread = Thread(target=receiver.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{receiver.server_port}/probe"
+            source = """<!doctype html><html><head><style>body{background:yellow}</style></head>
+<body><button id="count" onclick="this.textContent=++window.counter">0</button>
+<button id="navigate" onclick="location.href='URL/self'">navigate</button>
+<form action="URL/form"><button>send</button></form>
+<img src="URL/image"><iframe src="URL/sub"></iframe><script src="URL/script"></script>
+<script>
+window.counter=0;
+const chart=echarts.version;
+const checks=[()=>parent.document,()=>document.cookie,()=>localStorage,()=>frameElement.ownerDocument,()=>eval('1')];
+window.denied=checks.map(fn=>{try{fn();return false}catch{return true}});
+fetch('URL/request').catch(()=>{});
+document.forms[0].submit();
+window.blocked=!open('URL/popup');
+try{top.location='URL/top'}catch{}
+</script></body></html>""".replace("URL", url)
+            files = {"custom.html":source, "radar.html":case.tool("describe")["plugins"]["html"]["single"],
+                     "bad.html":"<script>throw Error('fixture')</script>"}
+            paths = {}
+            for key, text in files.items():
+                file = case.workspace/key
+                file.write_bytes(text.encode())
+                paths[key] = str(file)
+            case.send("report", target="E002", rev=1, title="脚本隔离", files=paths,
+                      markdown="\n\n".join(f"![{k}]({k})" for k in files))
+            shutil.copyfile(Path(__file__).with_name("html.browser.js"), output/"html.js")
+            cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/E002")
+            cli("run-code", "--filename=html.js")
+            case.assertEqual((output/"radar.html").read_bytes(), files["radar.html"].encode())
+            case.assertEqual(case.inbox(target="E002")[0]["anchor"]["path"], "radar.html")
+            case.send("report", target="E002", item=1, rev=2, markdown="图表已移除")
+            (output/"old.js").write_text("""async page=>{
+              await page.reload();
+              await page.locator('.q-changed').click({timeout:6000});
+              await page.getByText('查看原版',{exact:true}).first().click({timeout:6000});
+              const old=page.locator('dialog[open] [data-path="radar.html"]').last();
+              await old.getByText('运行图表').click({timeout:6000});
+              const canvas=old.frameLocator('iframe').locator('canvas');
+              await canvas.waitFor({timeout:6000});
+              if(!await canvas.evaluate(()=>echarts.getInstanceByDom(document.querySelector('#chart'))
+                  .getOption().series[0].data[0].value.join()==='92,74,81'))throw Error('history');
+            }""",encoding="utf8")
+            cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/E002")
+            cli("run-code", "--filename=old.js")
+            print("HTML sandbox, original bytes and historical chart passed")
+        finally:
+            receiver.shutdown()
+            thread.join()
+            case.assertEqual(hits, [])
+
+
 def main():
     executable = shutil.which("playwright-cli")
     if not executable:
@@ -76,6 +143,7 @@ def verify(executable, browser_env):
             case.assertEqual((output/"saved.pie.json").read_bytes(), (case.workspace/"pieces.pie.json").read_bytes())
             comments = case.inbox(target="E002")
             case.assertEqual(sorted(q["anchor"]["index"] for q in comments), [0, 17, 47])
+            sandbox(case, cli, output)
         finally:
             cli("close")
     finally:

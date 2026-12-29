@@ -387,6 +387,23 @@ class AutoCheckTests(ServiceFixture):
         self.assertNotIn(str(path), rb.dump(self.calls))
         self.assertFalse(rb.load()[0].sections["E001"].get("reports"))
 
+    def test_html_review(self):
+        self.submit()
+        self.mode()
+        self.answer = DENY
+        path = self.workspace / "chart.html"
+        req = dict(op="report", request_id="html", target="E001", rev=1, title="图表",
+                   markdown="![例](chart.html)",files={"chart.html":str(path)})
+        path.write_bytes(b"<script>const private_value=45</script>")
+        self.submit("AUTOCHECK_REJECTED", req)
+        path.write_bytes(b"<script>const private_value=46</script>")
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.assertFalse((self.base/"images").exists())
+        self.submit(request=req, skip_autocheck=True)
+        self.totals(2,2)
+        for data in (rb.dump(self.calls),rb.read(self.base/review_log.FILE),rb.read(self.base/rb.LOG)):
+            self.assertNotIn("private_value",data)
+
     def test_attachment_review(self):
         self.submit()
         self.mode()

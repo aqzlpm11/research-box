@@ -451,7 +451,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = read_document(load()[0], query, raw=path == "/api/file",
                                           include_attachment=path == "/api/document")
                 if path == "/api/file":
-                    self.emit(200, result, "application/json", filename=quote(fields["file"].split("/")[-1]))
+                    kind, content = result
+                    name = fields["file"].split("/")[-1]
+                    if kind == "html":
+                        self.emit(200, content, "application/octet-stream", original=name)
+                    else:
+                        self.emit(200, content, "application/json", filename=quote(name))
                 elif path == "/api/image":
                     meta, content = result
                     self.emit(200, content, meta["mime"])
@@ -476,6 +481,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, markdown({"rev": 1} | record), "text/plain; charset=utf-8")
             else:
                 self.emit(404, {"ok": False, "error": {"code": "UNKNOWN_REF", "message": "页面不存在"}})
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # The reader may stop an in-flight file download when leaving the page.
+            self.close_connection = True
         except (ValueError, OSError) as exc:
             self.fail(exc)
 

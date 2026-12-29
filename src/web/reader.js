@@ -68,7 +68,7 @@ function illustration(token,doc){
     if(!data.web || !file?.available) return fallback;
     const params=new URLSearchParams({id:doc.id,rev:doc.rev,file:path});
     if(doc.item)params.set('item',doc.item);
-    if(missing) return fallback+' <a download href="'+esc('/api/file?'+params)+'">下载原始数据</a>';
+    if(missing) return fallback+' <a download href="'+esc('/api/file?'+params)+'">'+(name==='html'?'下载源码':'下载原始数据')+'</a>';
     return '<span class="chart" data-anchor-kind="'+esc(data.plugins[name])+'" data-plugin="'+esc(name)+'" data-title="'+title+'" data-path="'+esc(path)+'" data-src="'+
       esc('/api/file?'+params)+'">'+title+' · 读取图表…</span>';
   }

@@ -80,14 +80,14 @@ class LineQuestions(ServiceFixture):
 
     def test_chart_discovery_and_inline(self):
         plugins = self.tool("describe")["plugins"]
-        self.assertEqual(plugins.keys(), {"bar", "scatter", "heatmap", "histogram", "pie", "boxplot", "line"})
+        self.assertEqual(plugins.keys(), {"html", "bar", "scatter", "heatmap", "histogram", "pie", "boxplot", "line"})
         self.assertEqual(plugins, self.stdio("describe")["plugins"])
         files = {}
         docs = []
         for name, info in plugins.items():
             path = info["markdown"].split("(")[-1][:-1]
             file = self.source/path
-            file.write_bytes(rb.dump(info["single"]).encode())
+            file.write_bytes((info["single"] if name=="html" else rb.dump(info["single"])).encode())
             files[path] = str(file)
             docs.append(info["markdown"])
         req = dict(markdown="# 混排示例\n\n" + "\n\n".join(docs), files=files)
@@ -96,11 +96,80 @@ class LineQuestions(ServiceFixture):
         self.stdio("submit", op="run", request_id="examples", target="E002", rev=1,
                    inputs=[dict(role="环境", ref="A002")], **req)
         for key in ("E002", "A002", "E002/R1"):
-            self.assertEqual(len(self.tool(id=key)["files"]), 7)
+            self.assertEqual(len(self.tool(id=key)["files"]), 8)
+
+    def test_html_history(self):
+        info = self.stdio("describe")["plugins"]["html"]
+        self.assertEqual(info, self.tool("describe")["plugins"]["html"])
+        path = "figs/radar.html"
+        example = (self.old_root/"examples/charts"/path).read_text(encoding="utf8")
+        self.assertEqual(example, info["single"])
+        self.assertIn(example.strip(), (self.old_root/"skills/research-box/SKILL.md").read_text(encoding="utf8"))
+        source = self.source/path
+        text = example+"<!--"+("中文🙂\r\n"*310)+"-->"
+        source.write_bytes(text.encode())
+        req = dict(op="report", target=self.run_id, request_id="radar", title="雷达", rev=3,
+                   markdown=info["markdown"], files={path:str(source)})
+        receipt = self.stdio("submit", **req)
+        self.assertEqual(receipt["item"], 2)
+        anchor=dict(kind="chart",path=path)
+        args=dict(self.req,item=2,rev=4,anchor=anchor)
+        self.post(status=400,**dict(args,anchor=dict(anchor,series="x",index=0)))
+        self.post(**args)
+        self.tool("reply",project=self.project,id=self.inbox()[0]["id"],request_id="reply-html",text="已核对")
+        self.send("report", target=self.run_id, item=2, rev=4, markdown=info["markdown"]+"\n说明")
+        source.write_bytes(b"<p>changed</p>")
+        self.send("report", target=self.run_id, item=2, rev=5, files=req["files"])
+        self.send("report", target=self.run_id, item=2, rev=6, markdown="删除引用")
+        self.assertTrue(self.inbox()[0]["replaced"])
+        self.harness.close()
+        self.thread.join(timeout=3)
+        shutil.rmtree(self.source)
+        self.start_server()
+        self.assertEqual(self.tool("submit", **req), receipt)
+        where = dict(id=self.run_id,item=2,file=path)
+        self.assertTrue(self.harness.tool_call("show",where)[1])
+        self.assertTrue(self.harness.tool_call("show",dict(where,rev=7))[1])
+        self.assertEqual(self.tool(**where,rev=6)["text"],"<p>changed</p>")
+        first = self.tool(**where,rev=4)
+        self.assertEqual(first["next_offset"],1000)
+        self.assertEqual(first["total"],len(text))
+        for read in (self.stdio,self.tool):
+            chunks = [read("show",**where,rev=5,offset=i,limit=820)["text"] for i in range(0,len(text)+820,820)]
+            self.assertEqual("".join(chunks),text)
+            self.assertEqual(chunks[-1],"")
+        url = "/api/file?id=E001/R1&rev=4&item=2&file=figs%2Fradar.html"
+        status,headers,raw=self.harness.request("GET",url,binary=True)
+        self.assertEqual((status,raw),(200,text.encode()))
+        self.assertEqual(dict(headers)["Content-Type"],"application/octet-stream")
+        self.assertIn("attachment",dict(headers)["Content-Disposition"])
+        self.assertEqual(dict(headers)["X-Content-Type-Options"],"nosniff")
+        for data in (rb.dump(self.tool(id=self.run_id,rev=4,item=2)),rb.read(self.storage/rb.LOG),
+                     rb.read(self.storage/"index.html"),self.harness.request("GET","/api/data")[2]):
+            self.assertNotIn("echarts.init(",data)
+        library=self.root/"src/web/vendor/echarts.min.js"
+        library.write_bytes(b"other")
+        self.assertNotIn("html",self.tool("describe")["plugins"])
+        self.assertEqual(self.harness.request("GET",url,binary=True)[2],text.encode())
+        (self.storage/"images"/hashlib.sha256(text.encode()).hexdigest()).write_bytes(b"bad")
+        self.assertNotEqual(self.harness.request("GET",url)[0],200)
+
+    def test_html_invalid(self):
+        src=self.source/"test.html"
+        for data in (b"",b" ",b"nul\0",b"\xff",b"a"*(16*1024*1024+1)):
+            src.write_bytes(data)
+            self.reject("INVALID_FIELD",op="report",target=self.run_id,rev=3,title="非法",
+                        markdown="![例](test.html)", files={"test.html":str(src)})
+        src.write_bytes(b"ok")
+        for key, field in (("test.html.json","files"), ("test.html","images")):
+            self.reject("INVALID_FIELD",op="report",target=self.run_id,rev=3,title="非法",
+                        markdown=f"![例]({key})", **{field:{key:str(src)}})
 
     def test_chart_pages_and_history(self):
         folder, where = self.mixed()
         files = self.tool(**where)["files"]
+        self.assertEqual(len(files), 8)
+        files = [f for f in files if f["type"] != "html"]
         self.assertEqual(len(files), 7)
         self.assertNotIn("S3", rb.dump(files))
         self.assertNotIn("91.2", rb.dump(files))

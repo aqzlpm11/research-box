@@ -25,26 +25,35 @@ const loadChart = new ResizeObserver(entries => {
     }
     const abort=new AbortController();
     host.disposeChart=()=>abort.abort();
-    const file=fetch(host.dataset.src,{signal:abort.signal}).then(response=>{
-      if (!response.ok) throw Error();
-      return response.json();
-    });
     const current=()=>!abort.signal.aborted && host.isConnected &&
       host.dataset.src===src && host.dataset.plugin===plugin;
-    Promise.all([loadEngine(), file, import("./"+plugin+".js"), import("./engine.js")])
-      .then(([,data,{create},{mountChart}])=>{
-        if(current())mountChart(host,data,create(data));
-      }).catch(()=>{
+    function unavailable(){
         if(!current())return;
         host.disposeChart?.();
         const link=document.createElement('a');
         link.href=src;
         link.download=host.dataset.path.split('/').pop();
-        link.textContent='下载原始数据';
+        link.textContent=plugin==='html'?'下载源码':'下载原始数据';
         host.replaceChildren(host.dataset.title+(window.echarts ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
-      });
+    }
+    if(plugin==='html'){
+      import('./html.js').then(({mountHTML})=>{if(current())mountHTML(host);}).catch(unavailable);
+      continue;
+    }
+    const file=fetch(host.dataset.src,{signal:abort.signal}).then(response=>{
+      if (!response.ok) throw Error();
+      return response.json();
+    });
+    Promise.all([loadEngine(), file, import("./"+plugin+".js"), import("./engine.js")])
+      .then(([,data,{create},{mountChart}])=>{
+        if(current())mountChart(host,data,create(data));
+      }).catch(unavailable);
   }
 });
+document.addEventListener('toggle',event=>{
+  if(event.target.matches('details:not([open]),dialog:not([open])'))
+    for(const host of event.target.querySelectorAll('.chart[data-plugin="html"]'))host.stopHTML?.();
+},true);
 new MutationObserver(records=>{
   function visit(nodes, handle) {
     for (const node of nodes) {
