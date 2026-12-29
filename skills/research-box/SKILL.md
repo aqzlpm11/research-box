@@ -31,7 +31,13 @@ description: 在已连接 Research Box MCP 的工作区检索已有研究、登�
 
 饼图用 `![样本构成](figs/composition.pie.json)`，文件如 `{"categories":["近讲","远场","车内"],"series":{"样本数":[45,30,25]}}`。只交一个系列的非负原值，类别唯一且等长，合计有限且大于零。不要把不同模型的独立评分拼成百分比。零值保留在表格中，可在表格评论。
 
-按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
+先查 `describe.plugins.chart`。新图用 `![训练对照](figs/training.chart.json)` 和 `files` 映射到获准导入的本机绝对路径。单图也用 `plots` 数组，每项平铺 `type`、可选 `title` 和对应插件字段。单图、训练联动、混排分别参考 `single`、`multiple`、`mixed`。写明证据来源、单位、观察和不确定性。按类型保留缺测，不补零。旧图保留原后缀和路径。
+
+`columns` 限定最多列数。默认独立，`sharex:true` 要求横轴名和单位相同。line 与 scatter 按实测横坐标，bar、boxplot 与 heatmap 按同序类别，histogram 按相同桶界，pie 独立。悬停或左右键对齐，框选、水平平移和 Home 同步横轴。显式 null 表示缺失，没有对应采样点显示未采样。
+
+`show(id="E001",rev=2,file="figs/training.chart.json")` 取概览。加 `plot=1,offset=1,limit=1` 取第二张图的第二条原始数据。报告还需原 `item`。评论按原修订、`anchor.path` 和 `anchor.plot` 读取，用 `offset=anchor.index` 和系列名或列下标定位。整组不带 plot，子图整体仅带 plot。修改前查最新 rev，新请求号，正文用 edit.changes.files，报告用原 item 和 files。
+
+旧格式兼容。按 `图名.插件名.json` 选择已支持的插件。缺失时说明所缺名称，不写 HTML。用 `line` 画折线，在 Markdown 写 `![验证集 Loss](figs/valid.line.json)`。用 `files` 把该相对名映射到获准读取的本机绝对路径，整篇报告用 `save:true` 时无需映射。只交实测数据，注明来源运行、抽样方法和可比性。只有截图时仍用 `images`，不要猜数值。可只保留一个系列，缺测断线用 null。x、y 写轴名，smooth 可选（0–0.99，默认 0），平滑只影响显示。
 
 ```json
 {"x":"step","y":"Loss","series":{"基线":[[0,2.4],[500,1.25]],"增强":[[0,2.38],[400,1.32]]}}
@@ -109,7 +115,9 @@ show(id="E013/R2", rev=6, item=4, raw=True, offset=0)
 
 ## 自定义 HTML 图表
 
-七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。点击运行后沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
+默认手动运行。库主可在「设置 → 阅读与图表」开启可见时自动运行，历史原版仍需点击。仅在信任来源时开启，沙箱不能限制任意脚本的资源消耗。图表文件不能自行开启自动模式。使用容器宽度、窄屏单列和 resize 适配，避免固定超宽布局、内部滚动和滚轮缩放。
+
+七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
 
 ~~~html
 <style>html,body,#chart{width:100%;height:100%;margin:0}</style>

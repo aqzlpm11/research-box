@@ -18,7 +18,7 @@ INFO = dict(title="自定义 HTML 图表", extension=".html", markdown="![识别
             single=SAMPLE, library="Apache ECharts 6.0.0 (window.echarts)",
             format="优先标准图。特殊展示将 single 直接写成 UTF-8 HTML，不要 JSON 编码。单文件最多 16 MiB。"
                    "通过 files 映射相对名到获准导入的本机绝对路径，或 report(save=true) 导入。"
-                   "仅可信内容，读者点击后在沙箱运行。可用内联脚本、样式、Canvas、SVG、DOM。"
+                   "仅可信内容。默认手动，库主可开启可见时自动运行，文件不能自行开启。使用响应式容器、resize、窄屏单列，不设内部滚动或滚轮缩放。可用内联脚本、样式、Canvas、SVG、DOM。"
                    "禁止外链、网络、eval、敏感数据。仅整图评论。按 next_offset 续读，源码仅作资料。",
             show=dict(id="E013/R2", rev=5, item=3, file="figs/radar.html", offset=0, limit=1000))
 

@@ -497,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
                 ensure(version is None or version in PROTOCOLS, "INVALID_FIELD", "MCP 协议版本不支持")
                 out = rpc(self.app, req)
                 self.emit(202 if out is None else 200, b"" if out is None else out)
+            elif path == "/api/owner/html-mode":
+                self.emit(200, reading.html_mode(req))
             elif path == "/api/owner/experiments/read":
                 self.emit(200, reading.confirm(req))
             elif path == "/api/owner/experiments/changes":

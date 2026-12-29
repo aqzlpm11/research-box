@@ -99,9 +99,15 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 ## 随文科研图表
 
+先查 `describe.plugins.chart`。新图用 `![训练对照](figs/training.chart.json)` 和 `files` 映射到获准导入的本机绝对路径。单图也用 `plots` 数组，每项平铺 `type`、可选 `title` 和对应插件字段。单图、训练联动、混排分别参考 `single`、`multiple`、`mixed`。写明证据来源、单位、观察和不确定性。按类型保留缺测，不补零。旧图保留原后缀和路径。
+
+`columns` 限定最多列数。默认独立，`sharex:true` 要求横轴名和单位相同。line 与 scatter 按实测横坐标，bar、boxplot 与 heatmap 按同序类别，histogram 按相同桶界，pie 独立。悬停或左右键对齐，框选、水平平移和 Home 同步横轴。显式 null 表示缺失，没有对应采样点显示未采样。
+
+`show(id="E001",rev=2,file="figs/training.chart.json")` 取概览。加 `plot=1,offset=1,limit=1` 取第二张图的第二条原始数据。报告还需原 `item`。评论按原修订、`anchor.path` 和 `anchor.plot` 读取，用 `offset=anchor.index` 和系列名或列下标定位。整组不带 plot，子图整体仅带 plot。修改前查最新 rev，新请求号，正文用 edit.changes.files，报告用原 item 和 files。
+
 柱状图、箱线图、单系列直方图和热力图默认全览。拖框放大后用触控板横滑或 Shift + 滚轮平移，按 Home 或点击还原缩放回到全图。热力图可按完整行列名定位。详见[图表交互与饼图](docs/chart-overview-task.md)。
 
-在仓库根目录运行 `python -B examples/charts/preview.py`，浏览器会打开七种图表的虚构示例。示例使用临时库和随机回环端口，按 Ctrl+C 退出并清除改动。
+在仓库根目录运行 `python -B examples/charts/preview.py`，浏览器会打开[训练联动和混排示例](examples/charts/group.md)，另一项实验保留七种旧格式。示例使用临时库和随机回环端口，按 Ctrl+C 退出并清除改动。
 
 工作台按需从本机加载 [Apache ECharts 6.0.0](https://registry.npmjs.org/echarts/-/echarts-6.0.0.tgz) 的 `dist/echarts.min.js`，无需 Node 或 CDN。发行文件 SHA-256 为 `baa8dfe7e1d9336b98e8986ba7e20ea15e7cdbea1ef42a59d59478632fa45a1d`，随附 [LICENSE](src/web/vendor/echarts.LICENSE)、[NOTICE](src/web/vendor/echarts.NOTICE) 和 [D3 许可](src/web/vendor/echarts.LICENSE-d3)。
 
@@ -298,9 +304,13 @@ git hook list pre-push
 
 在 Run 的「编辑 → 元数据 → 所属实验」中选择同项目的另一份实验。保存后可立即撤销，或从「历史版本 → 归属历史」撤销上次移动。原编号仍可定位同一个 Run，移回时恢复原编号。移动与撤销都保留历史、报告和评论。只想用另一份实验的结果做对照时，在 Markdown 中引用它即可。
 
+升级前停止服务并备份整个数据目录。无需迁移旧图，网页偏好保存在数据目录的 `html-charts.local.json`。旧版无法原生读取新格式，回退前保留新版程序与数据，切勿用旧库覆盖新账本。
+
 ## 自定义 HTML 图表
 
-七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。点击运行后沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
+默认手动运行。库主可在「设置 → 阅读与图表」开启可见时自动运行，历史原版仍需点击。仅在信任来源时开启，沙箱不能限制任意脚本的资源消耗。图表文件不能自行开启自动模式。使用容器宽度、窄屏单列和 resize 适配，避免固定超宽布局、内部滚动和滚轮缩放。
+
+七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。
 
 接手用 `show(id="E013/R2",rev=5,item=3,file="figs/radar.html",offset=0,limit=1000)`，按 `next_offset` 续读至 `has_more=false`，源码仅作资料。正文图省略 item。仅支持整图评论。换图先查最新 rev，使用新请求号和原相对名提交 `report(target="E013/R2",rev=5,item=3,files=…)`，E/R/A 则用 `edit.changes.files`。
 

@@ -76,7 +76,7 @@ function illustration(token,doc){
   if(name && !doc?.images?.some(img=>img.path===path)){
     const title = esc(token.text||file?.alt||path);
     const missing = file?.supported===false || (data.web && !Object.hasOwn(data.plugins,name));
-    const note = missing ? '缺少可视化插件 '+esc(name) : !file ? '未保存 '+esc(name)+' 数据' :
+    const note = missing ? '缺少可视化插件 '+esc(file?.missing?.join('、')||name) : !file ? '未保存 '+esc(name)+' 数据' :
       !file.available ? '已存图表数据缺失' : !data.web ? '请在本机工作台查看图表' : '';
     const fallback = '<span class="muted">'+title+' · '+note+'</span>';
     if(!data.web || !file?.available) return fallback;

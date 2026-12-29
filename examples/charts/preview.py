@@ -20,8 +20,14 @@ def main():
             server.app.tool("submit", dict(
                 op="experiment", project=project, request_id="example",
                 markdown=(folder / "report.md").read_text(encoding="utf8"),
-                files={p.relative_to(folder).as_posix(): str(p) for p in (folder / "figs").glob("*.json")}))
-            url = f"http://127.0.0.1:{server.server_port}/#records/E001"
+                files={p.relative_to(folder).as_posix(): str(p) for p in (folder / "figs").iterdir()
+                       if p.name=="radar.html" or p.suffix==".json" and not p.name.endswith(".chart.json")}))
+            server.app.tool("submit", dict(
+                op="experiment", project=project, request_id="groups",
+                markdown=(folder / "group.md").read_text(encoding="utf8"),
+                files={p.relative_to(folder).as_posix(): str(p) for p in (folder / "figs").iterdir()
+                       if p.name.endswith((".chart.json", ".html"))}))
+            url = f"http://127.0.0.1:{server.server_port}/#records/E002"
             print(url, "临时库，按 Ctrl+C 结束并清除示例改动", flush=True)
             if "--no-open" not in sys.argv:
                 webbrowser.open(url)

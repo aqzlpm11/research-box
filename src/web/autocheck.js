@@ -16,7 +16,7 @@ function settings(index = 0, rule, openProposals=false) {
   tabs.setAttribute('role', 'navigation');
   tabs.setAttribute('aria-label', '设置分类');
   panel.body.append(tabs);
-  const panes = ['连接 Agent', '模型配置', 'AutoCheck 规则', 'AutoCheck 记录'].map((title, i) => {
+  const panes = ['连接 Agent', '模型配置', 'AutoCheck 规则', 'AutoCheck 记录', '阅读与图表'].map((title, i) => {
     tabs.append(button(title, () => selectPage(i)));
     const pane = document.createElement('section');
     pane.className = 'settings-pane';
@@ -35,6 +35,11 @@ function settings(index = 0, rule, openProposals=false) {
       tabs.children[i].setAttribute('aria-pressed', String(i === page));
     });
     if (page===3) loadHistory();
+    if (page===4&&!panes[4].loading) {
+      panes[4].loading=true;
+      import('./charts/html.js').then(mod=>mod.htmlSettings(panes[4]))
+        .catch(()=>panes[4].append('缺少 HTML 阅读模块'));
+    }
     panel.el.rule = id;
     if (id) panel.el.focusRule?.(id);
   }

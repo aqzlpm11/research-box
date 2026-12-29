@@ -190,7 +190,7 @@ export function installQuestions() {
   function description(q) {
     const a=q.anchor;
     return [q.target || q.page, q.current_target && '现为 '+q.current_target, q.item && '附件 '+q.item, q.rev && 'rev '+q.rev,
-      a.title || a.label, a.kind==='image' && a.x!=null && Math.round(a.x*100)+'% / '+Math.round(a.y*100)+'%', a.quote, q.chart_value, a.kind==='line' && a.series && (a.series+' · '+a.axis+' '+a.x+' · '+(a.metric||'值')+' '+a.value)]
+      a.title || a.label, a.plot!==undefined && '子图 '+(a.plot+1), a.kind==='image' && a.x!=null && Math.round(a.x*100)+'% / '+Math.round(a.y*100)+'%', a.quote, q.chart_value, a.kind==='line' && a.series && (a.series+' · '+a.axis+' '+a.x+' · '+(a.metric||'值')+' '+a.value)]
       .filter(Boolean).join(' · ');
   }
   function paragraph(parent,text) {
@@ -201,7 +201,7 @@ export function installQuestions() {
     floating.hidden=true;
     const panel=dialog('评论');
     paragraph(panel.body,description(draft));
-    if (describeHit && draft.anchor.index!==undefined) paragraph(panel.body,describeHit(draft.anchor));
+    if (describeHit && (draft.anchor.index!==undefined||draft.anchor.plot!==undefined)) paragraph(panel.body,describeHit(draft.anchor));
     const form=document.createElement('form');
     panel.body.append(form);
     const series = hits.length && choice(form,'选择采样点','point',['整图',...hits.map(describeHit || (p=>p.series+' · '+p.value))]);

@@ -307,15 +307,16 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
             details.update(path=args.file, type="audio", alt=file.get("alt",""))
             return read_audio(args, details, content, file["mime"])
         ensure(not hasattr(args, "raw"), "INVALID_FIELD", "图表不支持 raw")
-        if file["type"] == "html":
-            ensure(args.rev is not None, "INVALID_FIELD", "请先 show 获取修订，再带 rev 读取 HTML")
+        if file["type"] in ("html","chart"):
+            ensure(args.rev is not None, "INVALID_FIELD", "请先 show 获取修订，再带 rev 读取图表")
         if raw:
             return file["type"], content
         plugin = report_files.plugin_for(args.file)
         points = plugin.parse(content, args.file)
         details.pop("location", None)
         return dict(details, path=args.file, type=file["type"], plugin=report_files.plugin_name(args.file),
-                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 1000 if file["type"] == "html" else 200)))
+                    **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 1000 if file["type"] == "html" else 200),
+                                  **({"plot":args.plot} if hasattr(args,"plot") else {})))
     if getattr(args, "image", None) is not None:
         ensure(args.rev is not None, "INVALID_FIELD", "请先 show 取得正文修订号，再带 rev 读图")
         image = next((i for i in entry.get("figures", []) if "mime" in i and not i.get("type") and i["path"] == args.image), None)

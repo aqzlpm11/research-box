@@ -18,10 +18,13 @@ class Chart:
                          markdown=f"![{title}](figs/demo.{name}.json)", single=example)
 
     def parse(self, content, path):
+        return self.validate(decode_chart(content, path), path)
+
+
+    def validate(self, data, path):
         def valid(condition, message):
             ensure(condition, "INVALID_FIELD", f"{path} · {message}", field="files." + path)
 
-        data = decode_chart(content, path)
         kind = self.name
         if kind == "heatmap":
             keys = {"rows", "columns", "values"}

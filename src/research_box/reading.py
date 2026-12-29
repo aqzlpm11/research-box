@@ -15,23 +15,43 @@ def valid(key, rev):
     return isinstance(key, str) and re.fullmatch(r"E(?!000$)(?:[0-9]{3}|[1-9][0-9]{3,})", key) and type(rev) is int and rev > 0
 
 
-def preferences(box):
-    path = data_dir()/FILE
+def local_json(name, default, error):
+    path = data_dir()/name
     try:
         if path.is_symlink() or path.resolve()!=path:
             raise ValueError
         info = path.lstat()
         if info.st_nlink!=1 or getattr(info,"st_file_attributes",0)&0x400 or not path.is_file():
             raise ValueError
-        marks = parse_json(read(path))
-        if isinstance(marks,dict) and all(valid(key,rev) and (key,rev) in box.revisions
-                                          for key,rev in marks.items()):
-            return marks
+        return parse_json(read(path))
     except FileNotFoundError:
-        return {}
+        return default
     except (OSError,ValueError,RecursionError,RuntimeError):
-        pass
-    raise Rejected("STORE_CONFLICT",ERROR)
+        raise Rejected("STORE_CONFLICT",error) from None
+
+
+def preferences(box):
+    marks = local_json(FILE, {}, ERROR)
+    ensure(isinstance(marks,dict) and all(valid(key,rev) and (key,rev) in box.revisions
+                                          for key,rev in marks.items()), "STORE_CONFLICT", ERROR)
+    return marks
+
+
+def html_mode(req):
+    name = "html-charts.local.json"
+    error = "HTML 运行设置异常，已退回手动运行。请核对 "+name
+    ensure(req=={} or isinstance(req,dict) and set(req)=={"auto"} and type(req["auto"]) is bool,
+           "INVALID_FIELD","请选择 HTML 图表运行方式")
+    with locked():
+        saved = local_json(name, {"auto":False}, error)
+        ensure(isinstance(saved,dict) and set(saved)=={"auto"} and type(saved["auto"]) is bool,
+               "STORE_CONFLICT",error)
+        if req:
+            try:
+                atomic(data_dir()/name,dump(req))
+            except OSError:
+                raise Rejected("STORE_CONFLICT","设置未保存，请检查数据目录") from None
+        return req or saved
 
 
 def confirm(req):

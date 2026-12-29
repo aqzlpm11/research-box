@@ -1,8 +1,19 @@
+export const label='散点图';
 import {numeric,style} from './engine.js';
 
 export function create(data){
   const {series,x='X',y='Y'}=data;
+  const byX=new Map();
   return {
+    readAt(v,step,b){
+      if(!byX.size)for(const [name,points] of Object.entries(series))points.forEach(([value],index)=>{
+        if(!byX.has(value))byX.set(value,[]);
+        byX.get(value).push({series:name,index});
+      });
+      const hits=(byX.get(step)||[]).filter(h=>v.groups.some(s=>s.name===h.series));
+      v.show(hits.length?hits.slice(0,10).map(h=>this.describe(h).join(' · ')):[x+' '+step+' · 未采样'],v.px(step),b);
+      return hits;
+    },
     x,y,zoom:'xy',candidates:true,
     describe({series:name,index:i}){
       const p=series[name][i];

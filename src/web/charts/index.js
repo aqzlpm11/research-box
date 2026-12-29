@@ -4,13 +4,19 @@ function loadEngine() {
     const script = document.createElement('script');
     script.src = '/echarts.min.js';
     script.onload = () => window.echarts?.version === '6.0.0' ? resolve() : reject();
-    script.onerror = () => reject();
+    script.onerror = () => {engine=null;reject();};
     document.head.append(script);
   });
   return engine;
 }
 
 // Closed reports do not fetch plugin data.
+const near=new IntersectionObserver(entries=>{
+  for(const entry of entries)if(entry.isIntersecting&&entry.target.isConnected){
+    near.unobserve(entry.target);
+    loadChart.observe(entry.target);
+  }
+},{rootMargin:'300px'});
 const loadChart = new ResizeObserver(entries => {
   for (const entry of entries) {
     const host = entry.target;
@@ -34,7 +40,7 @@ const loadChart = new ResizeObserver(entries => {
         link.href=src;
         link.download=host.dataset.path.split('/').pop();
         link.textContent=plugin==='html'?'下载源码':'下载原始数据';
-        host.replaceChildren(host.dataset.title+(window.echarts ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
+        host.replaceChildren(host.dataset.title+(window.echarts||plugin==='html' ? ' · 图表不可用 ' : ' · ECharts 加载失败 '),link);
     }
     if(plugin==='html'){
       import('./html.js').then(({mountHTML})=>{if(current())mountHTML(host);}).catch(unavailable);
@@ -45,8 +51,10 @@ const loadChart = new ResizeObserver(entries => {
       return response.json();
     });
     Promise.all([loadEngine(), file, import("./"+plugin+".js"), import("./engine.js")])
-      .then(([,data,{create},{mountChart}])=>{
-        if(current())mountChart(host,data,create(data));
+      .then(([,data,module,{mountChart}])=>{
+        if(!current())return;
+        if(module.mountGroup)return module.mountGroup(host,data,mountChart,current);
+        mountChart(host,data,module.create(data));
       }).catch(unavailable);
   }
 });
@@ -65,12 +73,13 @@ new MutationObserver(records=>{
   for (const record of records) {
     visit(record.removedNodes, host=>{
       if (host.isConnected) return;
+      near.unobserve(host);
       loadChart.unobserve(host);
       host.disposeChart?.();
       delete host.dataset.loaded;
     });
     visit(record.addedNodes, host=>{
-      if (host.isConnected && !host.dataset.loaded) loadChart.observe(host);
+      if (host.isConnected && !host.dataset.loaded) (host.dataset.plugin==='chart'?near:loadChart).observe(host);
     });
   }
 }).observe(document.body,{childList:true,subtree:true});

@@ -1,3 +1,4 @@
+export const label='饼图';
 export function create({categories,series,x,y}){
   const [name,values]=Object.entries(series)[0];
   const total=values.reduce((a,b)=>a+b,0);

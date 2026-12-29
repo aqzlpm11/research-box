@@ -14,7 +14,7 @@ from .validation import Rejected, ensure, number, parse_json, positive, short
 HISTORY = "questions.jsonl"
 KINDS = {"text": {"quote", "prefix", "suffix", "repeated"}, "field": {"label", "quote", "row"},
          "page": {"label", "quote"}, "audio": {"path", "title"}, "image": {"path", "x", "y", "title"},
-         "chart": {"path", "title", "series", "index", "column"},
+         "chart": {"plot", "path", "title", "series", "index", "column"},
          "line": {"path", "title", "series", "axis", "metric", "x", "value"}}
 
 
@@ -54,7 +54,7 @@ def validate_anchor(anchor, section, item, result):
     for key, value in anchor.items():
         if key == "repeated":
             ensure(type(value) is bool, "INVALID_FIELD", "重复标记应为布尔值")
-        elif key in ("index", "column"):
+        elif key in ("plot", "index", "column"):
             ensure(type(value) is int and value >= 0, "INVALID_FIELD", "图表下标应为非负整数")
         elif key in ("x", "y", "value"):
             ensure(number(value), "INVALID_FIELD", "标注坐标无效")
@@ -76,6 +76,7 @@ def validate_anchor(anchor, section, item, result):
         handler = figure and report_files.PLUGINS.get(figure.get("type"))
         ensure(handler and handler.anchor_kind == kind and report_files.plugin_name(figure["path"]) == figure["type"],
                "UNKNOWN_REF", "原版没有该图表")
+        ensure("plot" not in anchor or figure["type"]=="chart", "INVALID_FIELD", "仅组合图支持 plot")
         if anchor.keys() - {"path", "title", "region", "kind"}:
             data = handler.parse(report_files.stored(data_dir(), figure), figure["path"])
             if note := handler.chart_value(data, anchor):

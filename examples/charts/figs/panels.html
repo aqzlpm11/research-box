@@ -1,0 +1,28 @@
+<style>
+  body {font:14px system-ui}
+  main {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  section {min-width:0;height:240px}
+  @media(max-width:620px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+<button id="toggle">显示或隐藏基线</button>
+<main></main>
+<script>
+const panels=[];
+for(const title of ['验证 A','验证 B','验证 C','验证 D']){
+  const box=document.createElement('section');
+  document.querySelector('main').append(box);
+  const chart=window.echarts.init(box);
+  panels.push(chart);
+  chart.setOption({
+    title:{text:title,textStyle:{fontSize:14}},
+    legend:{top:24},grid:{top:62,bottom:30},
+    tooltip:{trigger:'axis',renderMode:'richText'},
+    xAxis:{type:'category',data:[0,100,200]},yAxis:{type:'value'},
+    series:[{name:'基线',type:'line',data:[3,2,1.5]},{name:'增强',type:'line',data:[3,1.8,1.2]}]
+  });
+  new ResizeObserver(()=>chart.resize()).observe(box);
+}
+document.getElementById('toggle').onclick=()=>{
+  for(const chart of panels)chart.dispatchAction({type:'legendToggleSelect',name:'基线'});
+};
+</script>

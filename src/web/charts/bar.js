@@ -1,3 +1,4 @@
+export const label='柱状图';
 import {columnHits,rectangleCenter,style,valueAxis} from './engine.js';
 
 export function create(data){

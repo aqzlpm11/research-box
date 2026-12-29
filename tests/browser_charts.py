@@ -100,6 +100,45 @@ try{top.location='URL/top'}catch{}
             case.assertEqual(hits, [])
 
 
+def unified(case,cli,output):
+    import json
+    folder=case.old_root/"examples/charts"
+    paths={"training.chart.json":str(folder/"figs/training.chart.json"),
+           "panels.html":str(folder/"figs/panels.html"),"mixed.chart.json":str(folder/"figs/mixed.chart.json")}
+    files={
+      "dynamic.html":"""<div id="box" style="background:green;height:600px"><button onclick="box.style.height='90px'">short</button>
+        <button onclick="box.style.height='760px'">tall</button></div>""",
+      "fixed.html":"""<div style="position:relative;width:900px;height:650px">
+        <button style="position:absolute;bottom:0;right:0" onclick="this.textContent='ok'">corner</button></div>""",
+      "long.chart.json":json.dumps(dict(columns=2,sharex=True,plots=[dict(type="line",
+          series={"T":[[i,i%77] for i in range(5000)]}) for _ in range(12)])),
+      "numeric.chart.json":json.dumps(dict(sharex=True,plots=[
+          dict(type="line",series={"A":[[0,1],[3,2]]}),
+          dict(type="scatter",x="step",series={"B":[[1,4],[1,4],[4,8]]})])),
+      "category.chart.json":json.dumps(dict(sharex=True,plots=[
+          dict(type="bar",categories=["a","b"],series={"A":[1,2]}),
+          dict(type="heatmap",x="类别",rows=["行"],columns=["a","b"],values=[[7,8]])])),
+      "bins.chart.json":json.dumps(dict(sharex=True,plots=[dict(type="histogram",edges=[0,2,4],
+          series=series) for series in ({"A":[1,2]},{"A":[3,4],"B":[5,6]})]))
+    }
+    for name,content in files.items():
+        path=case.workspace/name
+        path.write_text(content,encoding="utf8")
+        paths[name]=str(path)
+    keys=["training.chart.json","dynamic.html","fixed.html","panels.html","mixed.chart.json","numeric.chart.json",
+          "category.chart.json","bins.chart.json","long.chart.json"]
+    asset=case.send("asset",kind="环境",project=case.project,markdown="# 展示环境\n\n![展示](panel.html)",
+                    files={"panel.html":paths["panels.html"]})
+    record=case.send("experiment",project=case.project,markdown="# 联动演示\n\n@"+asset["id"]+"\n\n"+"\n\n".join(
+        f"![{k}]({k})" for k in keys),files={k:paths[k] for k in keys})
+    case.send("report",target=record["id"],title="测量",rev=1,markdown="![测量](nested.html)",
+              files={"nested.html":paths["dynamic.html"]})
+    shutil.copyfile(Path(__file__).with_name("unified.browser.js"),output/"unified.js")
+    cli("goto",f"http://127.0.0.1:{case.harness.port}/#records/"+record["id"])
+    cli("run-code","--filename=unified.js")
+    case.assertIn("15.2",case.inbox(target=record["id"])[0]["chart_value"])
+
+
 def main():
     executable = shutil.which("playwright-cli")
     if not executable:
@@ -125,6 +164,8 @@ def verify(executable, browser_env):
         def cli(*args):
             result = subprocess.run([executable, session, *args], cwd=output, env=browser_env,
                                     capture_output=True, encoding="utf8", errors="replace", timeout=90)
+            if "### Result" in result.stdout:
+                print(result.stdout.split("### Result",1)[1].strip().splitlines()[0][:450])
             if result.returncode or "### Error" in result.stdout:
                 raise RuntimeError(result.stdout + result.stderr)
 
@@ -144,6 +185,7 @@ def verify(executable, browser_env):
             comments = case.inbox(target="E002")
             case.assertEqual(sorted(q["anchor"]["index"] for q in comments), [0, 17, 47])
             sandbox(case, cli, output)
+            unified(case, cli, output)
         finally:
             cli("close")
     finally:

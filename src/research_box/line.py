@@ -16,10 +16,13 @@ INFO = {
 
 
 def parse(content, path):
+    return validate(decode_chart(content, path), path)
+
+
+def validate(data, path):
     def valid(condition, message):
         ensure(condition, "INVALID_FIELD", f"{path} · {message}", field="files." + path)
 
-    data = decode_chart(content, path)
     valid(isinstance(data, dict) and not data.keys() - {"x", "y", "smooth", "series"}, "只接受 x、y、smooth、series")
     axis = data.get("x", "step")
     metric = data.get("y", "值")
@@ -64,6 +67,13 @@ def page(data, offset, limit):
 
 
 def chart_value(data, anchor):
+    if "index" in anchor:
+        name, index = anchor.get("series"), anchor["index"]
+        points = data["series"].get(name, [])
+        ensure("column" not in anchor and index < len(points) and points[index][1] is not None,
+               "INVALID_FIELD", "该曲线没有此实测点")
+        x, value = points[index]
+        return f"{name} · {data['x']} {x} · {data['y']} {value}"
     ensure(anchor.get("axis") == data["x"] and anchor.get("metric", data["y"]) == data["y"]
            and "value" in anchor and
            [anchor.get("x"), anchor["value"]] in data["series"].get(anchor.get("series"), []),

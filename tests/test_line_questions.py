@@ -83,7 +83,7 @@ class LineQuestions(ServiceFixture):
 
     def test_chart_discovery_and_inline(self):
         plugins = self.tool("describe")["plugins"]
-        self.assertEqual(plugins.keys(), {"html", "bar", "scatter", "heatmap", "histogram", "pie", "boxplot", "line"})
+        self.assertEqual(plugins.keys(), {"chart", "html", "bar", "scatter", "heatmap", "histogram", "pie", "boxplot", "line"})
         self.assertEqual(plugins, self.stdio("describe")["plugins"])
         files = {}
         docs = []
@@ -99,7 +99,7 @@ class LineQuestions(ServiceFixture):
         self.stdio("submit", op="run", request_id="examples", target="E002", rev=1,
                    inputs=[dict(role="环境", ref="A002")], **req)
         for key in ("E002", "A002", "E002/R1"):
-            self.assertEqual(len(self.tool(id=key)["files"]), 8)
+            self.assertEqual(len(self.tool(id=key)["files"]), 9)
 
     def test_html_history(self):
         info = self.stdio("describe")["plugins"]["html"]

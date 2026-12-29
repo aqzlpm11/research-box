@@ -36,10 +36,10 @@ function observations(series){
   }};
 }
 
-export function mountChart(host,data,plugin){
+export function mountChart(host,data,plugin,group){
   const palette = ['#007863','#b64a24','#6250ae','#986806','#2273ac','#a33d7b'];
   const series = Object.entries(data.series || {}).map(([name, values], n) =>
-    ({name, values, color:palette[n % palette.length], visible:true}));
+    ({name, values, color:palette[(group?.color(name)??n) % palette.length], visible:true}));
   const node = (tag, cls, text) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -56,28 +56,32 @@ export function mountChart(host,data,plugin){
   const tip = node('output','chart-tip chart-values');
   tip.hidden = true;
   plot.append(view,tip);
-  const download = node('a','chart-action','↓');
-  download.download = host.dataset.path.split('/').pop();
-  download.href = host.dataset.src;
-  download.title = '下载原始数据';
-  download.setAttribute('aria-label',download.title);
   const zoomMode=plugin.zoom || (plugin.columns?.length && (plugin.rows?'xy':'x'));
   let highlighted,zoom,drag,remainder=0;
+  const link=group?.link;
   function setRange(range){
+    if(link)return link.change(host,range);
     zoom=range;
     remainder=0;
     render();
   }
   plugin.controls?.({head,legend,node,series,render,setRange});
   const horizontal=zoomMode==='x';
-  if(zoomMode){
+  if(zoomMode&&!group){
     const reset=button('↺',()=>{setRange(null);});
     reset.title=plugin.resetTitle||'还原缩放';
     reset.setAttribute('aria-label',reset.title);
     reset.className='chart-action';
     head.append(node('small','','拖动框选缩放'),reset);
   }
-  head.append(download);
+  if(!group){
+    const download = node('a','chart-action','↓');
+    download.download = host.dataset.path.split('/').pop();
+    download.href = host.dataset.src;
+    download.title = '下载原始数据';
+    download.setAttribute('aria-label',download.title);
+    head.append(download);
+  }
   const table = node('details','chart-data');
   table.append(node('summary','','查看数据'));
   host.replaceChildren(head,legend,plot,table);
@@ -134,6 +138,14 @@ export function mountChart(host,data,plugin){
   selection.hidden=cursor.hidden=true;
   plot.append(selection,cursor);
   function hide(){tip.hidden=cursor.hidden=true;}
+  function leave(){hide();link?.cursor();}
+  host.setWindow=(x,local)=>{
+    zoom=x?{x,y:local?local.y:zoom?.y}:null;
+    remainder=0;
+    render();
+  };
+  if(link?.range)zoom={x:link.range};
+  host.reset=()=>setRange(null);
 
   function render(){
     hide();
@@ -141,9 +153,9 @@ export function mountChart(host,data,plugin){
     width=plot.clientWidth;
     const span=Math.max(1,width-left-22);
     const first=count && zoom ? zoom.x[0] : 0;
-    const start=rowLabels.length && zoom ? zoom.y[0] : 0;
+    const start=rowLabels.length && zoom?.y ? zoom.y[0] : 0;
     const columns=labels.slice(first,count && zoom ? zoom.x[1]+1 : count);
-    const rows=rowLabels.slice(start,rowLabels.length && zoom ? zoom.y[1]+1 : rowLabels.length);
+    const rows=rowLabels.slice(start,rowLabels.length && zoom?.y ? zoom.y[1]+1 : rowLabels.length);
     const n=columns.length,dx=span/(n||1),dy=(bottom-top)/(rows.length||1);
     view.style.width=width+'px';
     if(chart.getWidth()!==width)chart.resize({width,height});
@@ -167,6 +179,7 @@ export function mountChart(host,data,plugin){
     chart.setOption({animation:false,tooltip:{show:false},...extra,...axes,
       series:plots.map(s=>({...s,progressive:0,emphasis:{disabled:true}}))
     },{notMerge:true});
+    if(link?.stepValue!==undefined)host.pointAt(link.stepValue);
     host.dispatchEvent(new Event('chartdraw',{bubbles:true}));
   }
 
@@ -180,7 +193,7 @@ export function mountChart(host,data,plugin){
     return p && Math.abs(a-p[0])<=p[2] && Math.abs(b-p[1])<=p[3];
   }
   host.locate=a=>{
-    if(a.index===undefined && a.x===undefined)return head.getBoundingClientRect();
+    if(a.index===undefined && a.x===undefined)return (head.offsetWidth?head:host).getBoundingClientRect();
     const p=position(a);
     if(!p || !inside(...p))return null;
     const r=view.getBoundingClientRect();
@@ -194,6 +207,7 @@ export function mountChart(host,data,plugin){
     const row=e.target.closest('tr');
     if(row?.chartAnchor)return [row.chartAnchor];
     if(!view.contains(e.target))return [];
+    if(!e.detail&&link)return linkedHits;
     if(!e.detail)return plugin.keyboardHits?.(current)||[];
     const [a,b]=coords(e);
     return inside(a,b)?plugin.hits(current,a,b,true):[];
@@ -206,7 +220,8 @@ export function mountChart(host,data,plugin){
     tip.style.top=clamp(b+10,0,height-tip.offsetHeight)+'px';
   }
   function hover(a,b){
-    if(!inside(a,b))return hide();
+    if(!inside(a,b))return leave();
+    if(link)return link.cursor(count?current.first+clamp(unX(a),0,current.columns.length-1):link.nearest(unX(a)),host,b);
     if(plugin.hover)return plugin.hover(current,a,b);
     const hits=plugin.hits(current,a,b,false);
     const lines=hits.slice(0,10).map(host.describeHit);
@@ -214,12 +229,34 @@ export function mountChart(host,data,plugin){
     show(lines,a,b);
   }
   chart.getZr().on('mousemove',e=>{if(!drag)hover(e.offsetX,e.offsetY);});
+  let linkedHits=[];
+  host.pointAt=(x,b)=>{
+    hide();
+    linkedHits=[];
+    if(!current||x===undefined)return;
+    const a=px(count?x-current.first:x);
+    if(!inside(a,top))return;
+    cursor.hidden=false;
+    cursor.style.left=a+'px';
+    cursor.replaceChildren();
+    if(plugin.readAt){
+      linkedHits=plugin.readAt(current,x,b??top);
+      return;
+    }
+    const hits=plugin.hits(current,a,b??(top+current.dy/2),false);
+    linkedHits=hits.filter(h=>position(h));
+    show(hits.slice(0,10).map(host.describeHit),a,b??top);
+  };
   view.onkeydown=e=>{
-    if(e.key==='Escape')return hide();
+    if(e.key==='Escape')return leave();
+    if(link&&['ArrowLeft','ArrowRight'].includes(e.key)){
+      e.preventDefault();
+      return link.step(e.key==='ArrowRight'?1:-1);
+    }
     if(e.key==='Home'){e.preventDefault();setRange(null);return;}
     plugin.keydown?.(current,e);
   };
-  view.onblur=hide;
+  view.onblur=leave;
   view.onpointermove=e=>{
     if(!drag)return;
     const [a,b]=coords(e);
@@ -227,9 +264,9 @@ export function mountChart(host,data,plugin){
     Object.assign(selection.style,{left:Math.min(a,drag[0])+'px',top:(horizontal?top:Math.min(b,drag[1]))+'px',
       width:Math.abs(a-drag[0])+'px',height:(horizontal?bottom-top:Math.abs(b-drag[1]))+'px'});
   };
-  view.onpointerleave=e=>{if(e.pointerType!=='touch')hide();};
+  view.onpointerleave=e=>{if(e.pointerType!=='touch')leave();};
   view.onpointerdown=e=>{
-    if(!zoomMode || e.button!==0 || host.classList.contains('picking') || !inside(...coords(e)))return;
+    if(!zoomMode || e.button!==0 || host.closest('.picking') || !inside(...coords(e)))return;
     drag=coords(e);hide();view.setPointerCapture(e.pointerId);
   };
   view.onpointercancel=()=>{drag=null;selection.hidden=true;};
@@ -247,10 +284,11 @@ export function mountChart(host,data,plugin){
       setRange({x:sorted(column(start[0]),column(end)),y:horizontal?undefined:sorted(row(start[1]),row(b))});
     }else setRange({x:sorted(unX(start[0]),unX(end)),y:horizontal?undefined:sorted(unY(start[1]),unY(b))});
   };
-  if(count)view.addEventListener('wheel',e=>{
+  if(count||link)view.addEventListener('wheel',e=>{
     const delta=e.deltaX || (e.shiftKey?e.deltaY:0);
-    if(!delta || (!e.shiftKey && Math.abs(e.deltaY)>Math.abs(delta)) || !zoom || current.columns.length===count || e.ctrlKey)return;
+    if(!delta || (!e.shiftKey && Math.abs(e.deltaY)>Math.abs(delta)) || !zoom || (count && current.columns.length===count) || e.ctrlKey)return;
     e.preventDefault();
+    if(!count)return link.pan(delta/current.span);
     const {first,columns,dx}=current, last=count-columns.length;
     remainder+=delta*(e.deltaMode===1?16:e.deltaMode===2?width:1)/dx;
     const steps=Math.trunc(remainder);
@@ -258,6 +296,7 @@ export function mountChart(host,data,plugin){
     remainder-=steps;
     if((next===0 && remainder<0)||(next===last && remainder>0))remainder=0;
     if(next===first)return;
+    if(link)return link.change(host,{...zoom,x:[next,next+columns.length-1]});
     zoom.x=[next,next+columns.length-1];
     render();
   },{passive:false});

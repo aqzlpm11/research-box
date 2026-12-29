@@ -1,3 +1,4 @@
+export const label='热力图';
 import {button} from '../controls.js';
 
 export function create(data){

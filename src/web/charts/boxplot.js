@@ -1,3 +1,4 @@
+export const label='箱线图';
 import {columnHits,valueAxis,style} from './engine.js';
 
 const five=['下须','Q1','中位数','Q3','上须'];

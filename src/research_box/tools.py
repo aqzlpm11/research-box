@@ -33,13 +33,13 @@ def action_metadata(channel):
 
 AUDIO_HINT = ("音频见 describe.audio，正文 ![说明](audio/440.wav) 用 files，附件 type=audio + save:true。"
               "show 固定 rev 和 file 或 item，客户端不支持音频可用 raw=true 按字节续取。")
-FILE_HINT = AUDIO_HINT + "标准图优先。特殊展示见 describe.plugins.html，正文用 ![图名](figs/name.html)，通过 files 提交，自带 echarts，禁止外链。file 带 rev 分页读取源码。"
+FILE_HINT = AUDIO_HINT + "新图优先 .chart.json，见 describe.plugins.chart。plots 每项 type 加原字段，可选 sharex。show 带 rev 和 file 看概览，加 plot 从零取子图。HTML 可能自动运行。特殊展示见 describe.plugins.html，正文用 ![图名](figs/name.html)，通过 files 提交，自带 echarts，禁止外链。file 带 rev 分页读取源码。"
 
 
 def describe(box):
     actions = {channel: action_metadata(channel) for channel in ("submit", "suggest")}
     for op in ("experiment", "run", "asset", "update", "edit", "report"):
-        actions["submit"][op]["files"] = FILE_HINT + "标准图格式为 图名.插件名.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
+        actions["submit"][op]["files"] = FILE_HINT + "新标准图格式为 图名.chart.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
     run = actions["submit"]["run"]
     run["usage"] = "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
@@ -184,9 +184,9 @@ TOOLS = {
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
                          deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
     "show": ((FILE_HINT + '读原文和图片清单，可带 project 校验归属。item 指定报告或附件。普通文件用 id、rev、item 读图片或 UTF-8 文本（每次 4096 字符），raw=true 分块取 Base64（每次 24 KiB 原始字节）。按 next_offset 续读。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}'),
-             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, file=dict(type="string",description="随文图表或音频的相对路径。"+AUDIO_HINT), raw=dict(type="boolean",description="附件或随文音频按字节分块"),
+             schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, plot=dict(type="integer", minimum=0,description="组合图的子图下标，须带 rev 和 file"), file=dict(type="string",description="随文图表或音频的相对路径。.chart.json 带 rev，plot 可选。"+AUDIO_HINT), raw=dict(type="boolean",description="附件或随文音频按字节分块"),
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
-    "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.插件名.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
+    "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.chart.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样加 skip_autocheck=true，明确拒绝须同时提供 override_reason，检查故障可省略。请确认成功回执，无法登记时报告阻塞。'
                'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
@@ -208,6 +208,9 @@ def read_args(name, args, defaults):
         ensure(set(args) <= {"id", "query", "status"} and args.get("status") not in ("待处理", "已撤下"),
                "INVALID_FIELD", '查询问题请指定 kind="question"')
     if name == "show":
+        if "plot" in args:
+            ensure("rev" in args and isinstance(args.get("file"),str) and args["file"].endswith(".chart.json")
+                   and not args.keys() & {"image","raw"}, "INVALID_FIELD", "plot 需带 rev 与 .chart.json 文件")
         ordinary = "item" in args and "rev" in args and not args.keys() & {"image", "file"}
         ensure(not ("image" in args and "file" in args) and ("raw" not in args or ordinary or ("file" in args and "rev" in args))
                and ("limit" not in args or "file" in args)

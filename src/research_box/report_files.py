@@ -7,11 +7,12 @@ import re
 import stat
 from urllib.parse import unquote
 
-from . import audio, charts, html_chart, line
+from . import audio, chart_group, charts, html_chart, line
 from .validation import Rejected, check_body, ensure
 
 # Only bundled handlers. HTML stays inert until explicitly run inside a sandbox.
-PLUGINS = {"line": line, "html": html_chart, **charts.PLUGINS}
+STANDARD = {"line": line, **charts.PLUGINS}
+PLUGINS = {**STANDARD, "chart": chart_group.Group(STANDARD), "html": html_chart}
 
 
 def supported(web, name):
@@ -183,6 +184,10 @@ def manifest(storage, doc, *, files=False, web=None):
         if files and entry["type"] != "audio":
             name = entry["type"]
             public.update(plugin=name, supported=supported(web, name) if web else name in PLUGINS)
+            if web and name == "chart":
+                missing = [key for key in entry["types"] if not supported(web, key)]
+                if missing:
+                    public.update(supported=False, missing=missing)
         result.append(dict(public, available=available))
     return result
 
