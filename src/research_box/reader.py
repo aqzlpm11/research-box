@@ -3,9 +3,9 @@ import base64
 from datetime import datetime
 import re
 
-from . import VERSION, audio, report_files, settings
+from . import VERSION, audio, reading, report_files, settings
 from .admission import KINDS, REF as LEGACY_REF, WRITABLE_STATES, require
-from .catalogue import attachments, deletion, is_tool_suggestion, numbered_reports, report_at, value
+from .catalogue import attachments, deletion, document, is_tool_suggestion, numbered_reports, registered_inputs, report_at, value
 from .history import at_revision, scope_assets
 from .projections import markdown, sealed_page
 from .relations import index
@@ -162,10 +162,8 @@ def page(details, args, source):
 
 def public_section(section, legacy=False, reading=False):
     result = dict(section, attachments=[public_attachment(a, i) for i, a in enumerate(attachments(section), 1)])
-    revisions = result.pop("_input_revs", {})
-    if revisions:
-        result["inputs"] = [dict(item, ref_rev=revisions[item["ref"]]) if item.get("ref") in revisions
-                            else dict(item) for item in section["inputs"]]
+    if result.pop("_input_revs", {}):
+        result["inputs"] = registered_inputs(section)
     result.pop("figures", None)
     if section.get("figures"):
         result["images"] = report_files.manifest(data_dir(), section)
@@ -182,21 +180,6 @@ def public_section(section, legacy=False, reading=False):
                 entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
                              files=report_files.manifest(data_dir(), report, files=True, web=settings.ROOT / "src/web"))
     return result
-
-
-def document(row, section):
-    """Project legacy writing into one editable document without changing old snapshots."""
-    if "markdown" in section:
-        return section["markdown"]
-    run = "/" in section["key"]
-    title = section["label"].partition(" ")[2] if run else row["title"]
-    blocks = ["# " + title]
-    for label in ("目的", "交接", "做法", "结果", "用途"):
-        if text := value(section, label):
-            blocks.extend(("## " + label, text))
-    if section.get("body_text"):
-        blocks.append(section["body_text"])
-    return "\n\n".join(blocks)
 
 
 def public_row(row, legacy=False, reading=False):
@@ -232,6 +215,10 @@ def reader_data(box, web=False, checks=()):
     records = [public_row(r, reading=True) for r in rows if not r.get("deleted")]
     if web and not starter:
         try:
+            marks = reading.preferences(box)
+        except Rejected:
+            marks = None
+        try:
             pins = read_pins()
         except (OSError, ValueError):
             # A broken preference must not block reading or be overwritten on the next click.
@@ -239,6 +226,10 @@ def reader_data(box, web=False, checks=()):
         for row in records:
             if row["id"].startswith("E"):
                 row["pinned"] = row["id"] in pins
+                if marks is None:
+                    row["read_error"] = reading.ERROR
+                else:
+                    row["read_rev"] = marks.get(row["id"])
             if row["id"].startswith("A") and value(row["sections"][0], "类型") == "环境":
                 row["check_bound"] = checks is None or row["id"] in checks
     trash = []

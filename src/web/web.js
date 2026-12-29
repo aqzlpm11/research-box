@@ -3,6 +3,7 @@ import { notice, moveRecord, editRecord, revisions } from './ui/editor.js';
 import { installBadge } from './ui/rule-proposals.js';
 import { settings, policyBar } from './ui/autocheck.js';
 import './ui/audio.js';
+import {reading} from './ui/reading.js';
 import './ui/charts/index.js';
 import { $, labels, actionNames, api, button, bar, dialog, control, choice, refresh, resume } from './ui/controls.js';
 const { ids, assetType, field, showList } = rbReader;
@@ -247,6 +248,7 @@ function detail(record) {
   if (record.id.startsWith('A') && !record.project && rbReader.projects.length) {
     actions.prepend(button('指定项目', () => assignAsset(record), true));
   }
+  if(record.id.startsWith('E'))reading.open(record,actions);
   actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
   actions.insertAdjacentHTML('afterbegin', pinButton(record));
   if (record.id.startsWith('A')) {
@@ -350,4 +352,4 @@ trigger.append(...brand.childNodes);
 brand.replaceWith(trigger);
 installBadge(trigger,()=>settings(2,null,true));
 const assetAt = params => api('/api/asset?'+new URLSearchParams(params));
-rbReader.mount({ assetAt, projects, detail, inbox, startProject, pinButton, questions:installQuestions() });
+rbReader.mount({ reading, assetAt, projects, detail, inbox, startProject, pinButton, questions:installQuestions() });

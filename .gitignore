@@ -34,3 +34,4 @@ questions.jsonl
 
 autocheck-review.local.sqlite3*
 autocheck-recent.local.json*
+experiment-read.local.json

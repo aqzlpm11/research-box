@@ -183,7 +183,7 @@ function searchDirectory(q,scope=projectRows()){
     (a.s.key.includes('/')?a.s:a.r).updated_at||'')||a.s.key.localeCompare(b.s.key));
   return hits.map(({r,s,options,snippet})=>{
     const run=s.key.includes('/');
-    return '<a class="hit" data-record="'+s.key+'"'+(options?.report?' data-item="'+options.report+'"':'')+' href="'+esc(url(s.key,options))+'"><small>'+s.key+
+    return '<a class="hit" '+(online?.reading.dot(r)||'')+' data-record="'+s.key+'"'+(options?.report?' data-item="'+options.report+'"':'')+' href="'+esc(url(s.key,options))+'"><small>'+s.key+
       (run?' · '+esc(r.title):'')+'</small><strong>'+esc(run?s.label.split(' ').slice(1).join(' '):r.title)+
       '</strong><span>摘录 · '+esc(snippet)+'</span></a>';
   }).join('');
@@ -228,7 +228,7 @@ function orderedExperiments(experiments){
 function experimentDirectory(experiments){
   if(!experiments.length)return '';
   return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
-    orderedExperiments(experiments).map(r=> '<tr data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
+    orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
       (selected===r.id)+'">'+esc(r.title)+'</a>'+
       (online?.pinButton(r)||'')+
       ($('order').value==='date'?'<small class="summary">'+esc(dateLabel(r))+'</small>':'')+
@@ -250,6 +250,8 @@ function showList(){
   $('trash-link').href=directoryUrl(projectFilter,tab,!trash);
   $('order').labels[0].textContent=trash?'回收站排序':'实验排序';
   $('asset-types').hidden=true;
+  const only=online?.reading.directory(experiments,$('query').value.trim(),tab==='E'&&!trash&&!data.starter&&!!projectFilter);
+  const visible=only?experiments.filter(online.reading.unread):experiments;
   let directory;
   if(trash&&tab==='E'){
     const parents=experiments.filter(r=>!r.id.includes('/'));
@@ -257,8 +259,8 @@ function showList(){
     const group=(name,content)=>content?'<h3>'+name+'</h3>'+content:'';
     directory=group('已删除的实验',q?searchDirectory(q,parents):experimentDirectory(parents))+
       group('单独删除的运行',searchDirectory(q,orderedExperiments(runs)));
-  }else directory=q?searchDirectory(q):tab==='A'?assetDirectory(assets):experimentDirectory(experiments);
-  $('list').innerHTML=directory||'<p class="muted empty">'+(q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
+  }else directory=q?searchDirectory(q,only?visible:matches):tab==='A'?assetDirectory(assets):experimentDirectory(visible);
+  $('list').innerHTML=directory||'<p class="muted empty">'+(only?(q?'没有匹配的未阅实验':'当前项目没有未阅实验'):q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
 }
 function facts(entries){
   return entries.length?'<div class="detail-data"><table class="compact kv"><tbody>'+
@@ -424,6 +426,8 @@ function detail(r,focus,guideRev,from){
     document.title='Research Box';
     if(focus){
       $('detail').innerHTML='<h2>没有这条记录</h2><p>请从工作台选择记录。</p>';
+    }else if(online?.reading.filtered()){
+      $('detail').innerHTML='<p>没有匹配的未阅实验，可关闭「仅看未阅」。</p>';
     }else if(trash){
       $('detail').innerHTML='<h2>回收站为空</h2><p>移入回收站的记录可在这里恢复。</p>';
     }else if(online&&!data.starter&&!$('query').value.trim()&&projectFilter&&!Object.keys(byId).length){
@@ -619,6 +623,10 @@ function route(){
   projectMenu(choices);
   $('query').value=history.state?.query||'';
   showList();
+  if(!ident&&online?.reading.filtered()){
+    selected=$('list').querySelector('[data-record]')?.dataset.record.split('/')[0];
+    showList();
+  }
   detail(byId[selected],focus,Number(revision),from);
   online?.questions?.reload();
   const material=focus&&params.has('report')?$(focus+'-report-'+params.get('report')):null;
@@ -702,6 +710,7 @@ function refresh(updated){
 if(!data.web)route();
 return {
   mount,refresh,route,url,showList,
+  blocks:(text,run)=>markdownPlan(text,run).blocks,
   setPinned(key,pinned){
     const record=byId[key];
     if(typeof record?.pinned!=="boolean")return;

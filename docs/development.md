@@ -19,6 +19,7 @@
 | 规则提案 | `rule_proposals.py`、`rule-proposals.js` | 提案独立保存。库主审批和手动保存共用策略校验。锁内先核对中断决定，再改策略 |
 | 审查记录 | `review_log.py`、`review_store.py`、`review-log.js` | SQLite 连接、建表、迁移和增量汇总归 review_store，审查语义、核账和筛选归 review_log。仅库主可见。诊断失败不影响入账，放行用已校验事件补齐 |
 | 文件、旧账本、生成副本 | `storage.py`、`history.py`、`projections.py`、`report_files.py` | 已入账事实优先。历史读取不访问导入源，副本冲突不覆盖 |
+| 库主已阅 | `reading.py`、`reading.js` | 本机偏好锁内单调合并，只比较已阅与当前版本，沿用 Markdown 分块 |
 | 查询与阅读 | `retrieval.py`、`reader.py`、`reader.js` | MCP 与页面使用相同的编号、修订、报告序号和关系语义 |
 | 工具、传输、库主动作 | `tools.py`、`service.py`、`environment.py` | 两种 MCP 共用分派。库主权限、来源校验、操作确认留在入口 |
 | 版本、配置与本机检查 | `service.py`（stdio 请求前检查安装与同库网页标记）、`__init__.py`、`settings.py`、`environment.py` | `rb.py` 保留维护命令和兼容导出。导入模块不创建库。环境检查只在库主确认后执行 |

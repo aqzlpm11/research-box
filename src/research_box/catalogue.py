@@ -658,3 +658,24 @@ def format_inputs(inputs):
         guide = f"（说明 rev {item['guide_rev']}）" if "guide_rev" in item else ""
         parts.append(item["role"] + " " + " ".join(filter(None, [ref + guide, item.get("detail")])))
     return " · ".join(parts) or "无"
+
+
+def registered_inputs(section):
+    revisions = section.get("_input_revs", {})
+    return [dict(item, ref_rev=revisions[item["ref"]]) if item.get("ref") in revisions
+            else dict(item) for item in section["inputs"]]
+
+
+def document(row, section):
+    """Project legacy writing into one editable document without changing old snapshots."""
+    if "markdown" in section:
+        return section["markdown"]
+    run = "/" in section["key"]
+    title = section["label"].partition(" ")[2] if run else row["title"]
+    blocks = ["# " + title]
+    for label in ("目的", "交接", "做法", "结果", "用途"):
+        if text := value(section, label):
+            blocks.extend(("## " + label, text))
+    if section.get("body_text"):
+        blocks.append(section["body_text"])
+    return "\n\n".join(blocks)

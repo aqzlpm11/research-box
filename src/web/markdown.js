@@ -20,7 +20,31 @@ const markdownReader=new marked.Marked({extensions:[{
     }
   }
 }]});
+// Keep indices on rendered blocks, never insert comparison text into an article.
+function markdownPlan(source,omitTitle){
+  const tokens=markdownReader.lexer(source);
+  if(omitTitle&&tokens[0]?.type==='heading'&&tokens[0].depth===1)tokens.shift();
+  const blocks=[],indices=new Map();
+  function track(t,raw){
+    indices.set(t,blocks.length);
+    blocks.push(raw.trimEnd());
+  }
+  function visit(t){
+    if(t.type==='list'){
+      for(const item of t.items)track(item,item.raw);
+    }else if(t.type==='disclosure'){
+      track(t,t.raw.match(disclosureHead)[0]);
+      t.tokens.forEach(visit);
+    }else if(t.type!=='space')track(t,t.raw);
+  }
+  tokens.forEach(visit);
+  return {tokens,blocks,indices};
+}
 function renderMarkdown(source,from,omitTitle=false,doc=null){
+  let indices;
+  function blockTag(t){
+    return indices?.has(t)?' data-read-block="'+indices.get(t)+'"':'';
+  }
   function render(tokens,linked=false){
     return tokens.map(t=>{
       const inner=()=>render(t.tokens||[],linked);
@@ -28,18 +52,18 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
       switch(t.type){
         case 'space': case 'def': return '';
         case 'disclosure':
-          return '<details'+(t.open?' open':'')+'><summary>'+render(t.heading)+'</summary>'+inner()+'</details>';
-        case 'heading': return '<h'+t.depth+'>'+inner()+'</h'+t.depth+'>';
-        case 'paragraph': return '<p>'+inner()+'</p>';
-        case 'blockquote': return '<blockquote>'+inner()+'</blockquote>';
-        case 'hr': return '<hr>';
+          return '<details'+blockTag(t)+(t.open?' open':'')+'><summary>'+render(t.heading)+'</summary>'+inner()+'</details>';
+        case 'heading': return '<h'+t.depth+blockTag(t)+'>'+inner()+'</h'+t.depth+'>';
+        case 'paragraph': return '<p'+blockTag(t)+'>'+inner()+'</p>';
+        case 'blockquote': return '<blockquote'+blockTag(t)+'>'+inner()+'</blockquote>';
+        case 'hr': return '<hr'+blockTag(t)+'>';
         case 'br': return '<br>';
-        case 'code': return '<pre><code>'+literal()+'</code></pre>';
+        case 'code': return '<pre'+blockTag(t)+'><code>'+literal()+'</code></pre>';
         case 'codespan': return '<code>'+literal()+'</code>';
         case 'strong': case 'em': case 'del': return '<'+t.type+'>'+inner()+'</'+t.type+'>';
         case 'list': {
           const tag=t.ordered?'ol':'ul';
-          return '<'+tag+'>'+t.items.map(i=>'<li>'+render(i.tokens,linked)+'</li>').join('')+'</'+tag+'>';
+          return '<'+tag+'>'+t.items.map(i=>'<li'+blockTag(i)+'>'+render(i.tokens,linked)+'</li>').join('')+'</'+tag+'>';
         }
         case 'table': {
           const row=(cells,tag)=>'<tr>'+cells.map((cell,i)=>{
@@ -47,7 +71,7 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
             const attr=align==='left'||align==='right' ? ' class="align-'+align+'"' : '';
             return '<'+tag+attr+'>'+render(cell.tokens,linked)+'</'+tag+'>';
           }).join('')+'</tr>';
-          return '<div class="table-scroll"><table class="compact"><thead>'+row(t.header,'th')+
+          return '<div class="table-scroll"'+blockTag(t)+'><table class="compact"><thead>'+row(t.header,'th')+
             '</thead><tbody>'+t.rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
         }
         case 'image': return illustration(t,doc);
@@ -67,9 +91,9 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
     }).join('');
   }
   try{
-    const tokens=markdownReader.lexer(source);
-    if(omitTitle&&tokens[0]?.type==='heading'&&tokens[0].depth===1)tokens.shift();
-    return render(tokens);
+    const plan=markdownPlan(source,omitTitle);
+    if(typeof online!=='undefined'&&online&&doc?.id?.startsWith('E'))indices=plan.indices;
+    return render(plan.tokens);
   }catch{
     return '<pre>'+esc(source)+'</pre>';
   }

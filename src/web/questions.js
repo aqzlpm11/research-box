@@ -31,7 +31,7 @@ export function installQuestions() {
   const project = () => rbReader.page.mode === 'inbox' ? '' : rbReader.page.projectFilter || '';
   const scope = () => project() ? {project:project()} : {page_only:true};
   const lookup = key => rbReader.record(key?.split('/')[0]);
-  const outside = 'button,input,textarea,select,.chart,.sound,.illustration,.question-mark,.question-float,.q-changed';
+  const outside = 'button:not(.read-tag),input,textarea,select,.chart,.sound,.illustration,.question-mark,.question-float,.q-changed';
   const owner = el => el.closest('[data-record]')?.dataset.record;
   const itemOf = el => Number(el.closest('[data-item]')?.dataset.item) || undefined;
   const rootFor = el => el.closest('article.md');
