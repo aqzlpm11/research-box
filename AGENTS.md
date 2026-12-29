@@ -24,7 +24,7 @@
 {"op":"experiment","request_id":"ex-01","project":"虚构听评","markdown":"# 长静音会影响识别吗？"}
 ```
 
-回执中 `autocheck.outcome="fallback"` 表示已入账但未经模型审查，请向用户提示并复核，不要重复提交。AutoCheck 退回时先核实反馈。能补事实就修正后换请求号提交，不编造结果。仅在建议档明确返回 `can_skip=true` 且有理由坚持原文时，30 分钟内保留原 `request_id`、`rev` 和全部内容，仅增加顶层 `skip_autocheck:true`。超时不自动跳过，不循环重试。强制档不能绕过。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
+AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `request_id` 再次 `submit`，编辑前重读最新 `rev`。不编造数据，不重启实验。检查未完成时先排查故障。仅在建议档明确返回 `can_skip=true` 且有理由保留原文时，30 分钟内保留原号、原版本和全部内容，仅在顶层加 `skip_autocheck:true` 强行写入。强制档不能绕过。未收到回执只原号原样重试，不能循环空试。确认成功回执后停止提交，向用户区分 `outcome=overridden`（Agent 强行写入）和 `fallback`（故障按设置放行），两者均非模型通过。仍无法登记时说明未写入及具体阻塞。单次误判的规则异议先用 `inbox(query="AC03")` 查重，再用独立请求号调用 `suggest`，附 `rule_id`、`policy_rev` 和最小示例。
 
 要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 

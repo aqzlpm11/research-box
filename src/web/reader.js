@@ -202,8 +202,14 @@ function assetDirectory(assets){
       }).join('')+'</tbody>').join('')+'</table>';
 }
 function orderedExperiments(experiments){
-  if($('order').value==='date')experiments=chronological(experiments,r=>r.display_date,true);
-  return experiments.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));
+  const order=$('order').value;
+  const rows=order==='date'?chronological(experiments,r=>r.display_date,true):[...experiments];
+  const direction=order==='id-asc'?1:order==='id-desc'?-1:0;
+  return rows.sort((a,b)=>{
+    const pinned=Number(!!b.pinned)-Number(!!a.pinned);
+    if(pinned || !direction || a.id.includes('/') || b.id.includes('/'))return pinned;
+    return direction*(Number(a.id.slice(1))-Number(b.id.slice(1)));
+  });
 }
 function experimentDirectory(experiments){
   if(!experiments.length)return '';

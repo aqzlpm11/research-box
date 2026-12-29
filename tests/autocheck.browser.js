@@ -50,11 +50,11 @@ async page => {
   check(!(await log.textContent()).includes('已保存的新规则'),'rules changed retroactively');
   const count=page.getByLabel(/最近保留/);
   check(await count.inputValue()==='200','default history limit');
-  await count.fill('20');await btn('保存数量').click();
-  await page.getByText('已保存 · 最近 20 条').waitFor();
+  await count.fill('5000');await btn('保存数量').click();
+  await page.getByText('已保存 · 最近 5000 条').waitFor();
   await count.fill('300');await btn('刷新').click();
-  await page.waitForFunction(()=>document.querySelector('dialog[open] input[type=number]')?.value==='20'
-    || [...document.querySelectorAll('input[type=number]')].some(el=>el.value==='20'));
+  await page.waitForFunction(()=>document.querySelector('dialog[open] input[type=number]')?.value==='5000'
+    || [...document.querySelectorAll('input[type=number]')].some(el=>el.value==='5000'));
   await page.keyboard.press('Escape');
   await btn('编辑').click();await page.locator('textarea[name=markdown]').fill('# 编辑草稿');await page.keyboard.press('Escape');
   await btn('编辑').click();check(await page.locator('textarea[name=markdown]').inputValue()==='# 编辑草稿','editor draft');

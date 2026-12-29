@@ -10,10 +10,21 @@ function add(parent,tag,text) {
   parent.append(el);
   return el;
 }
-function result(row) {
-  const verdict={allow:'通过',reject:'拒绝',skipped:'按建议跳过',unavailable:row.error?.split('，')[0]||'检查失败'};
-  return [verdict[row.verdict],!row.ledger && row.elapsed_ms==null && '未调用模型',row.outcome==='fallback' && '故障放行',
-    row.written?'已写入':'未写入'].filter(Boolean).join(' · ');
+function result(host,row) {
+  const [type,icon,label]=forced(row)?['forced','↗','强行写入']:
+    row.written && row.outcome==='fallback'?['fallback','⚠','故障放行']:
+    row.verdict==='reject'?['reject','×','拒绝']:
+    row.verdict==='allow'?['allow','✓','通过']:
+    ['failed','!',row.verdict==='skipped'?'跳过后未写入':'检查失败'];
+  const badge=add(host,'strong','');
+  badge.className='review-badge '+type;
+  add(badge,'span',icon).setAttribute('aria-hidden','true');
+  badge.append(' '+label);
+  const state=add(host,'span',row.written?'已写入':'未写入');
+  if(!row.written)state.className='form-error';
+}
+function forced(row) {
+  return row.written && row.outcome==='overridden';
 }
 function duration(row) {
   if(row.ledger)return '未记录';
@@ -26,8 +37,13 @@ function tokens(row,key) {
 }
 function detail(host,row,modes) {
   host.replaceChildren();
-  add(host,'strong',result(row));
+  result(host,row);
   add(host,'p',[row.at,row.project,row.target,operations[row.op]||row.op,row.request_id].filter(Boolean).join(' · '));
+  if(forced(row)) {
+    add(host,'p',[modes[row.mode],'策略版本 '+row.policy_rev,'沿用前次请求，本次未调用模型。'].join(' · '));
+    if(row.ledger)add(host,'p','由入账记录补充');
+    return;
+  }
   add(host,'p',[row.alias,modes[row.mode],'策略版本 '+row.policy_rev,duration(row)].filter(Boolean).join(' · '));
   add(host,'p','Token　输入 '+tokens(row,'prompt_tokens')+' · 输出 '+tokens(row,'completion_tokens')+' · 合计 '+tokens(row,'total_tokens'));
   if (row.reason || row.error) add(host,'p',[row.reason,row.error].filter(Boolean).join(' · ')).className='form-error';
@@ -55,11 +71,14 @@ export function reviewHistory(pane,modes) {
   const controls=add(pane,'div','');
   const label=add(controls,'label','最近保留 ');
   const count=add(label,'input','');
-  Object.assign(count,{type:'number',min:1,max:1000,required:true});
-  count.style.width='6em';
+  Object.assign(count,{type:'number',min:1,step:1,required:true});
+  count.style.width='12em';
+  count.oninput=()=>count.setCustomValidity('');
   label.append(' 条 ');
   const status=add(pane,'small','');
   const save=button('保存数量',async()=>{
+    if(!/^\d+$/.test(count.value)||!Number.isSafeInteger(count.valueAsNumber))
+      count.setCustomValidity('请输入正整数，最大安全整数为 9007199254740991');
     if(!count.reportValidity())return;
     save.disabled=true;
     try {
@@ -70,7 +89,7 @@ export function reviewHistory(pane,modes) {
     finally {save.disabled=false;}
   });
   controls.append(save,refresh);
-  add(pane,'p','仅库主可见。含未入账材料，合计最多 8 MiB。调小后淘汰的明细无法恢复，账本不变。调大可补回更早的放行摘要。');
+  add(pane,'p','仅库主可见，含未入账材料。按数量保留摘要。输入输出明细合计最多 8 MiB，较早的明细会精简。调小后淘汰的明细无法恢复，账本不变。调大可补回强行写入和故障放行摘要。');
   const area=add(pane,'div','');
   area.className='review-log';
   let generation=0;
@@ -83,15 +102,25 @@ export function reviewHistory(pane,modes) {
       if(token!==generation)return;
       area.replaceChildren();
       count.value=limit;
+      count.setCustomValidity('');
       if(warning)add(area,'p',warning).className='form-error';
       if(!warning&&!items.length) area.textContent='暂无 AutoCheck 记录。开启建议或强制检查后，Agent 提交科研记录时会在这里留下记录。';
-      for(const row of items) {
+      let start=0;
+      const more=button('显示更多',batch);
+      function batch() {
+        more.remove();
+        for(const row of items.slice(start,start+100))appendRow(row);
+        start+=100;
+        if(start<items.length)area.append(more);
+      }
+      batch();
+      function appendRow(row) {
         const el=add(area,'details','');
         const summary=add(el,'summary','');
         add(summary,'small',row.at.slice(5,19).replace('T',' '));
         add(summary,'span',[row.target,operations[row.op]||row.op].filter(Boolean).join(' · '));
-        add(summary,'strong',result(row));
-        add(summary,'small',duration(row)+'　Token '+tokens(row,'total_tokens'));
+        result(summary,row);
+        add(summary,'small',forced(row)?'模型未调用':duration(row)+'　Token '+tokens(row,'total_tokens'));
         const body=add(el,'div','');
         el.ontoggle=async()=>{
           if(!el.open || body.childElementCount)return;

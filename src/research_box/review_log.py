@@ -1,5 +1,4 @@
 """Bounded, owner-only AutoCheck diagnostics, independent of the research ledger."""
-from collections import deque
 from datetime import datetime
 import json
 import re
@@ -21,12 +20,12 @@ SUMMARY = ("id", "at", "op", "target", "written", "verdict", "outcome", "error",
 
 
 def valid_limit(value):
-    return type(value) is int and 1 <= value <= 1000
+    return type(value) is int and 1 <= value <= 2**53 - 1
 
 
 def _read(path):
     try:
-        if path.is_symlink() or path.resolve() != path or path.stat().st_size > LIMIT:
+        if path.is_symlink() or path.resolve() != path:
             raise ValueError
         obj = parse_json(path.read_bytes())
         if isinstance(obj, list):
@@ -41,7 +40,7 @@ def _read(path):
 
 
 def _validate(rows):
-    if not isinstance(rows, list) or len(rows) > 1000:
+    if not isinstance(rows, list):
         raise ValueError
     allowed = set(SUMMARY) | {"request_id", "seq", "project", "alias", "mode", "policy_rev",
                               "reason", "messages", "output", "compact"}
@@ -69,67 +68,66 @@ def _save(path, limit, rows):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
     prefix = b'{"limit":' + str(limit).encode() + b',"items":['
-    parts = [encode(r) for r in rows[:limit]]
-    size = len(prefix) + sum(map(len, parts)) + max(0, len(parts)-1) + 2
-    for i in reversed(range(len(parts))):
-        if size <= LIMIT:
-            break
-        row = rows[i]
-        brief = {k: v[:200] if isinstance(v, str) else v for k, v in row.items()
-                 if k not in ("messages", "output")}
-        raw = encode(dict(brief, compact=True))
-        if len(raw) < len(parts[i]):
-            size += len(raw) - len(parts[i])
-            parts[i] = raw
-    ensure(size <= LIMIT, "STORE_CONFLICT", "诊断摘要超出容量")
+    parts = []
+    remaining = LIMIT
+    for row in rows[:limit]:
+        details = {k: row[k] for k in ("messages", "output") if k in row}
+        if details:
+            remaining -= len(encode(details))
+            if remaining < 0:
+                row = dict(row, compact=True)
+                for key in details:
+                    del row[key]
+        parts.append(encode(row))
     atomic(path, prefix + b",".join(parts) + b"]}")
 
 
 def set_limit(base, req):
     ensure(isinstance(req, dict) and set(req) == {"limit"} and valid_limit(req["limit"]),
-           "INVALID_FIELD", "请填写 1–1000 的整数")
+           "INVALID_FIELD", "请填写正整数，最大安全整数为 9007199254740991")
     path = base / FILE
     _save(path, req["limit"], _rows(path))
     return dict(limit=req["limit"])
 
 
-def _fallback(event):
+def _committed(event):
     audit = event["autocheck"]
+    forced = audit["outcome"] == "overridden"
     invalid = audit.get("mode") == "invalid"
     ensure(type(audit["policy_rev"]) is int and audit["mode"] in ("invalid", "required", "advisory")
            and isinstance(event["at"], str) and datetime.fromisoformat(event["at"]).tzinfo is not None,
            "STORE_CONFLICT", "审查摘要异常")
     return dict(id=f"ledger-{event['seq']}", ledger=True, seq=event["seq"], at=event["at"],
                 target=event["receipt"]["id"], op=event["request"]["op"], written=True,
-                mode=audit["mode"], policy_rev=audit["policy_rev"], outcome="fallback",
-                verdict="unavailable", elapsed_ms=None, usage={},
-                error="策略不可用" if invalid else "AutoCheck 检查失败")
+                mode=audit["mode"], policy_rev=audit["policy_rev"], outcome=audit["outcome"],
+                verdict="skipped" if forced else "unavailable", elapsed_ms=None, usage={},
+                error="" if forced else "策略不可用" if invalid else "AutoCheck 检查失败")
 
 
 def _merge(rows, load, limit):
-    # Only committed fallbacks can supply a successful fallback row.
+    # Only validated ledger events can establish a successful bypass.
     regular = []
     indexed, old = {}, {}
     for row in rows:
-        if row["outcome"] != "fallback" or not row["written"]:
+        if row["outcome"] not in ("fallback", "overridden") or not row["written"]:
             regular.append(row)
         elif "seq" in row:
             indexed[row["seq"]] = row
         else:
-            key = (row["request_id"], row["op"], row["target"])
+            key = (row["request_id"], row["op"], row["target"], row["outcome"])
             old[key] = row if key not in old else None
-    committed = deque(maxlen=limit)
+    committed = []
 
     def collect(event):
-        brief = _fallback(event)
-        key = (event["request"]["request_id"], brief["op"], brief["target"])
+        brief = _committed(event)
+        key = (event["request"]["request_id"], brief["op"], brief["target"], brief["outcome"])
         row = indexed.get(event["seq"]) or old.get(key)
         if (row and row["op"] == brief["op"] and row["target"] == brief["target"]
-                and row["request_id"] in (key[0], OMITTED)):
-            brief = dict(row, seq=event["seq"], at=event["at"])
+                and row["outcome"] == brief["outcome"] and row["request_id"] in (key[0], OMITTED)):
+            brief = dict(row, seq=event["seq"])
         committed.append(brief)
 
-    load(on_fallback=collect)
+    load(on_bypass=collect)
     regular.extend(reversed(committed))
     regular.sort(key=lambda row: datetime.fromisoformat(row["at"]), reverse=True)
     return regular[:limit]
@@ -147,7 +145,7 @@ def history(base, req, load):
     try:
         rows = _merge(rows, load, limit)
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        raise Rejected("STORE_CONFLICT", "账本异常，无法核对故障放行记录。") from None
+        raise Rejected("STORE_CONFLICT", "账本异常，无法核对强行写入和故障放行记录。") from None
     if not req:
         fields = (*SUMMARY, "ledger", "compact")
         return dict(response, limit=limit, items=[{k: r[k] for k in fields if k in r} for r in rows])
@@ -188,7 +186,7 @@ class Attempt:
         config = config if isinstance(config, dict) else {}
         private = ((connection or {}).get("key"), config.get("url"), config.get("key_dpapi"))
         self.private = tuple(value for value in private if isinstance(value, str) and value)
-        self.data = dict(at=datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        self.data = dict(at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                          project=project, op=req["op"], target=req.get("target"), request_id=req["request_id"],
                          mode=mode, policy_rev=rev, alias=alias, written=False, verdict="unavailable",
                          outcome="blocked", error="", elapsed_ms=None, usage={})

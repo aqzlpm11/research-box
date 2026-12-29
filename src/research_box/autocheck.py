@@ -390,7 +390,7 @@ def describe(base):
         return dict(mode="invalid", error=exc.error, fallback_enabled=fallback_enabled(base))
     return dict(mode=policy["mode"], policy_rev=policy["policy_rev"], fallback_enabled=fallback_enabled(base),
                 rules=[r for r in policy["rules"] if r["enabled"]],
-                skip="仅建议档返回 can_skip=true 后，30 分钟内用原请求仅加 skip_autocheck=true。",
+                skip="拒绝时尚未写入，核实修正后换新 request_id 重交，勿重启实验。仅建议档返回 can_skip=true 后，30 分钟内原号原文仅加 skip_autocheck=true 强行写入。",
                 feedback="误判用普通 suggest，附 rule_id 和 policy_rev。具体通用规则先 inbox(kind=rules) 查重，再用 suggest(kind=rules) 提案。等待库主批准，提交不生效。")
 
 
@@ -660,7 +660,7 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
             return dict(summary, outcome="overridden", rule_ids=saved.get("rule_ids", []))
         return Review(identity, connection, context, rules)
     if identity != reviewed.fingerprint:
-        raise Blocked(key[1], "AUTOCHECK_CONTEXT_CHANGED", "策略、模型或待写入内容已变化，请重新提交",
+        raise Blocked(key[1], "AUTOCHECK_CONTEXT_CHANGED", "尚未写入。策略、模型或待写入内容已变化，请重读最新内容和版本，合并后重新提交",
                       mode=mode, policy_rev=rev, can_skip=False, issues=[])
     issues = reviewed.issues
     if issues == []:
@@ -672,17 +672,27 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
         message = "；".join(f"{i['rule_id']} {i['reason']}" for i in issues)
     else:
         code = "AUTOCHECK_UNAVAILABLE"
-        message = "本次检查未完成，请核对模型连接、响应格式或材料大小。"
+        message = attempt.data["error"]
     can_skip = False
-    retry = "修正后重新提交，或联系库主检查设置。"
     if mode == "advisory":
         cache[slot] = dict(fingerprint=identity, policy_rev=rev, failure=code,
                            rule_ids=list(dict.fromkeys(i["rule_id"] for i in issues or [])),
                            expires=time.time() + TTL)
         can_skip = save_cache(path, cache, write)
-        retry = ("30 分钟内坚持原内容可保留原 request_id、rev 和全部业务字段，仅加 skip_autocheck=true。"
-                 if can_skip else "未能保存跳过资格，请检查本机数据目录。")
-    raise Blocked(key[1], code, message, mode=mode, policy_rev=rev, issues=issues or [],
+    action = ("尚未写入。请核实问题，修正后用新 request_id 再次 submit。"
+              if issues else "尚未写入。检查未完成，未判定内容有误。请排查故障后重试。")
+    retry = action + ("逐条核实 issues 的原因和建议，按证据修改，不编造数据。"
+                      if issues else "请检查模型连接、响应格式和材料大小。")
+    retry += "更新前核对最新 rev。只重交记录，不重启实验。"
+    if can_skip:
+        action += "若核实后仍应保留原文，可强行写入。"
+        retry += "若核实后仍应保留原文，可在 30 分钟内保留原 request_id、原 rev（如有）和全部内容，仅在顶层加 skip_autocheck=true 强行写入。"
+    else:
+        reason = "强制档不可强行写入。" if mode == "required" else "未能保存跳过资格，请检查本机数据目录。"
+        action += reason
+        retry += reason
+    retry += "请确认成功回执。未收到回执时只原号原样重试。仍无法登记时告知用户未写入及原因。"
+    raise Blocked(key[1], code, action + message, mode=mode, policy_rev=rev, issues=issues or [],
                   can_skip=can_skip, retry=retry)
 
 

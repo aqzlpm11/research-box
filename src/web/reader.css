@@ -318,6 +318,11 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .chart-legend input{border:1px solid var(--line);padding:3px 5px;border-radius:5px;width:86px;font-size:12px}
 .chart-legend input:focus-visible{outline:1px solid var(--green)}
 
+.review-log .review-badge{display:inline-block;border-radius:5px;padding:2px 7px;margin-right:6px;background:#e9edf0;color:#39434e}
+.review-log .review-badge.allow{background:#daf5e5;color:#145937}
+.review-log .review-badge.reject{background:#ffe5e5;color:#962121}
+.review-log .review-badge.forced{background:#f1e7ff;color:#632990}
+.review-log .review-badge.fallback{background:#ffedc4;color:#764300}
 .review-log>details{border-top:1px solid var(--line);padding:8px 0}
 .review-log>details>summary{display:flex;flex-wrap:wrap;align-items:center;column-gap:12px;cursor:pointer}
 .review-log>details>summary:before{content:'▸';color:var(--green)}

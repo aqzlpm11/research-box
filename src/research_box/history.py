@@ -59,7 +59,7 @@ def remember_places(box, key, req, at, changed):
     box.legacy_places[key] = current
 
 
-def load(until=None, *, storage=None, on_fallback=None):
+def load(until=None, *, storage=None, on_bypass=None):
     """Replay admitted actions. Checksums detect accidental edits, not identity."""
     box = Box()
     box.scoped = False
@@ -131,8 +131,8 @@ def load(until=None, *, storage=None, on_fallback=None):
                 require(result == event["receipt"], "回执不匹配")
                 receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
                 box.requests[key] = (req, receipt)
-                if on_fallback and receipt.get("autocheck", {}).get("outcome") == "fallback":
-                    on_fallback(event)
+                if on_bypass and receipt.get("autocheck", {}).get("outcome") in ("fallback", "overridden"):
+                    on_bypass(event)
                 attach_source(box, event, result)
                 if result.get("id", "").startswith("A") and req["op"] in ("asset", "edit", "location"):
                     remember_places(box, result["id"], req, at, changed)

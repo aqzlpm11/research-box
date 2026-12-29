@@ -16,7 +16,7 @@ def main():
     session = "-s=autocheck" + uuid.uuid4().hex[:10]
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, HOME=tmp, USERPROFILE=tmp, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR=""):
-        from .test_autocheck import AutoCheckTests
+        from .test_autocheck import AutoCheckTests, DENY, review_log
         case = AutoCheckTests()
         case.setUp()
 
@@ -53,6 +53,21 @@ def main():
                 assert saved["mode"] == "off" and saved["policy_rev"] == 7
                 assert [r["id"] for r in saved["rules"][-2:]] == ["AC07","AC08"]
                 case.totals(1, 1)
+                case.mode()
+                for i in range(100):
+                    attempt = review_log.Attempt()
+                    attempt.begin(dict(case.req, request_id=f"old-{i}"), case.project)
+                    attempt.finish(case.base)
+                case.answer = DENY
+                request = dict(case.req, request_id="forced", markdown="# 复核")
+                case.submit("AUTOCHECK_REJECTED", request)
+                case.submit(request=request, skip_autocheck=True)
+                case.post("owner/autocheck/fallback", dict(enabled=True))
+                case.status = 429
+                case.submit(request_id="failure", markdown="# 故障")
+                shutil.copyfile(Path(__file__).with_name("history.browser.js"), Path(tmp)/"history.js")
+                cli("run-code", "--filename=history.js")
+                case.totals(3, 3)
                 print("AutoCheck settings and history passed")
             finally:
                 cli("close")
