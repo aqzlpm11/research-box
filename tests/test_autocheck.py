@@ -387,6 +387,25 @@ class AutoCheckTests(ServiceFixture):
         self.assertNotIn(str(path), rb.dump(self.calls))
         self.assertFalse(rb.load()[0].sections["E001"].get("reports"))
 
+    def test_audio_review(self):
+        from examples.audio.generate import generate
+        self.submit()
+        self.mode()
+        self.answer = DENY
+        generate(self.workspace)
+        path = self.workspace / "440.wav"
+        req = dict(op="report", request_id="audio", target="E001", rev=1, title="试听",
+                   markdown="![例](sample.WAV)",files={"sample.WAV":str(path)})
+        self.submit("AUTOCHECK_REJECTED", req)
+        path.write_bytes((self.workspace/"660.wav").read_bytes())
+        self.submit("AUTOCHECK_REJECTED", req, skip_autocheck=True)
+        self.assertFalse((self.base/"images").exists())
+        self.submit(request=req, skip_autocheck=True)
+        self.totals(2,2)
+        for data in (rb.dump(self.calls),rb.read(self.base/review_log.FILE)):
+            self.assertNotIn(str(path.parent.name),data)
+            self.assertNotIn("UklGR",data)
+
     def test_html_review(self):
         self.submit()
         self.mode()

@@ -7,7 +7,7 @@ import re
 import stat
 from urllib.parse import unquote
 
-from . import charts, html_chart, line
+from . import audio, charts, html_chart, line
 from .validation import Rejected, check_body, ensure
 
 # Only bundled handlers. HTML stays inert until explicitly run inside a sandbox.
@@ -98,13 +98,16 @@ def mime_type(content, field):
         raise Rejected("INVALID_FIELD", "需要可解码的静态 PNG、JPEG 或 WebP，最多 2400 万像素", field=field) from None
 
 
-def prepare_attachment(storage, location):
+def prepare_attachment(storage, location, kind=None):
     path = Path(location)
     data = local_file(path, IMAGE_LIMIT, "location", storage)
-    try:
-        mime = mime_type(data, "location")
-    except Rejected:
-        mime = "application/octet-stream"
+    mime = audio.identify(path.name, data) if kind in ("audio", "other") else None
+    if not mime and kind != "audio":
+        try:
+            mime = mime_type(data, "location")
+        except Rejected:
+            pass
+    mime = mime or "application/octet-stream"
     digest = hashlib.sha256(data).hexdigest()
     return dict(name=path.name, size=len(data), mime=mime, digest=digest), {digest: data}
 
@@ -172,11 +175,12 @@ def manifest(storage, doc, *, files=False, web=None):
         if bool(entry.get("type")) != files:
             continue
         try:
-            available = blob_path(storage, entry["digest"]).is_file()
+            path = blob_path(storage, entry["digest"])
+            available = path.is_file() and ("size" not in entry or path.stat().st_size == entry["size"])
         except (OSError, Rejected):
             available = False
         public = {k: v for k, v in entry.items() if k not in ("digest", "caption")}
-        if files:
+        if files and entry["type"] != "audio":
             name = entry["type"]
             public.update(plugin=name, supported=supported(web, name) if web else name in PLUGINS)
         result.append(dict(public, available=available))
@@ -188,9 +192,10 @@ def prepare(storage, doc, previous, fields):
     for name in ("images", "files"):
         for path in fields.get(name, {}):
             if name == "files":
-                plugin_for(path)
+                if not audio.suffix(path):
+                    plugin_for(path)
             else:
-                ensure(not plugin_name(path), "INVALID_FIELD", "可视化数据用 files，普通图片用 images", field=name)
+                ensure(not plugin_name(path) and not audio.suffix(path), "INVALID_FIELD", "音频和可视化数据用 files，普通图片用 images", field=name)
     sources = fields.get("images", {}) | fields.get("files", {})
     source = None
     if fields.get("save"):
@@ -215,7 +220,7 @@ def prepare(storage, doc, previous, fields):
         if key in missing and key not in sources:
             continue
         plugin = plugin_name(key)
-        field = ("files." if plugin else "images.") + key
+        field = ("files." if plugin or audio.suffix(key) else "images.") + key
         ensure(0 < len(key) <= 500 and key.isprintable() and not re.search(r"[:\\?#]", key)
                and not any(p in ("", "..") for p in key.split("/")) and not key.endswith("/."),
                "INVALID_FIELD", "随文文件请使用文档内相对名字，例如 figs/loss.png", field=field)
@@ -227,7 +232,11 @@ def prepare(storage, doc, previous, fields):
             ensure(total <= 64 * MIB, "INVALID_FIELD", "本次随文文件合计超过 64 MiB", field=field)
             digest = hashlib.sha256(content).hexdigest()
             meta["digest"] = digest
-            if handler:
+            if audio.suffix(key):
+                mime = audio.identify(key, content)
+                ensure(mime, "INVALID_FIELD", f"{key} 音频格式无效、损坏或后缀不符", field=field)
+                meta.update(type="audio", mime=mime, size=len(content))
+            elif handler:
                 meta.update(type=plugin, **handler.summary(handler.parse(content, key)))
             else:
                 meta["mime"] = mime_type(content, field)

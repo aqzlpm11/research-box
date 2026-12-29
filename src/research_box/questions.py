@@ -13,7 +13,7 @@ from .validation import Rejected, ensure, number, parse_json, positive, short
 
 HISTORY = "questions.jsonl"
 KINDS = {"text": {"quote", "prefix", "suffix", "repeated"}, "field": {"label", "quote", "row"},
-         "page": {"label", "quote"}, "image": {"path", "x", "y", "title"},
+         "page": {"label", "quote"}, "audio": {"path", "title"}, "image": {"path", "x", "y", "title"},
          "chart": {"path", "title", "series", "index", "column"},
          "line": {"path", "title", "series", "axis", "metric", "x", "value"}}
 
@@ -66,8 +66,10 @@ def validate_anchor(anchor, section, item, result):
         return None
     ensure(section and anchor.get("path"), "INVALID_FIELD", "需要文档与随文文件名")
     figure = media(section, item, anchor["path"])
-    if kind == "image":
-        ensure(figure and "mime" in figure, "UNKNOWN_REF", "原版没有该文件")
+    if kind == "audio":
+        ensure(figure and figure.get("type") == "audio", "UNKNOWN_REF", "原版没有该音频")
+    elif kind == "image":
+        ensure(figure and "mime" in figure and not figure.get("type"), "UNKNOWN_REF", "原版没有该文件")
         ensure(not anchor.keys() & {"x", "y"} or all(0 <= anchor.get(k, -1) <= 1 for k in ("x", "y")),
                "INVALID_FIELD", "图片坐标应在图内")
     else:
@@ -85,7 +87,7 @@ def article(box, entry, cache):
     target, rev = entry.get("target"), entry.get("rev")
     anchor = entry.get("anchor", {})
     kind = anchor.get("kind")
-    if not target or not rev or kind not in ("text", "image", "line", "chart"):
+    if not target or not rev or kind not in ("text", "image", "audio", "line", "chart"):
         return None
     if anchor.get("region", "markdown") != "markdown":
         return None
@@ -129,7 +131,7 @@ def add(box, req, key, now):
     anchor = req.get("anchor")
     ensure(isinstance(anchor, dict) and isinstance(anchor.get("quote", ""), str), "INVALID_FIELD", "需要文章锚点")
     section = article(box, req, {})
-    ensure(section, "INVALID_FIELD", "只能评论已保存的 Markdown 正文、图片和图表")
+    ensure(section, "INVALID_FIELD", "只能评论已保存的 Markdown 正文、图片、音频和图表")
     ref = box.moved.get(target, target)
     ensure(not deletion(box.records[ref.split("/")[0]], box.sections[ref]), "INVALID_STATE", "记录已删除")
     result = dict(req, id=key, status="待处理", created_at=now)

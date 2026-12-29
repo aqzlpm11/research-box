@@ -21,7 +21,7 @@
 | 字段 | 要求 | 含义 |
 |---|---|---|
 | `name` | 必填 | 能让人和 Agent 区分用途的短名称 |
-| `type` | 必填 | 初始支持 `document`、`report`、`image`、`script`、`skill`、`other` |
+| `type` | 必填 | 初始支持 `document`、`report`、`image`、`audio`、`script`、`skill`、`other` |
 | `location` | 必填 | 一般附件填原文件位置。Skill 填可克隆的 Git 仓库地址，允许本地 Git 路径 |
 | `description` | 可选 | Skill 建议写适用场景。沿用现有 `report` 接口时由可选的结果摘要填入 |
 | `save` | 可选 | 普通 attach 用布尔值 true 保存原件，省略或 false 不读文件 |
@@ -99,3 +99,7 @@ attachments:
 2. Agent 只选用其中一份。重复安装复用原克隆和链接，同名异源的链接保持原状。
 3. 修改本地 Skill 后 Git 工作区能看到差异，未经授权没有推送。升级后，旧 R 仍能定位原提交和子目录。
 4. 原有训练曲线和 HTML 报告可从所属 R 或 E 找到，附件列表不重复显示，也不执行外部内容。
+
+## 音频附件
+
+独立录音用 `type="audio"`，明确获准后加 `save:true`。仅位置不播放。无法识别时仅下载，旧 other 附件根据库内已存文件名和内容识别，不回读来源。普通附件不开放文章评论。见[音频交接](interface.md#音频交接)。

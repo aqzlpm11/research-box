@@ -89,6 +89,24 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。
 
+## 音频试听与交接
+
+先查 `describe.audio`。只保存获准的脱敏短样本。正文用 `![处理前](audio/440.wav)`，`files` 将相对名映射到本机绝对路径。独立附件用 `attach` 加 `type="audio",save=true`，省略 save 仅登记位置。先 `show(id)` 查清单，固定原 `rev`。正文用 `show(id="E013/R2",rev=6,file="audio/440.wav")`，报告另加原 `item`，独立附件只带 id、rev、item。评论 `anchor.kind="audio"` 按原版和 `file=anchor.path` 取整条。客户端不支持 audio 时加 `raw=true,offset=0`，按 next_offset 逐块解码拼接。只有元数据或字节时不能声称听过，不贴编码、不上传。
+
+支持 PCM WAV、MP3、FLAC 和 Ogg Opus/Vorbis（.ogg、.opus），单份最多 16 MiB。优先 16 kHz 单声道 16 位 PCM WAV。浏览器和 Agent 客户端的解码能力可能不同。
+
+已有报告可用 `report(location=本机绝对路径,save=true)` 导入。只改正文时复用已存音频。换音保留原相对名，查最新 rev 后换请求号，E/R/A 用 `edit.changes.files`，报告用原 item 和新的 files。原修订保留旧声音。
+
+```python
+# 参数 path 为获准的本机录音绝对路径。编号和版本仅为例子。
+submit(op="report", request_id="listen-01", target="E013/R2", rev=4,
+       title="句首对比", markdown="![处理前](audio/440.wav)", files={"audio/440.wav": path})
+submit(op="attach", request_id="listen-02", target="E013/R2", rev=5,
+       name="独立样本", type="audio", location=other_path, save=True)
+show(id="E013/R2", rev=6, item=3, file="audio/440.wav")
+show(id="E013/R2", rev=6, item=4, raw=True, offset=0)
+```
+
 ## 自定义 HTML 图表
 
 七种标准图优先。需要特殊交互时先查 `describe.plugins.html`，把 `single` 原文直接写入 `figs/radar.html`，不要 JSON 编码。正文写观察、依据和单位，用 `![识别准确率对比](figs/radar.html)` 引用。配合 `files={"figs/radar.html":"<获准导入的本机绝对路径>"}` 提交，已有报告也可用 `report(save=true,location=…)`。自包含 UTF-8，最大 16 MiB。仅运行可信来源的图表，不放敏感内容。点击运行后沙箱预置 ECharts 6.0.0，允许内联脚本、CSS、Canvas 和 SVG，禁止外链、网络和 eval。普通附件无运行入口。

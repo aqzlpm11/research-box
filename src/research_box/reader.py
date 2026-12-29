@@ -3,7 +3,7 @@ import base64
 from datetime import datetime
 import re
 
-from . import VERSION, report_files, settings
+from . import VERSION, audio, report_files, settings
 from .admission import KINDS, REF as LEGACY_REF, WRITABLE_STATES, require
 from .catalogue import attachments, deletion, is_tool_suggestion, numbered_reports, report_at, value
 from .history import at_revision, scope_assets
@@ -80,12 +80,17 @@ def public_attachment(entry, number, *, check=True):
     if result["saved"]:
         file = entry["file"]
         available = True
+        mime = file["mime"]
         if check:
             try:
-                report_files.stored(data_dir(), file)
-            except Rejected:
+                if mime in audio.MIME.values():
+                    path = report_files.blob_path(data_dir(), file["digest"])
+                    available = path.is_file() and path.stat().st_size == file["size"]
+                else:
+                    mime = attachment_mime(entry, report_files.stored(data_dir(), file))
+            except (OSError, Rejected):
                 available = False
-        result["file"] = dict(name=file["name"], mime=file["mime"], size=file["size"], available=available)
+        result["file"] = dict(name=file["name"], mime=mime, size=file["size"], available=available)
     return result
 
 
@@ -105,22 +110,45 @@ def read_attachment(section, args, details, metadata, download):
     data = report_files.stored(data_dir(), file)
     if download:
         return details["file"], data
-    offset = getattr(args, "offset", 0)
-    raw = getattr(args, "raw", False)
-    if raw:
-        source, size = data, 24 * 1024
-    elif file["mime"] in report_files.FORMATS.values():
+    mime = attachment_mime(entry, data)
+    details["file"]["mime"] = mime
+    if mime in audio.MIME.values():
+        return read_audio(args, details, data, mime)
+    if getattr(args, "raw", False):
+        return page(details, args, data)
+    if mime in report_files.FORMATS.values():
         ensure(not hasattr(args, "offset"), "INVALID_FIELD", "读取图片不支持 offset，按字节读取请加 raw=true")
-        return dict(details, mime=file["mime"]), data
-    else:
-        try:
-            source = data.decode("utf-8")
-        except UnicodeDecodeError:
-            source = None
-        if data.startswith(b"%PDF-") or source is None or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", source):
-            ensure(not hasattr(args, "offset"), "INVALID_FIELD", "二进制附件分块请加 raw=true")
-            return dict(details, next=f'取原件用 show(id="{args.id}",rev={args.rev},item={args.item},raw=true,offset=0)')
-        size = 4096
+        return dict(details, mime=mime), data
+    try:
+        source = data.decode("utf-8")
+    except UnicodeDecodeError:
+        source = None
+    if data.startswith(b"%PDF-") or source is None or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", source):
+        ensure(not hasattr(args, "offset"), "INVALID_FIELD", "二进制附件分块请加 raw=true")
+        return dict(details, next=f'取原件用 show(id="{args.id}",rev={args.rev},item={args.item},raw=true,offset=0)')
+    return page(details, args, source)
+
+
+def attachment_mime(entry, data):
+    file = entry["file"]
+    if entry["type"] == "other" and file["mime"] == "application/octet-stream":
+        return audio.identify(file["name"], data) or file["mime"]
+    return file["mime"]
+
+
+def read_audio(args, details, data, mime):
+    ensure(args.rev is not None and not hasattr(args, "limit"), "INVALID_FIELD", "请带 rev 读取音频，不支持 limit")
+    details.update(mime=mime, size=len(data))
+    if getattr(args, "raw", False):
+        return page(details, args, data)
+    ensure(not hasattr(args, "offset"), "INVALID_FIELD", "分块请加 raw=true")
+    return dict(details, next="不支持音频时保持原参数，加 raw=true,offset=0，按 next_offset 续取字节"), data
+
+
+def page(details, args, source):
+    offset = getattr(args, "offset", 0)
+    raw = isinstance(source, bytes)
+    size = 24 * 1024 if raw else 4096
     ensure(offset <= len(source), "INVALID_FIELD", "offset 超过附件末尾")
     chunk = source[offset:offset+size]
     end = offset + len(chunk)
@@ -243,6 +271,8 @@ def reader_data(box, web=False, checks=()):
 def reader(box, web=False, checks=()):
     data = reader_data(box, web, checks)
     template = read(settings.ROOT / "src/web/reader.html").replace("@@VERSION@@", VERSION)
+    if not web:
+        template = template.replace(" media-src blob:;", "")
     template = template.replace("/*STYLE*/", read(settings.ROOT / "src/web/reader.css"))
     template = template.replace("/*READER*/", read(settings.ROOT / "src/web/reader.js"))
     template = template.replace("/*MARKDOWN*/", read(settings.ROOT / "src/web/markdown.js"))
@@ -266,8 +296,7 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
     if getattr(args, "item", None):
         if not any(i == args.item for i, _ in numbered_reports(section)):
             return read_attachment(section, args, details, include_attachment, download)
-        ensure(not download and not hasattr(args, "raw") and
-               (hasattr(args, "file") or not hasattr(args, "offset")), "INVALID_FIELD", "报告不支持普通附件取件参数")
+        ensure(not download and (hasattr(args, "file") or not vars(args).keys() & {"raw", "offset"}), "INVALID_FIELD", "报告不支持普通附件取件参数")
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
                        summary=entry.get("summary", ""))
@@ -280,6 +309,13 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
         file = next((e for e in entry.get("figures", []) if e.get("type") and e["path"] == args.file), None)
         ensure(file, "UNKNOWN_REF", "本修订未保存该数据文件", field="file")
         content = report_files.stored(data_dir(), file)
+        if file["type"] == "audio":
+            if raw:
+                return "audio", content
+            details.pop("location", None)
+            details.update(path=args.file, type="audio", alt=file.get("alt",""))
+            return read_audio(args, details, content, file["mime"])
+        ensure(not hasattr(args, "raw"), "INVALID_FIELD", "图表不支持 raw")
         if file["type"] == "html":
             ensure(args.rev is not None, "INVALID_FIELD", "请先 show 获取修订，再带 rev 读取 HTML")
         if raw:
@@ -291,7 +327,7 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
                     **plugin.page(points, getattr(args, "offset", 0), getattr(args, "limit", 1000 if file["type"] == "html" else 200)))
     if getattr(args, "image", None) is not None:
         ensure(args.rev is not None, "INVALID_FIELD", "请先 show 取得正文修订号，再带 rev 读图")
-        image = next((i for i in entry.get("figures", []) if "mime" in i and i["path"] == args.image), None)
+        image = next((i for i in entry.get("figures", []) if "mime" in i and not i.get("type") and i["path"] == args.image), None)
         ensure(image is not None, "UNKNOWN_REF", "该修订没有保存图片 " + args.image, field="image")
         content = report_files.stored(data_dir(), image)
         details.update({k: image[k] for k in ("path", "alt", "caption", "mime")})

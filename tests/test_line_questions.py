@@ -31,6 +31,9 @@ DOC = """# 验证集对照
 class LineQuestions(ServiceFixture):
     def setUp(self):
         super().setUp()
+        self.prepare_run()
+
+    def prepare_run(self):
         self.open_project()
         env = self.environment()
         self.send("experiment", project=self.project, markdown="# 验证集对照实验\n\n同一验证集、同一计算口径。")

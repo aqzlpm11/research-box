@@ -31,7 +31,7 @@ export function installQuestions() {
   const project = () => rbReader.page.mode === 'inbox' ? '' : rbReader.page.projectFilter || '';
   const scope = () => project() ? {project:project()} : {page_only:true};
   const lookup = key => rbReader.record(key?.split('/')[0]);
-  const outside = 'button,input,textarea,select,.chart,.illustration,.question-mark,.question-float,.q-changed';
+  const outside = 'button,input,textarea,select,.chart,.sound,.illustration,.question-mark,.question-float,.q-changed';
   const owner = el => el.closest('[data-record]')?.dataset.record;
   const itemOf = el => Number(el.closest('[data-item]')?.dataset.item) || undefined;
   const rootFor = el => el.closest('article.md');
@@ -117,6 +117,10 @@ export function installQuestions() {
     const draft=address(media);
     if (!draft) return;
     const path=media.dataset.path;
+    if (media.matches('.sound')) {
+      draft.anchor={kind:'audio',path,title:media.dataset.title.slice(0,500)};
+      return compose(draft);
+    }
     if (media.matches('.chart')) {
       const hits=e ? media.hits?.(e) || [] : [];
       draft.anchor={kind:media.dataset.anchorKind,path,title:(media.dataset.title||path).slice(0,500)};
@@ -150,9 +154,9 @@ export function installQuestions() {
         const label='评论 '+items.length;
         if (doc.countButton.textContent!==label) doc.countButton.textContent=label;
       }
-      for (const media of doc.querySelectorAll('.chart[data-path],.illustration[data-path]')) {
+      for (const media of doc.querySelectorAll('.chart[data-path],.sound[data-path],.illustration[data-path]')) {
         if (media.pick) continue;
-        media.pick=questionButton(()=>media.dataset.plugin==="html"?mediaComment(media):picking(pickingNow===media?null:media));
+        media.pick=questionButton(()=>media.matches('.sound,[data-plugin="html"]')?mediaComment(media):picking(pickingNow===media?null:media));
         media.whole=button('评论整图',()=>mediaComment(media));
         media.whole.hidden=true;
         const frame=document.createElement('span');
@@ -248,6 +252,7 @@ export function installQuestions() {
     if (media.length!==1) return;
     const el=media[0];
     return {el,position:()=>{
+      if (a.kind==='audio') return el.getBoundingClientRect();
       if (a.kind==='line' || a.kind==='chart') return el.locate?.(a);
       const rect=el.querySelector('img')?.getBoundingClientRect();
       if (rect) return {right:rect.left+rect.width*(a.x??1),top:rect.top+rect.height*(a.y??0)};
@@ -394,7 +399,7 @@ export function installQuestions() {
           if (q===old[0]) paragraph(area,'历史评论');
           const card=document.createElement('section');card.className='review';
           paragraph(card,q.id+' · 我 · '+q.created_at.replace('T',' ').slice(0,16)+(q.deleted?' · 已删除':''));
-          paragraph(card,description(q)+(q.replaced?' · 原图已更新':q.changed?' · 原文已变化':'')).className='muted';
+          paragraph(card,description(q)+(q.replaced?(q.anchor.kind==='audio'?' · 原音频已更新':' · 原图已更新'):q.changed?' · 原文已变化':'')).className='muted';
           paragraph(card,q.text || q.question).className='comment-message';
           const actions=bar();
           if (q.text) {

@@ -36,7 +36,7 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 COOKIE = "research_box_owner"
 BODY_LIMIT = 128 * 1024
 WIRE_LIMIT = BODY_LIMIT + 6 * MIB  # JSON can escape one byte as six ASCII characters.
-UI_FILES = ("controls.js", "editor.js", "autocheck.js", "review-log.js", "rule-proposals.js", "questions.js", "charts/index.js", "charts/engine.js")
+UI_FILES = ("audio.js", "controls.js", "editor.js", "autocheck.js", "review-log.js", "rule-proposals.js", "questions.js", "charts/index.js", "charts/engine.js")
 CONNECT_FILES = {
     "/connect": ("connect.html", "text/html", None),
     "/connect.md": ("connect.md", "text/plain", None),
@@ -171,8 +171,8 @@ def rpc(app, msg):
 def tool_reply(reply, result):
     blocks = []
     if isinstance(result, tuple):
-        result, image = result
-        blocks.append(dict(type="image", mimeType=result["mime"], data=base64.b64encode(image).decode("ascii")))
+        result, media = result
+        blocks.append(dict(type=result["mime"].split("/")[0], mimeType=result["mime"], data=base64.b64encode(media).decode("ascii")))
     return dict(reply, result=dict(content=[dict(type="text", text=dump(result)), *blocks],
                 structuredContent=result, isError=result.get("ok") is False))
 
@@ -453,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/file":
                     kind, content = result
                     name = fields["file"].split("/")[-1]
-                    if kind == "html":
+                    if kind in ("html", "audio"):
                         self.emit(200, content, "application/octet-stream", original=name)
                     else:
                         self.emit(200, content, "application/json", filename=quote(name))

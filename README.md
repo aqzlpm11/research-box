@@ -84,10 +84,18 @@ python -B install_skill.py "<客户端技能目录>" --copy
 
 - 普通 `attach` 默认只登记位置。获准保存原件时才加 `save:true`，`location` 须为服务本机可读的单文件绝对路径，最大 16 MiB。确认文件可留存且不含凭据或敏感原始数据。可设置 `RESEARCH_BOX_IMPORT_DIR` 限定导入根目录。离线页仅提示回工作台取原件。
 - 先 `show(id)` 查看 `attachments`。有 `file` 的普通附件用 `show(id="E013/R2",rev=5,item=3)` 取图或读 UTF-8 文本。文本每页最多 4096 字符，按 `next_offset` 传下一页的 `offset`。取任意原件用 `show(id="E013/R2",rev=5,item=3,raw=true,offset=0)`，程序逐块解码 `base64` 后依次拼接，每块最多 24 KiB，按字节续读至 `has_more=false`。始终固定编号、修订和序号。只拿到元数据时不声称已读内容，不执行附件。
-- 已写好的本机 Markdown 报告用 `report` 提交标题、文件绝对路径 `location` 和 `save:true`。只读取这次明确导入的报告与该目录树内直接引用的图片和图表数据。普通链接、普通附件及仅登记位置的报告不会自动导入。
+- 已写好的本机 Markdown 报告用 `report` 提交标题、文件绝对路径 `location` 和 `save:true`。只读取这次明确导入的报告与该目录树内直接引用的图片、音频和图表文件。普通链接、普通附件及仅登记位置的报告不会自动导入。
 - 直接提交 E、R、A 或报告正文时用 `markdown` 和 `images`。只需给出新图或替换图的来源。工作台展开已存报告可原位看图、放大、下载、修改正文和查看历史。
 - 仅向受信任的本机客户端开放 MCP。默认可显式导入服务账号可读的本机普通文件。可将 `RESEARCH_BOX_IMPORT_DIR` 设为单个本机绝对目录来限制来源，HTTP 和 stdio 进程需分别继承此设置。仅在有权导入时提交，不能使用远程地址或链接重定向。
 - 备份整个数据目录，包含 `history.jsonl` 和 `images/`。旧账本无需迁移，不会自动补图。单独复制离线 HTML 只能保留文字与图注。详见[报告与图片](docs/report-files.md)。
+
+## 正文和附件试听
+
+正文写 `![处理前](audio/440.wav)`，通过 `files` 提供本机原件，或导入引用它的 Markdown 报告。独立附件用 `type="audio"` 和 `save:true`。工作台点击播放才加载，切换样本自动暂停上一条。支持拖动、下载原件和正文整条评论。离线页只给提示。
+
+支持 PCM WAV、MP3、FLAC、Ogg Vorbis 和 Opus，单份最多 16 MiB。只保存获准脱敏样本。播放取决于客户端，不转码、不自动转写。Agent 先查 `describe.audio`，见[音频交接](docs/interface.md#音频交接)。
+
+试用时把 [report.md](examples/audio/report.md) 复制到空临时目录，运行 `python -B examples/audio/generate.py <临时目录>/audio` 生成两段四秒的合成音。把报告作为本机 Markdown 用 `report` 和 `save:true` 导入测试库。生成器只写新文件。
 
 ## 随文科研图表
 

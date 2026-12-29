@@ -97,7 +97,7 @@ def _prepare_files(box, result, event, previous_text):
     fields = req["changes"] if op == "edit" else req
     blobs = {}
     if op == "attach" and req.get("save"):
-        event["attachment_file"], blobs = report_files.prepare_attachment(data_dir(), req["location"])
+        event["attachment_file"], blobs = report_files.prepare_attachment(data_dir(), req["location"], req["type"])
         apply_attachment(box, result, event)
     elif op in ("experiment", "asset", "run", "update", "edit", "report") and (
             fields.get("save") or fields.keys() & {"images", "files", "markdown"}):

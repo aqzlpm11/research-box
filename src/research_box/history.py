@@ -197,6 +197,7 @@ def document_target(box, receipt, op):
 
 
 def apply_attachment(box, receipt, event):
+    from .audio import MIME
     from .report_files import FORMATS, IMAGE_LIMIT
     req, file = event["request"], event["attachment_file"]
     require(req["op"] == "attach" and req.get("save") is True
@@ -204,12 +205,13 @@ def apply_attachment(box, receipt, event):
             and type(file["size"]) is int and 0 <= file["size"] <= IMAGE_LIMIT
             and isinstance(file["name"], str) and file["name"]
             and isinstance(file["digest"], str) and re.fullmatch("[a-f0-9]{64}", file["digest"])
-            and (file["mime"] in FORMATS.values() or file["mime"] == "application/octet-stream"),
+            and (file["mime"] in FORMATS.values() or file["mime"] in MIME.values() or file["mime"] == "application/octet-stream"),
             "附件原件描述无效")
     entry = attachments(box.sections[receipt["id"]])[receipt["item"] - 1]
     entry["file"] = file
     receipt["saved"] = True
-    if entry["type"] == "image" and file["mime"] not in FORMATS.values():
+    if ((entry["type"] == "image" and file["mime"] not in FORMATS.values()) or
+            (entry["type"] == "audio" and file["mime"] not in MIME.values())):
         receipt["warning"] = "已保存，仅可下载"
 
 

@@ -226,7 +226,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 | `edit` | E、E/R 或 A | `changes` | 直接修订提供的业务字段，包括终态和实际发生时间。保留旧版，无需审批 |
 | `delete` | E、A、R | 无额外字段 | 仅移入回收站。保留编号、运行、引用、资产及外部文件 |
 | `restore` | E、A、R | 无额外字段 | 恢复指定对象，沿用原编号 |
-| `attach` | E、E/R 或 A | `name, type, location, [description], [path], [save]` | 名称至多 80 字。普通类型为 document、report、image、script、other。同一父对象按类型、位置和相对子路径去重 |
+| `attach` | E、E/R 或 A | `name, type, location, [description], [path], [save]` | 名称至多 80 字。普通类型为 document、report、image、audio、script、other。同一父对象按类型、位置和相对子路径去重 |
 | `report` | E 或 E/R | `[item], [title], [location], [save], [summary], [markdown], [images]` | 新增需要标题和位置或正文。带 item 修订同一条，使用当前父记录 rev。普通 attach 不能当作已存报告修改 |
 
 **普通附件。** 普通 `attach` 默认只登记位置。获准保存原件时才加 `save:true`，`location` 须为服务本机可读的单文件绝对路径，最大 16 MiB。确认文件可留存且不含凭据或敏感原始数据。先 `show(id)` 查看 `attachments`。有 `file` 的普通附件用 `show(id="E013/R2",rev=5,item=3)` 取图或读 UTF-8 文本。文本每页最多 4096 字符，按 `next_offset` 传下一页的 `offset`。取任意原件用 `show(id="E013/R2",rev=5,item=3,raw=true,offset=0)`，程序逐块解码 `base64` 后依次拼接，每块最多 24 KiB，按字节续读至 `has_more=false`。始终固定编号、修订和序号。只拿到元数据时不声称已读内容，不执行附件。 仅位置时 `saved=false`。已存原件缺失或损坏时 `file.available=false`，不回读源地址。补存和回退边界见[附件说明](attachments.md)。
@@ -535,6 +535,26 @@ E、R、A 和报告在支持 `images` 的位置也可传 `files`。先查 `descr
 ## 升级与重连
 
 使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。 接口 version 与 history_format 保持原义。收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及数据目录后重连。
+
+## 音频交接
+
+先查 `describe.audio`。只保存获准的脱敏短样本。正文用 `![处理前](audio/440.wav)`，`files` 将相对名映射到本机绝对路径。独立附件用 `attach` 加 `type="audio",save=true`，省略 save 仅登记位置。先 `show(id)` 查清单，固定原 `rev`。正文用 `show(id="E013/R2",rev=6,file="audio/440.wav")`，报告另加原 `item`，独立附件只带 id、rev、item。评论 `anchor.kind="audio"` 按原版和 `file=anchor.path` 取整条。客户端不支持 audio 时加 `raw=true,offset=0`，按 next_offset 逐块解码拼接。只有元数据或字节时不能声称听过，不贴编码、不上传。
+
+支持 PCM WAV、MP3、FLAC 和 Ogg Opus/Vorbis（.ogg、.opus），单份最多 16 MiB。优先 16 kHz 单声道 16 位 PCM WAV。浏览器和 Agent 客户端的解码能力可能不同。
+
+已有报告可用 `report(location=本机绝对路径,save=true)` 导入。只改正文时复用已存音频。换音保留原相对名，查最新 rev 后换请求号，E/R/A 用 `edit.changes.files`，报告用原 item 和新的 files。原修订保留旧声音。
+
+```python
+# 参数 path 为获准的本机录音绝对路径。编号和版本仅为例子。
+submit(op="report", request_id="listen-01", target="E013/R2", rev=4,
+       title="句首对比", markdown="![处理前](audio/440.wav)", files={"audio/440.wav": path})
+submit(op="attach", request_id="listen-02", target="E013/R2", rev=5,
+       name="独立样本", type="audio", location=other_path, save=True)
+show(id="E013/R2", rev=6, item=3, file="audio/440.wav")
+show(id="E013/R2", rev=6, item=4, raw=True, offset=0)
+```
+
+正常读取不传 offset 或 limit，返回元数据和一块 MCP audio，mimeType 取 audio/wav、audio/mpeg、audio/flac 或 audio/ogg。原件模式每块最多 24 KiB，offset 以字节计，解码 base64 后按顺序拼接至 has_more=false。只对普通附件或随文音频开放 raw。图表继续使用各自分页。修订、序号或文件不匹配时不会回退最新版本。
 
 ## 自定义 HTML 图表
 

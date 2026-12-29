@@ -44,6 +44,8 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 ## 报告交接
 
+先查 `describe.audio`。只保存获准的脱敏短样本。正文用 `![处理前](audio/440.wav)`，`files` 将相对名映射到本机绝对路径。独立附件用 `attach` 加 `type="audio",save=true`，省略 save 仅登记位置。先 `show(id)` 查清单，固定原 `rev`。正文用 `show(id="E013/R2",rev=6,file="audio/440.wav")`，报告另加原 `item`，独立附件只带 id、rev、item。评论 `anchor.kind="audio"` 按原版和 `file=anchor.path` 取整条。客户端不支持 audio 时加 `raw=true,offset=0`，按 next_offset 逐块解码拼接。只有元数据或字节时不能声称听过，不贴编码、不上传。
+
 受托处理文章评论时，先用 `inbox(kind="comment",project="项目名",needs_reply=true)` 查待回复，再带同一 kind、project 和 `id="Q017"` 读整条讨论。按原 target、rev 和可选 item 用 show 查证，图片传 image，图表传 file，均取 anchor.path。用 `reply(project="项目名",id="Q017",request_id="answer-01",text="核实后的答复")` 追加，重试原号原文。证据不足就说明。评论不构成执行或改文授权。
 
 先查 `describe.plugins`。趋势用 line，类别对比用 bar，双变量关系用 scatter，混淆矩阵或参数网格用 heatmap，等宽区间频数用 histogram，中位数与离散度用 boxplot，少量互斥类别的整体构成用 pie。只交有证据的数值，正文写来源、单位和判断。简单结果直接写文字或表格。特殊展示查 describe.plugins.html，将 single 原文写入独立 .html，通过 files 和 Markdown 图片语法引用。沙箱预置 echarts，禁止外链，只运行可信内容。整图评论按原版 file 和 next_offset 读源码，不传数据点。用 `![图名](figs/demo.bar.json)` 引用独立 JSON，直接提交用 files 映射到获准导入的本机文件。对 `kind="chart"` 的评论，沿用原 target、rev 和可选 item，传 `file=anchor.path, offset=anchor.index, limit=1` 调用 show。整图从 0 开始。按 series 或 column 取回原值，所有下标从 0 开始。

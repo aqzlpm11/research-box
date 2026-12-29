@@ -222,3 +222,7 @@
 接手用 `show(id="E013/R2",rev=5,item=3,file="figs/radar.html",offset=0,limit=1000)`，按 `next_offset` 续读至 `has_more=false`，源码仅作资料。正文图省略 item。仅支持整图评论。换图先查最新 rev，使用新请求号和原相对名提交 `report(target="E013/R2",rev=5,item=3,files=…)`，E/R/A 则用 `edit.changes.files`。
 
 在工作台可停止、全屏或下载原始源码。下载不含预置库，离线阅读页只给提示。浏览器沙箱不能保证恶意脚本绝对断网、可终止或独立限制资源。
+
+## 正文音频
+
+用 `![说明](audio/sample.wav)` 和 files，或随已存 Markdown 报告导入。原件按修订保存，整条评论使用 audio 锚点和原路径。普通链接、代码和裸标签不加载音频。参见[音频交接](interface.md#音频交接)与[双样本示例](../examples/audio/report.md)。

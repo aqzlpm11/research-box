@@ -54,10 +54,24 @@ function locationText(text){
     marker[0]+'</a>'+esc(text.slice(marker[0].length));
 }
 // Marked only tokenizes. All elements and attributes below are chosen by the reader.
+function sound(title,file,url,path){
+  const key=path?' data-path="'+esc(path)+'"':'';
+  return '<span class="sound"'+key+' data-title="'+esc(title)+'" data-mime="'+esc(file.mime)+'">'+
+    '<span>'+esc(title)+'</span><button type="button" aria-label="播放 '+esc(title)+'">播放</button>'+
+    '<a download href="'+url+'">下载原件</a><small role="status"></small></span>';
+}
 function illustration(token,doc){
   let path=token.href;
   try{path=decodeURIComponent(path)}catch{}
   const file=doc?.files?.find(f=>f.path===path);
+  if(file?.type==='audio'){
+    const title=token.text||file.alt||path;
+    if(!data.web || !file.available)
+      return '<span class="muted">'+esc(title)+' · '+(!data.web?'请回工作台试听':'已存音频缺失或损坏')+'</span>';
+    const params=new URLSearchParams({id:doc.id,rev:doc.rev,file:path});
+    if(doc.item)params.set('item',doc.item);
+    return sound(title,file,esc('/api/file?'+params),path);
+  }
   const name = file?.plugin || /\.([A-Za-z][A-Za-z0-9_-]*)\.json$/.exec(path)?.[1];
   if(name && !doc?.images?.some(img=>img.path===path)){
     const title = esc(token.text||file?.alt||path);
@@ -334,13 +348,14 @@ function attachmentView(entry,id,rev){
   const file=entry.file;
   if(!file)return [entry.saved?'已存报告':entry.type==='skill'?'skill':entry.type+' · 仅位置',''];
   if(!file.available)return ['已存文件缺失或损坏',''];
-  if(!data.web)return ['已保存原件，请回工作台查看或下载',''];
+  if(!data.web)return [file.mime.startsWith('audio/')?'已保存原件，请回工作台试听':'已保存原件，请回工作台查看或下载',''];
   const url=esc('/api/attachment?'+new URLSearchParams({id,rev,item:entry.item}));
+  if(file.mime.startsWith('audio/'))return ['已保存',sound(entry.name,file,url)];
   const image=file.mime.startsWith('image/');
   const preview=image?'<button type="button" aria-label="放大图片"><img loading="lazy" src="'+url+
     '&amp;preview=1" alt="'+esc(entry.name)+'"></button>':'';
   const link='<a href="'+url+'" download="'+esc(file.name)+'">下载原件</a>';
-  const status=entry.type==='image'&&!image?'已保存，仅可下载':'已保存';
+  const status=(entry.type==='audio'||(entry.type==='image'&&!image))?'已保存，仅可下载':'已保存';
   return [status,'<div class="attachment-file illustration">'+preview+link+'</div>'];
 }
 function renderSection(s,focus,guideRev,from,historical){

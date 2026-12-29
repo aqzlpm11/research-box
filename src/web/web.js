@@ -2,6 +2,7 @@ import { installQuestions } from './ui/questions.js';
 import { notice, moveRecord, editRecord, revisions } from './ui/editor.js';
 import { installBadge } from './ui/rule-proposals.js';
 import { settings, policyBar } from './ui/autocheck.js';
+import './ui/audio.js';
 import './ui/charts/index.js';
 import { $, labels, actionNames, api, button, bar, dialog, control, choice, refresh, resume } from './ui/controls.js';
 const { ids, assetType, field, showList } = rbReader;
