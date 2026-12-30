@@ -20,6 +20,7 @@ async page => {
   const dialog=page.locator('dialog[open]').last();
   const resources=()=>page.evaluate(()=>performance.getEntriesByType('resource').map(r=>r.name));
   await report.waitFor();
+  check(!await report.locator('.chart').count(),'collapsed report rendered chart markup');
   check(!(await resources()).some(url=>url.includes('/api/file')),'collapsed report loaded files');
   check(!(await resources()).some(url=>url.endsWith('/echarts.min.js') || url.endsWith('charts/line.js')),
     'closed report loaded renderer');

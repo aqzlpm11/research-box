@@ -147,12 +147,12 @@ def compare_section(result,key,old,new,a,b):
             compare_files(lambda *args,**kw:add(*args,item=item,**kw),before,after)
 
 
-def changes(req):
+def changes(req, snapshot=None):
     ensure(isinstance(req,dict) and set(req)=={"project","id","rev","read_rev"} and valid(req["id"],req["rev"])
            and valid(req["id"],req["read_rev"]),"INVALID_FIELD","请提供当前实验和已阅版本")
     key,base=req["id"],req["read_rev"]
     with locked():
-        box=load()[0]
+        box=snapshot() if snapshot else load()[0]
         row=box.records.get(key)
         ensure(row and row["project"]==req["project"],"INVALID_FIELD","实验与项目不匹配")
         ensure(not row.get("deleted") and row["rev"]==req["rev"] and preferences(box).get(key)==base

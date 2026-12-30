@@ -170,22 +170,49 @@ def stored(storage, item):
     raise Rejected("UNKNOWN_REF", "已存图片缺失或损坏：" + item["path"], field="image")
 
 
-def manifest(storage, doc, *, files=False, web=None):
+def file_sizes(storage):
+    """One directory pass for availability hints. Downloads still verify the original."""
+    folder = storage / "images"
+    sizes = {}
+    try:
+        if not folder.is_symlink() and folder.resolve() == folder:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not re.fullmatch("[a-f0-9]{64}", entry.name):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400:
+                        sizes[entry.name] = info.st_size
+    except OSError:
+        pass
+    return sizes
+
+
+def manifest(storage, doc, *, files=False, web=None, sizes=None, plugins=None):
     result = []
     for entry in doc.get("figures", []):
         if bool(entry.get("type")) != files:
             continue
-        try:
-            path = blob_path(storage, entry["digest"])
-            available = path.is_file() and ("size" not in entry or path.stat().st_size == entry["size"])
-        except (OSError, Rejected):
-            available = False
+        if sizes is not None:
+            size = sizes.get(entry["digest"])
+            available = size is not None and size == entry.get("size", size)
+        else:
+            try:
+                path = blob_path(storage, entry["digest"])
+                available = path.is_file() and ("size" not in entry or path.stat().st_size == entry["size"])
+            except (OSError, Rejected):
+                available = False
         public = {k: v for k, v in entry.items() if k not in ("digest", "caption")}
         if files and entry["type"] != "audio":
             name = entry["type"]
-            public.update(plugin=name, supported=supported(web, name) if web else name in PLUGINS)
+            if plugins is None:
+                plugins = installed(web) if web else PLUGINS
+            public.update(plugin=name, supported=name in plugins)
             if web and name == "chart":
-                missing = [key for key in entry["types"] if not supported(web, key)]
+                missing = [key for key in entry["types"] if key not in plugins]
                 if missing:
                     public.update(supported=False, missing=missing)
         result.append(dict(public, available=available))

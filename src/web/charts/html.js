@@ -51,7 +51,7 @@ export async function htmlSettings(pane){
 
 // This function runs inside the opaque iframe before author code. Send only geometry.
 function measure(token){
-  let raf,last;
+  let raf,last,overflow;
   const schedule=()=>{
     cancelAnimationFrame(raf);
     raf=requestAnimationFrame(()=>{
@@ -78,6 +78,15 @@ function measure(token){
         height+=parseFloat(style.paddingBottom)||0;
         height+=parseFloat(style.marginBottom)||0;
         const size=[Math.ceil(width),Math.max(1,Math.ceil(height))];
+        // A newly narrowed grid can still contain the previous frame's wide
+        // canvases. Confirm overflow before enlarging the iframe permanently.
+        const candidate=size[0]>innerWidth?innerWidth+':'+size[0]:null;
+        if(candidate&&candidate!==overflow){
+          overflow=candidate;
+          schedule();
+          return;
+        }
+        overflow=null;
         if(last!==size.join()){
           last=size.join();
           parent.postMessage({token,viewport:innerWidth,width:size[0],height:size[1]},'*');

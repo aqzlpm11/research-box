@@ -360,10 +360,30 @@ function attachmentView(entry,id,rev){
   const status=(entry.type==='audio'||(entry.type==='image'&&!image))?'已保存，仅可下载':'已保存';
   return [status,'<div class="attachment-file illustration">'+preview+link+'</div>'];
 }
+// Keep source text searchable, but parse folded documents only when needed.
+function hydrate(doc){
+  if(!doc?.hasAttribute('data-pending'))return;
+  const key=doc.dataset.pending;
+  const record=byId[key.split('/')[0]];
+  const section=record.sections.find(s=>s.key===key);
+  const item=Number(doc.parentElement.dataset.item);
+  const source=item?section.attachments[item-1]:section;
+  doc.innerHTML=renderMarkdown(source.markdown,key,!item,
+    {id:key,rev:record.rev,item:item||undefined,images:source.images,files:source.files});
+  delete doc.dataset.pending;
+}
+document.addEventListener('toggle',event=>{
+  const el=event.target;
+  if(el.isConnected&&el.open&&el.matches('details.run,details[data-item]')){
+    hydrate(el.querySelector(':scope > article[data-pending]'));
+    online?.questions?.schedule();
+  }
+},true);
 function renderSection(s,focus,guideRev,from,historical){
   const run=s.key.includes('/');
   const sections=[], entries=[], locations=[], meta=[];
   const record=historical||byId[s.key.split('/')[0]];
+  const defer=online&&!historical&&!record.deleted;
   let state='',who='';
   for(const line of s.body.split('\n')){
     if(!line.trim()) continue;
@@ -383,7 +403,9 @@ function renderSection(s,focus,guideRev,from,historical){
     if(val)meta.push([name,esc(String(val))]);
   }
   if(s.markdown){
-    sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1">'+
+    if(defer&&run&&focus!==s.key){
+      sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1" data-pending="'+s.key+'"></article>');
+    }else sections.push('<article class="md" id="'+s.key+'-body" tabindex="-1">'+
       renderMarkdown(s.markdown,s.key,run,{id:s.key,rev:record.rev,images:s.images,files:s.files})+'</article>');
   }
   if(s.origin)entries.push(['产自',ref(s.origin)]);
@@ -403,10 +425,15 @@ function renderSection(s,focus,guideRev,from,historical){
       if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
       if(a.location)fields.push([a.type==='skill'?'Git 仓库':'位置',locationText(a.location)]);
       if(a.path||a.type==='skill')fields.push(['子目录',esc(a.path||'仓库根目录')]);
+      let article='';
+      if(a.saved&&!a.file){
+        article=defer?'<article class="md" data-pending="'+s.key+'"></article>':
+          '<article class="md">'+renderMarkdown(a.markdown,s.key,false,
+            {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>';
+      }
       text+='<details data-item="'+(i+1)+'" id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
         esc(a.name)+' · '+esc(status)+'</summary>'+facts(fields)+
-        (a.saved&&!a.file?'<article class="md">'+renderMarkdown(a.markdown,s.key,false,
-          {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>':'')+'</details>'+controls;
+        article+'</details>'+controls;
     });
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';
@@ -630,7 +657,10 @@ function route(){
   detail(byId[selected],focus,Number(revision),from);
   online?.questions?.reload();
   const material=focus&&params.has('report')?$(focus+'-report-'+params.get('report')):null;
-  if(material)material.closest('details').open=true;
+  if(material){
+    hydrate(material.querySelector('article.md'));
+    material.open=true;
+  }
   const prose=focus&&params.has('body')?$(focus+'-body'):null;
   if(prose?.tagName==='DETAILS')prose.open=true;
   const destination=material||prose||(revision?$('guide-'+revision)?.querySelector('summary'):focus?.includes('/')?$(focus):null);
@@ -709,7 +739,7 @@ function refresh(updated){
 }
 if(!data.web)route();
 return {
-  mount,refresh,route,url,showList,
+  mount,refresh,route,url,showList,hydrate,
   blocks:(text,run)=>markdownPlan(text,run).blocks,
   setPinned(key,pinned){
     const record=byId[key];

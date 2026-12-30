@@ -1,5 +1,6 @@
 """Public records, reports and standalone reader assembly."""
 import base64
+from functools import partial
 from datetime import datetime
 import re
 
@@ -160,14 +161,16 @@ def page(details, args, source):
     return details
 
 
-def public_section(section, legacy=False, reading=False):
+def public_section(section, legacy=False, reading=False, manifest=None):
+    if manifest is None and (reading or section.get("figures")):
+        manifest = partial(report_files.manifest, data_dir(), web=settings.ROOT / "src/web")
     result = dict(section, attachments=[public_attachment(a, i) for i, a in enumerate(attachments(section), 1)])
     if result.pop("_input_revs", {}):
         result["inputs"] = registered_inputs(section)
     result.pop("figures", None)
     if section.get("figures"):
-        result["images"] = report_files.manifest(data_dir(), section)
-        result["files"] = report_files.manifest(data_dir(), section, files=True, web=settings.ROOT / "src/web")
+        result["images"] = manifest(section)
+        result["files"] = manifest(section, files=True)
     if not legacy:
         result.pop("reports", None)
     elif "reports" in result:
@@ -177,13 +180,13 @@ def public_section(section, legacy=False, reading=False):
             entry = result["attachments"][number - 1]
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
-                entry.update(markdown=report["markdown"], images=report_files.manifest(data_dir(), report),
-                             files=report_files.manifest(data_dir(), report, files=True, web=settings.ROOT / "src/web"))
+                entry.update(markdown=report["markdown"], images=manifest(report),
+                             files=manifest(report, files=True))
     return result
 
 
-def public_row(row, legacy=False, reading=False):
-    result = dict(row, sections=[public_section(s, legacy, reading) for s in row["sections"] if not s.get("deleted")])
+def public_row(row, legacy=False, reading=False, manifest=None):
+    result = dict(row, sections=[public_section(s, legacy, reading, manifest) for s in row["sections"] if not s.get("deleted")])
     if row["id"][0] in "EA":
         for section in result["sections"]:
             section["markdown"] = document(row, section)
@@ -212,7 +215,12 @@ def read_pins():
 def reader_data(box, web=False, checks=()):
     starter = starter_records(box) if web else []
     rows = starter or sorted_records(box)
-    records = [public_row(r, reading=True) for r in rows if not r.get("deleted")]
+    storage = data_dir()
+    web_root = settings.ROOT / "src/web"
+    plugins = report_files.installed(web_root)
+    manifest = partial(report_files.manifest, storage, web=web_root,
+                       sizes=report_files.file_sizes(storage), plugins=plugins)
+    records = [public_row(r, reading=True, manifest=manifest) for r in rows if not r.get("deleted")]
     if web and not starter:
         try:
             marks = reading.preferences(box)
@@ -238,24 +246,28 @@ def reader_data(box, web=False, checks=()):
         if row.get("deleted"):
             deleted_ids.append(row["id"])
             if web:
-                trash.append(public_row(row, reading=True))
+                trash.append(public_row(row, reading=True, manifest=manifest))
         elif row["id"].startswith("E"):
             for s in row["sections"][1:]:
                 if s.get("deleted"):
                     deleted_ids.append(s["key"])
                     if web:
-                        run = public_section(s, reading=True)
+                        run = public_section(s, reading=True, manifest=manifest)
                         run["markdown"] = document(row, s)
                         trash.append(dict(id=s["key"], title=row["title"], project=row["project"],
                                           rev=row["rev"], sections=[run], updated_at=s["updated_at"],
                                           deleted=True, deleted_at=s["deleted_at"]))
+    links = getattr(box, "snapshot_links", None)
+    if links is None:
+        links = index(rows, moved=box.moved)
+        if not starter and rows and hasattr(box, "snapshot_log"):
+            box.snapshot_links = links
     return dict(sequence=box.sequence, checkpoint=box.checkpoint, projects=box.projects, web=web,
                 records=records,
-                plugins={name: handler.anchor_kind for name, handler in
-                         report_files.installed(settings.ROOT / "src/web").items()} if web else {},
+                plugins={name: handler.anchor_kind for name, handler in plugins.items()} if web else {},
                 trash=trash, deleted_ids=deleted_ids,
                 enums=dict(kinds=KINDS, roles=ROLES, states=WRITABLE_STATES),
-                starter=bool(starter), moved={} if starter else box.moved, links=index(rows, moved=box.moved),
+                starter=bool(starter), moved={} if starter else box.moved, links=links,
                 suggestions=tool_suggestions(box), time=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 

@@ -179,6 +179,7 @@ function highlight(row,changes,bar,base){
     if(kind==='new_run'||kind==='in')added++;
     else if(run)updated.add(key);
     if(kind==='new_report')reports++;
+    if(kind==='markdown'||change.path)rbReader.hydrate(doc);
     if(kind==='markdown'){
       try{
         const blocks=text=>rbReader.blocks(text,run&&!item);

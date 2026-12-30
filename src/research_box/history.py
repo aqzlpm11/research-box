@@ -1,5 +1,6 @@
 """Read-only ledger replay and revision lookup."""
 import re
+from threading import Lock
 
 from . import settings
 from .admission import require
@@ -63,9 +64,36 @@ def remember_places(box, key, req, at, changed):
 
 def load(until=None, *, storage=None, on_bypass=None):
     """Replay admitted actions. Checksums detect accidental edits, not identity."""
-    box = Box()
-    box.scoped = False
-    previous = ""
+    log = _read_log(storage)
+    box = _replay(log, until, on_bypass=on_bypass)
+    return box, log, box.checkpoint
+
+
+class ReadCache:
+    """One verified web snapshot per server. Never pass it to a writer or preview."""
+    def __init__(self):
+        self.lock = Lock()
+        self.box = None
+        self.raw = None
+
+    def current(self):
+        with self.lock:
+            # Compare contents, not timestamps: independent writers and restored files
+            # must be visible, even for same-size edits with preserved mtime.
+            raw = _read_log(None, binary=True)
+            if raw != self.raw:
+                try:
+                    log = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+                except UnicodeError as exc:
+                    raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
+                box = _replay(log, readonly=True)
+                box.snapshot_log = log
+                self.box = box
+                self.raw = raw
+            return self.box
+
+
+def _read_log(storage, *, binary=False):
     base = storage or data_dir()
     log_path = base / LOG
     if storage is None and base == settings.current(settings.ROOT).file.parent / "data" and (settings.ROOT / LOG).exists():
@@ -73,17 +101,24 @@ def load(until=None, *, storage=None, on_bypass=None):
     try:
         require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
         if log_path.exists():
-            log = read(log_path)
+            log = log_path.read_bytes() if binary else read(log_path)
         else:
             for name in FOLDERS:
                 folder = base / name
                 require(not folder.is_symlink() and folder.resolve() == folder
                         and (not folder.exists() or not any(folder.iterdir())),
                         "正式记录目录已有内容，请从备份恢复账本")
-            inspect_page(box, allow_missing=True, storage=base)
-            log = ""
+            inspect_page(Box(), allow_missing=True, storage=base)
+            log = b"" if binary else ""
     except (OSError, ValueError) as exc:
         raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
+    return log
+
+
+def _replay(log, until=None, *, on_bypass=None, readonly=False):
+    box = Box()
+    box.scoped = False
+    previous = ""
     format_seen = 1
     for i, line in enumerate(log.removesuffix("\n").split("\n") if log else (), 1):
         if until is not None and i > until:
@@ -100,8 +135,8 @@ def load(until=None, *, storage=None, on_bypass=None):
                 box.scoped = True
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
-            old_view = (projection(old), legacy_view(box, old)) if old else None
-            if req["op"] == "edit" and "parent" in req["changes"]:
+            old_view = (projection(old), legacy_view(box, old)) if old and not readonly else None
+            if not readonly and req["op"] == "edit" and "parent" in req["changes"]:
                 box.previous_views[target] = old_view
                 old_view = (projection(box.records[req["changes"]["parent"]]),)
             if ver == 1:
@@ -148,7 +183,7 @@ def load(until=None, *, storage=None, on_bypass=None):
     if not box.scoped:
         scope_assets(box.records.values(), box.projects)
         box.scoped = True
-    return box, log, previous
+    return box
 
 
 def record_revision(box, result, seq, event, old_view=None):
@@ -233,11 +268,15 @@ def at_revision(box, args):
         seq = box.revisions.get((key, args.rev))
         ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
         current = box
-        box, _, _ = load(until=seq)
+        if not hasattr(current, "snapshot_log"):
+            box, _, _ = load(until=seq)
+        elif current.records[key]["rev"] != args.rev:
+            box = _replay(current.snapshot_log, seq, readonly=True)
         # A legacy asset can be assigned by a later reference or owner decision.
-        for asset, row in box.records.items():
-            if asset.startswith("A"):
-                row["project"] = current.records[asset]["project"]
+        if box is not current:
+            for asset, row in box.records.items():
+                if asset.startswith("A"):
+                    row["project"] = current.records[asset]["project"]
         ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
     if getattr(args, "project", None) is not None:
         ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")

@@ -228,7 +228,7 @@ def read_args(name, args, defaults):
     return SimpleNamespace(**(defaults | args))
 
 
-def dispatch(name, args):
+def dispatch(name, args, *, snapshot=None):
     ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
     ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
     if name in ("suggest", "inbox") and args.get("kind") == "rules":
@@ -242,7 +242,7 @@ def dispatch(name, args):
         if name == "suggest":
             args = {"op": "suggest"} | args
         return commit(name, args, source=f"mcp.{name}")
-    box, _, _ = load()
+    box = snapshot() if snapshot else load()[0]
     if name == "describe":
         read_args(name, args, {})
         return describe(box)

@@ -11,6 +11,7 @@ from pathlib import Path
 import argparse
 import ast
 import base64
+import gzip
 import io
 import re
 import secrets
@@ -22,7 +23,7 @@ from . import VERSION, autocheck, questions, reading, review_log, rule_proposals
 from .catalogue import attachments
 from .commands import commit, set_pin
 from .environment import check_binding, run_check, web_checks
-from .history import at_revision, load
+from .history import ReadCache, at_revision, load
 from .projections import markdown
 from .reader import public_row, read_document, reader, reader_data, show, starter_records
 from .report_files import FORMATS, MIB, installed, mime_type
@@ -49,6 +50,7 @@ CONNECT_FILES = {
 class App:
     def __init__(self):
         self.owner_cookie = secrets.token_urlsafe(32)
+        self.reads = ReadCache()
         self.pending = {}
         self.checking = set()
         self.lock = Lock()
@@ -324,6 +326,11 @@ class Handler(BaseHTTPRequestHandler):
         elif isinstance(content, str):
             content = content.encode()
         self.send_response(status)
+        if self.path in ("/", "/api/data", "/echarts.min.js") and len(content) >= 4096:
+            self.send_header("Vary", "Accept-Encoding")
+            if "gzip" in [token.strip().lower() for token in self.headers.get("Accept-Encoding", "").split(",")]:
+                content = gzip.compress(content, compresslevel=1)
+                self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
@@ -395,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                 content = connection_document(name, self.server.server_port)
                 self.emit(200, content, media + "; charset=utf-8", filename=download)
             elif path == "/":
-                self.emit(200, reader(load()[0], web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
+                self.emit(200, reader(self.app.reads.current(), web=True, checks=web_checks()), "text/html; charset=utf-8", cookie=True)
             elif path == "/echarts.min.js":
                 library = settings.ROOT / "src/web/vendor/echarts.min.js"
                 if not library.is_file():
@@ -415,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.emit(200, read(web / file), "text/javascript; charset=utf-8")
             elif path == "/api/data":
-                self.emit(200, reader_data(load()[0], web=True, checks=web_checks()))
+                self.emit(200, reader_data(self.app.reads.current(), web=True, checks=web_checks()))
             elif path in ("/api/asset", "/api/document", "/api/image", "/api/file", "/api/attachment"):
                 args = parse_qs(target.query, keep_blank_values=True)
                 ensure(all(len(values) == 1 for values in args.values()), "INVALID_FIELD", "重复参数")
@@ -432,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                     ensure(preview in ("0", "1") and "item" in fields and
                            fields.keys() <= {"id", "rev", "project", "item"}, "INVALID_FIELD", "请指定附件编号、修订和序号")
                     query = read_args("show", fields, {})
-                    file, data = read_document(load()[0], query, download=True)
+                    file, data = read_document(self.app.reads.current(), query, download=True)
                     if preview == "1":
                         ensure(file["mime"] in FORMATS.values() and
                                mime_type(data, "item") == file["mime"], "INVALID_FIELD", "仅支持静态图片预览")
@@ -445,10 +452,10 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/asset":
                     ensure(set(fields) == {"id", "rev", "project"} and re.fullmatch(r"A[0-9]{3,}", query.id)
                            and query.project.strip(), "INVALID_FIELD", "请指定资产编号、项目和修订号")
-                    original = at_revision(load()[0], query)
+                    original = at_revision(self.app.reads.current(), query)
                     self.emit(200, public_row(original.records[query.id], reading=True))
                     return
-                result = read_document(load()[0], query, raw=path == "/api/file",
+                result = read_document(self.app.reads.current(), query, raw=path == "/api/file",
                                           include_attachment=path == "/api/document")
                 if path == "/api/file":
                     kind, content = result
@@ -465,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/markdown":
                 args = parse_qs(target.query)
                 ident = args.get("id", [""])[0]
-                box, _, _ = load()
+                box = self.app.reads.current()
                 if "rev" in args:
                     rev = args["rev"][0]
                     ensure(rev.isascii() and rev.isdigit() and len(rev) <= 12, "INVALID_FIELD", "修订号无效")
@@ -502,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/experiments/read":
                 self.emit(200, reading.confirm(req))
             elif path == "/api/owner/experiments/changes":
-                self.emit(200, reading.changes(req))
+                self.emit(200, reading.changes(req, self.app.reads.current))
             elif path == "/api/owner/pin":
                 self.emit(200, set_pin(req))
             elif path == "/api/submit":
@@ -517,7 +524,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, commit("submit", req, source="web.submit"))
             elif path == "/api/owner/questions/list":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题查询参数")
-                self.emit(200, self.app.tool("inbox", {"kind": "question"} | req))
+                self.emit(200, dispatch("inbox", {"kind": "question"} | req, snapshot=self.app.reads.current))
             elif path in ("/api/owner/questions/add", "/api/owner/questions/remove", "/api/owner/questions/reply"):
                 self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
             elif path == "/api/owner/autocheck/fallback":

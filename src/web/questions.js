@@ -143,6 +143,7 @@ export function installQuestions() {
       const addr=address(doc);
       if (!addr) continue;
       const items=active.filter(q=>currentTarget(q)===addr.target && q.item===addr.item);
+      if (items.length) rbReader.hydrate(doc);
       if (items.length && !doc.countButton) {
         doc.countButton=button('',()=>openList(doc.comments));
         doc.countButton.className='question-list';

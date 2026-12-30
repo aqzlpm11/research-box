@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 import rb
+from src.research_box import history
 from .service_fixture import ServiceFixture
 
 FILE = "experiment-read.local.json"
@@ -88,7 +89,7 @@ class Reading(ServiceFixture):
         self.send("attach",target="E001/R1",rev=4,name="说明",type="other",location="本机")
         self.send("report",target="E001/R1",rev=5,title="报告",markdown="正文")
         self.changes(5,2,409)
-        with patch("src.research_box.history.load",wraps=rb.load) as replay:
+        with patch.object(history, "_replay", wraps=history._replay) as replay:
             diff=self.changes(6,2)["changes"]
             self.assertEqual(replay.call_count,1)
         self.assertIn("进行中",str(diff))
