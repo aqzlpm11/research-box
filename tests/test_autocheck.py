@@ -320,6 +320,25 @@ class AutoCheckTests(ServiceFixture):
             self.assertEqual("10 条" in run["markdown"], changed)
         self.assertTrue(all(x["written"] for x in self.post("owner/autocheck/history", {})["items"]))
 
+    def test_batch_stale(self):
+        req = self.prepare_batch()
+        self.mode("required")
+        with patch.object(commands,"publish",side_effect=OSError):
+            self.assertEqual(self.submit(request=req)["view_status"],"stale")
+        rows = self.post("owner/autocheck/history", {})["items"]
+        self.assertEqual(len({r["batch"]["id"] for r in rows}),1)
+        self.assertTrue(all(r["written"] and "first" not in r["batch"] for r in rows))
+        self.totals(3,4)
+
+    def test_batch_store_failure(self):
+        req = self.prepare_batch()
+        self.mode("required")
+        with patch.object(review_log.store,"write_detail",side_effect=OSError):
+            result = self.submit(request=req)
+        self.assertEqual(result,self.submit(request=req))
+        self.totals(3,4)
+        self.assertTrue((self.base / review_log.FAILED).exists())
+
     def test_batch_override(self):
         req = self.prepare_batch()
         self.mode()
@@ -329,7 +348,18 @@ class AutoCheckTests(ServiceFixture):
         self.assertTrue(issue["autocheck"]["can_skip"])
         self.totals(3, 0)
         path = "owner/autocheck/history"
-        self.assertFalse(any(x["written"] for x in self.post(path, {})["items"]))
+        rows = self.post(path, {})["items"]
+        self.assertFalse(any(x["written"] for x in rows))
+        initial, = {r["batch"]["id"] for r in rows}
+        self.assertEqual({r["batch"]["position"] for r in rows}, {1, 2, 4})
+        for row in rows:
+            self.assertEqual(row["batch"]["total"], 4)
+            self.assertEqual(row["batch"]["first"]["target"], "E001/R1")
+            self.assertNotIn("failures", row)
+            detail = self.post(path, dict(id=row["id"]))
+            self.assertEqual(detail["batch_request"], req["request_id"])
+            failure, = detail["failures"]
+            self.assertEqual((failure["position"],failure["issues"][0]["rule_id"]), (2,"AC03"))
         denied = req["items"][1]
         denied["skip_autocheck"] = True
         self.submit("INVALID_FIELD", request=req)
@@ -344,6 +374,10 @@ class AutoCheckTests(ServiceFixture):
         self.totals(9, 4)
         paired, = [x for x in self.post(path, {})["items"] if x.get("paired")]
         self.assertEqual(self.post(path, dict(id=paired["id"]))["override_reason"], denied["override_reason"])
+        self.assertNotEqual(paired["batch"]["id"], initial)
+        self.assertNotIn("first", paired["batch"])
+        self.assertEqual(self.post(path, dict(id=paired["original_id"]))["batch"]["id"], initial)
+        self.assertNotIn(initial, rb.read(self.base / rb.LOG))
         stats = self.post("owner/autocheck/stats", dict(days=7, project=self.project, op="edit"))
         rule, = [r for r in stats["versions"] if r["rule"] == "AC03"]
         self.assertEqual((rule["participated"], rule["triggered"], rule["overridden"]), (9, 3, 1))
@@ -421,6 +455,10 @@ class AutoCheckTests(ServiceFixture):
                 finally:
                     self.release.set()
                 future.result()
+                latest = self.post("owner/autocheck/history", {})["items"][0]
+                self.assertEqual(latest["batch"]["first"]["code"], code)
+                if i:
+                    self.assertEqual(latest["batch"]["first"]["target"], "E002")
         self.totals(6, 1)
 
     def test_archive_review_boundary(self):

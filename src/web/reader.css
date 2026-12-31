@@ -51,12 +51,15 @@ nav small{font-size:12px;margin-left:5px}
 #list .compact{table-layout:fixed;background:var(--paper);border:1px solid var(--line);border-radius:8px}
 #list .compact thead th{position:sticky;top:0;z-index:1}
 #list .compact th:first-child{width:58px}
+#list .compact.dated th:first-child{width:89px}
+#list .short-start{display:block;white-space:nowrap;font:400 12px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#53655d}
+#list .compact.dated td.mono{padding-right:2px}
 #list .compact th.version-col{width:30%}
 #list .compact th[scope=rowgroup]{background:var(--tint);color:var(--green);border-top:1px solid #dce7e0;padding-block:4px}
 #list .compact td.version{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 #list .compact tr:has([aria-current=true]) td,#list .compact tbody tr:has(a):hover td{background:#edf5ef}
 #list .compact tr:has([aria-current=true]) td:first-child{box-shadow:inset 3px 0 var(--green)}
-#list .compact td:has(.pin){position:relative;padding-right:65px}
+#list .compact td:has(.pin){position:relative;padding-right:65px;height:34px}
 :is(.pin,.favorite){display:inline-grid;place-items:center;width:30px;height:30px;border-radius:6px;color:var(--muted)}
 :is(.pin,.favorite):is(:hover,[aria-pressed=true]){color:var(--green);background:var(--tint)}
 :is(.pin,.favorite)[aria-pressed=true] svg{fill:currentColor}
@@ -344,18 +347,48 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .chart-legend input{border:1px solid var(--line);padding:3px 5px;border-radius:5px;width:86px;font-size:12px}
 .chart-legend input:focus-visible{outline:1px solid var(--green)}
 
-.review-log .review-badge{display:inline-block;border-radius:5px;padding:2px 7px;margin-right:6px;background:#e9edf0;color:#39434e}
+.review-info{margin:10px 0;font-size:13px;overflow-wrap:anywhere}
+.review-info details{display:inline;margin:0 0 0 12px;border:0;padding:0}
+.review-info summary{display:inline-block;font-size:13px;text-decoration:underline}
+.review-info summary:before{content:"▸ "}
+.review-info details[open] summary:before{content:"▾ "}
+.review-log{container-type:inline-size;line-height:1.6;font-size:14px;overflow-wrap:anywhere}
+.review-log .review-badge{display:inline-block;border-radius:5px;padding:2px 7px;background:#e9edf0;color:#39434e}
 .review-log .review-badge.allow{background:#daf5e5;color:#145937}
 .review-log .review-badge.reject{background:#ffe5e5;color:#962121}
 .review-log .review-badge.forced{background:#f1e7ff;color:#632990}
 .review-log .review-badge.fallback{background:#ffedc4;color:#764300}
-.review-log>details{border-top:1px solid var(--line);padding:8px 0}
-.review-log>details>summary{display:flex;flex-wrap:wrap;align-items:center;column-gap:12px;cursor:pointer}
-.review-log>details>summary:before{content:'▸';color:var(--green)}
+.review-log>details{margin:0;border:0;border-top:1px solid var(--line);padding:0;color:#26312e;background:white}
+.review-log>details>summary{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:center;gap:3px 8px;padding:12px 4px;color:inherit}
+.review-log>details>summary:hover{background:#f7f9fa}
+.review-log>details>summary:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+.review-log>details>summary:before{content:'▸';color:#54616a}
 .review-log>details[open]>summary:before{content:'▾'}
-.review-log>details>summary small:last-child{margin-left:auto}
-.review-log>details>div{padding:10px;background:var(--tint);border-radius:6px}
+.review-title{font-weight:600}
+.review-status,.review-meta{display:flex;flex-wrap:wrap;gap:3px 12px;align-items:center}
+.review-status{font-size:13px;white-space:nowrap;gap:8px}
+.review-state{color:#495a63}
+.review-state.unwritten{color:#a02d28;font-weight:600}
+.review-meta,.review-note{grid-column:2/-1;font-size:13px;color:#54616a;font-variant-numeric:tabular-nums}
+.review-blocker{grid-column:2/-1;color:#973623;font-size:13px}
+.review-log>details.loaded[open] :is(.review-note,.review-blocker){display:none}
+.review-log>details>div{padding:0 8px 12px 24px}
+.review-log details details{border:0;padding:0}
+.review-log details details summary{color:#354f62}
+.review-log dl,.review-line{display:grid;grid-template-columns:6em minmax(0,1fr);gap:4px 10px;margin:6px 0}
+.review-line{grid-template-columns: fit-content(30%) minmax(0,1fr);white-space:pre-wrap}
+.review-log dt,.review-line b{font-weight:500;color:#53616d}
+.review-log dd{margin:0}
+.review-issue{margin-bottom:12px;padding:10px 14px;background:#f7f8fa;border-radius:6px}
+.review-issue .review-line:first-of-type b{color:#962121}
 .review-log pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}
+@container (width<460px){
+  .review-status{grid-column:2;white-space:normal}
+  .review-status>*{white-space:nowrap}
+  .review-log>details>div{padding-inline:4px}
+  .review-line{grid-template-columns:1fr;gap:0}
+}
+
 .policy-actions small{flex:1;text-align:right}
 
 #rule-badge[hidden],.rule-proposals [hidden]{display:none}
@@ -396,7 +429,7 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 #list [data-unread] :is(a,strong){font-weight:600}
 #list [data-unread] td.mono,#list .hit[data-unread] small{position:relative}
 #list [data-unread] td.mono:before,#list .hit[data-unread] small:before{content:'';position:absolute;left:0;top:50%;transform:translateY(-50%);width:5px;height:5px;background:#1872da;border-radius:50%}
-#list [data-unread] td.mono:before{left:3px}
+#list [data-unread] td.mono:before{left:3px;top:16px}
 #list .hit[data-unread] small{padding-left:10px}
 .read-status{font-size:13px;color:#45566d}
 .read-navigation{width:100%}

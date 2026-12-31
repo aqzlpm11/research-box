@@ -21,51 +21,112 @@ function result(host,row) {
   add(badge,'span',icon).setAttribute('aria-hidden','true');
   badge.append(' '+label);
   const state=add(host,'span',row.written?'已写入':'未写入');
-  if(!row.written)state.className='form-error';
+  state.className='review-state'+(row.written?'':' unwritten');
 }
 function forced(row) {
   return row.written && row.outcome==='overridden';
 }
+const shortTime=value=>value?.slice(0,19).replace('T',' ')||'未记录';
 function duration(row) {
-  if(row.ledger)return '未记录';
   const ms=row.elapsed_ms;
-  return ms==null?'未调用':ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s';
+  return row.ledger?'未记录':ms==null?'未调用':ms<1000?ms+' ms':ms/1000+' s';
 }
 function tokens(row,key) {
   if(row.ledger)return '未记录';
-  return row.elapsed_ms==null?'未调用':row.usage[key]??'未提供';
+  return row.elapsed_ms==null?'未调用':row.usage?.[key]?.toLocaleString('en-US')??'未提供';
 }
-function detail(host,row,modes) {
-  host.replaceChildren();
-  result(host,row);
-  add(host,'p',[row.at,row.project,row.target,operations[row.op]||row.op,row.request_id].filter(Boolean).join(' · '));
-  if(forced(row)) {
-    add(host,'p',[modes[row.mode],'策略版本 '+row.policy_rev,'沿用前次请求，本次未调用模型。'].join(' · '));
-    if(row.ledger)add(host,'p','由入账记录补充');
-    add(host,'p','Agent 理由 · '+(row.override_reason||(row.legacy?'旧版未记录':'未保存理由')));
+function line(host,label,text){
+  const el=add(host,'span','');
+  el.className='review-line';
+  add(el,'b',label);
+  add(el,'span',text);
+}
+function batchLabel(batch){
+  return '批次 '+batch.id.slice(0,8).toUpperCase()+' · 第 '+batch.position+'/'+batch.total+' 项';
+}
+function blocker(item){
+  return item.position?'第 '+item.position+' 项 '+(item.target||''):'整批';
+}
+function batchSummary(batch){
+  const {first,count,total,position}=batch;
+  const who=!first.position?'':first.position===position?'本项':('同批 '+(first.target||blocker(first)));
+  const why=first.rule?'被 '+first.rule+' 拒绝':first.label;
+  return [who,why].filter(Boolean).join(' ')+(count>1?'，另有 '+(count-1)+' 项失败':'')+'，'+total+' 项均未写入';
+}
+function batchReasons(host,row,issues,paired){
+  const {batch,failures}=row;
+  add(host,'strong',(paired?'首次':'')+'整批未写入原因');
+  if(!failures?.length){
+    add(host,'p',batchSummary(batch)+'。批次明细缺失。');
     return;
   }
-  add(host,'p',[row.alias,modes[row.mode],'策略版本 '+row.policy_rev,duration(row)].filter(Boolean).join(' · '));
-  add(host,'p','Token　输入 '+tokens(row,'prompt_tokens')+' · 输出 '+tokens(row,'completion_tokens')+' · 合计 '+tokens(row,'total_tokens'));
-  if (row.reason || row.error) add(host,'p',[row.reason,row.error].filter(Boolean).join(' · ')).className='form-error';
-  for (const issue of row.output?.issues||[])
-    add(host,'p',[issue.rule_id,issue.field,issue.reason,issue.suggestion].join(' · '));
-  function block(title,text) {
+  for(const item of failures){
+    const here=item.position===batch.position;
+    line(host,blocker(item),item.label+(here?'（本项）':''));
+    if(here&&issues.length)continue;
+    for(const issue of item.issues||[])line(host,issue.rule_id+' · '+issue.field,issue.reason);
+  }
+}
+function detail(host,row,modes,override) {
+  const issues=row.output?.issues||[];
+  const batchFailure=row.batch?.first;
+  if(override&&row.batch)add(host,'p','首次'+batchLabel(row.batch));
+  if(batchFailure)batchReasons(host,row,issues,override);
+  const reason=row.reason==='该项通过，整批未写入'?'整批未写入，旧记录未保存批次号和具体失败原因':row.reason;
+  const reasons=[...new Set([!batchFailure&&reason,row.error].filter(value=>value && value!=='模型拒绝'))];
+  for(const reason of reasons)line(host,row.written?'检查故障':'未写入原因',reason);
+  if(!batchFailure&&!issues.length&&!reasons.length&&!row.written)line(host,row.verdict==='reject'?'拒绝原因':'未写入原因','未记录');
+  for(const issue of issues){
+    const section=add(host,'section','');
+    section.className='review-issue';
+    add(section,'strong',[issue.rule_id,issue.field].filter(Boolean).join(' · '));
+    line(section,'拒绝原因',issue.reason);
+    line(section,'修改建议',issue.suggestion);
+  }
+  if(row.ledger||row.compact)
+    add(host,'p',row.ledger?'由入账记录补充，未保存完整审查明细。调用、输入和输出未记录。':'明细已精简');
+  const last=override||row;
+  if(forced(last)){
+    if(override?.batch)add(host,'p','重提'+batchLabel(override.batch)+' · 已写入');
+    line(host,'Agent 强行写入理由',last.override_reason||(last.legacy?'旧版未记录':'未保存理由'));
+    add(host,'p',override?'模型调用 1 次，强行写入沿用原请求。':'沿用前次请求，本次未调用模型。');
+  }
+  const call=add(host,'details','');
+  add(call,'summary','调用详情');
+  const fields=add(call,'dl','');
+  function field(label,value){
+    add(fields,'dt',label);
+    add(fields,'dd',value||'未记录');
+  }
+  for(const item of override?[row,override]:[row]){
+    if(!item.batch)continue;
+    const prefix=override?(item===row?'首次':'重提'):'';
+    field(prefix+'批次号',item.batch.id);
+    if(item.batch_request)field(prefix+'批请求号',item.batch_request);
+  }
+  field(row.batch?'本项请求号':'请求号',row.request_id);
+  field(override?'拒绝时间':'记录时间',row.at);
+  if(override)field('强写时间',override.at);
+  field('模型别名',row.alias);
+  field('检查模式',modes[row.mode]);
+  field('策略版本',row.policy_rev?.toString());
+  field('耗时',duration(row));
+  field('输入 Token',tokens(row,'prompt_tokens'));
+  field('输出 Token',tokens(row,'completion_tokens'));
+  field('合计 Token',tokens(row,'total_tokens'));
+  if(row.ledger||row.compact||forced(row))return;
+  function block(title,text){
     const section=add(host,'details','');
     add(section,'summary',title);
     add(section,'pre',typeof text==='string'?text:JSON.stringify(text,null,2));
   }
-  if(row.ledger || row.compact) {
-    add(host,'p',row.ledger?'由入账记录补充，未保存完整审查明细。调用、输入和输出未记录。':'明细已精简');
-    return;
-  }
-  if(Array.isArray(row.messages)) {
+  if(Array.isArray(row.messages)){
     block('输入 · 系统提示与规则',row.messages[0]?.content||'旧版未记录');
     const text=row.messages[1]?.content;
     try{block('输入 · 待审材料',JSON.parse(text));}catch{block('输入 · 待审材料',text);}
-  } else add(host,'p','输入 · '+(row.messages||'未调用模型'));
-  if(row.output) block('输出 · 模型判断',row.output);
-  else add(host,'p','输出 · '+(row.elapsed_ms==null?'未调用模型':row.error||'未收到有效响应'));
+  }else field('输入',row.messages||(row.elapsed_ms==null?'未调用模型':'未记录'));
+  if(row.output)block('输出 · 模型判断',row.output);
+  else field('输出',row.elapsed_ms==null?'未调用模型':'未收到有效响应');
 }
 
 const request=(action,data)=>api('/api/owner/autocheck/'+action,data);
@@ -100,21 +161,34 @@ function filters(host,refresh){
 function appendRow(area,row,modes,mark){
   const el=add(area,'details','');
   const summary=add(el,'summary','');
-  add(summary,'small',row.at.slice(0,19).replace('T',' '));
-  add(summary,'span',[row.project,row.target,operations[row.op]||row.op].filter(Boolean).join(' · '));
-  result(summary,row);
-  add(summary,'small',forced(row)&&!row.paired?'模型未调用':duration(row)+'　Token '+tokens(row,'total_tokens'));
+  const heading=add(summary,'span',[row.project,row.target,operations[row.op]||row.op].filter(Boolean).join(' · '));
+  heading.className='review-title';
+  const state=add(summary,'span','');
+  state.className='review-status';
+  result(state,row);
+  const meta=add(summary,'span','');
+  meta.className='review-meta';
+  add(meta,'span',shortTime(row.at));
+  if(forced(row)&&!row.paired)add(meta,'span',row.ledger?'调用未记录':'模型未调用');
+  else{
+    add(meta,'span',duration(row));
+    add(meta,'span',tokens(row,'total_tokens')+' Token');
+  }
+  if(row.rule_ids?.length)add(meta,'span',row.rule_ids.join(' · '));
+  if(row.batch)add(meta,'span',batchLabel(row.batch));
+  if(row.batch?.first)add(summary,'span',batchSummary(row.batch)).className='review-blocker';
   if(row.paired||mark){
-    const note=add(summary,'small','');
+    const note=add(summary,'span','');
     note.className='review-note';
-    if(row.paired)add(note,'span',row.rejected_at+' 拒绝 · 未写入 · 模型调用 1 次');
-    for(const issue of row.issues||[])add(note,'span',[issue.rule_id,issue.field,issue.reason,issue.suggestion].filter(Boolean).join(' · '));
-    if(row.paired)add(note,'strong',row.at+' · Agent 理由 · '+(row.override_reason||'未保存理由'));
-    if(mark)add(note,'span',[modes[row.mode],row.alias,'策略版本 '+row.policy_rev,{valid:'有效',mistaken:'误判'}[row.mark]].filter(Boolean).join(' · '));
-  }else if(forced(row))add(summary,'small',row.rule_ids?.length?'未能关联原拒绝':'检查故障后跳过');
+    if(row.paired)add(note,'span',shortTime(row.rejected_at)+' 拒绝 · 未写入 · 模型调用 1 次');
+    for(const issue of row.issues||[])line(note,[issue.rule_id,issue.field].filter(Boolean).join(' · ')||'原拒绝',
+      [issue.reason,issue.suggestion].filter(Boolean).join(' · '));
+    if(row.paired)line(note,'Agent 理由',row.override_reason||'未保存理由');
+    if(mark)add(meta,'span',[modes[row.mode],row.alias,'策略版本 '+row.policy_rev,{valid:'有效',mistaken:'误判'}[row.mark]].filter(Boolean).join(' · '));
+  }else if(forced(row))add(meta,'span',row.rule_ids?.length?'未能关联原拒绝':'检查故障后跳过');
   const body=add(el,'div','');
   el.ontoggle=async()=>{
-    if(!el.open || body.childElementCount)return;
+    if(!el.open || body.childElementCount || body.textContent==='读取中…')return;
     body.textContent='读取中…';
     try{
       const ids=row.paired?[row.original_id,row.id]:[row.id];
@@ -122,13 +196,15 @@ function appendRow(area,row,modes,mark){
       body.replaceChildren();
       if(mark)for(const [value,label] of [['valid','有效'],['mistaken','误判'],['','撤销标记']])
         body.append(button(label,()=>mark(row,value)));
-      for(const item of records)detail(add(body,'section',''),item,modes);
+      detail(body,records[0],modes,records[1]);
+      el.classList.add('loaded');
     }catch(error){body.textContent=error.message;}
   };
 }
 
 function pages(host,modes,action,mark){
-  const info=add(host,'p','');
+  const info=add(host,'div','');
+  info.className='review-info';
   const area=add(host,'div','');
   area.className='review-log';
   let generation=0;
@@ -140,12 +216,14 @@ function pages(host,modes,action,mark){
       const data=await request(action,{...params,...(cursor&&{cursor})});
       if(token!==generation)return;
       update?.(data);
-      info.textContent=action==='history'?
-        '全库 '+data.total+' 条展示记录 · '+data.attempts+' 次尝试 · 最早 '+(data.first||'—')+
-        ' · 明细 '+size(data.detail_bytes)+' · 数据库 '+size(data.database_bytes)+
-        (data.migrated!=null?' · 已迁移 '+data.migrated+' 条':' · 无已导入快照'):
-        '按动作触发 · '+(Object.entries(data.distribution).map(([op,n])=>(operations[op]||op)+' '+n).join(' / ')||'—');
-      if(data.warning)add(info,'span',' '+data.warning).className='form-error';
+      if(action==='history'){
+        info.textContent='全库 '+data.total+' 条记录 · '+data.attempts+' 次尝试';
+        const storage=add(info,'details','');
+        add(storage,'summary','存储详情');
+        add(storage,'p','最早 '+(data.first||'—')+' · 明细 '+size(data.detail_bytes)+' · 数据库 '+size(data.database_bytes)+
+          (data.migrated!=null?' · 已迁移 '+data.migrated+' 条':' · 无已导入快照')+'。每页 100 条。请注意磁盘空间和备份。');
+      }else info.textContent='按动作触发 · '+(Object.entries(data.distribution).map(([op,n])=>(operations[op]||op)+' '+n).join(' / ')||'—');
+      if(data.warning)add(info,'div',data.warning).className='form-error';
       area.querySelector('.more')?.remove();
       if(!data.items.length&&!cursor)add(area,'p','暂无匹配记录');
       for(const row of data.items)appendRow(area,row,modes,mark);
@@ -153,14 +231,14 @@ function pages(host,modes,action,mark){
         const more=button('显示更多',()=>show(params,update,data.cursor));
         more.classList.add('more');area.append(more);
       }
-    }catch(error){if(token===generation)info.textContent=error.message;}
+    }catch(error){if(token===generation){info.replaceChildren();add(info,'div',error.message).className='form-error';}}
   };
 }
 
 export function reviewHistory(pane,modes){
   const f=filters(pane,refresh);
   f.controls.append(button('刷新',refresh));
-  add(pane,'small','仅库主可见。含未入账材料，长期保存在本机，不自动淘汰。请注意磁盘空间和备份。每页 100 条。');
+  add(pane,'small','仅库主可见。含未入账材料，长期保存在本机，不自动淘汰。');
   const show=pages(pane,modes,'history');
   function refresh(){return show(f.params(),f.update);}
   return refresh;

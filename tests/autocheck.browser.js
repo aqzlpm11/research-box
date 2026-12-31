@@ -26,7 +26,8 @@ async page => {
   const log=page.locator('.review-log>details').first();
   await log.waitFor();check((await log.innerText()).includes('580'),'usage summary');
   await log.locator('summary').first().click();
-  await log.getByText('Token　输入 420 · 输出 160 · 合计 580',{exact:true}).waitFor();
+  await log.getByText('调用详情',{exact:true}).click();
+  for(const value of ['420','160','580'])await log.locator('dd').filter({hasText:new RegExp('^'+value+'$')}).waitFor();
   const detail=await log.textContent();
   check(detail.includes('仅部分样本') && !detail.includes('已保存的新规则') && detail.includes('allow'),'snapshot');
   await btn('AutoCheck 规则').click();check(await flag.isChecked(),'draft across tabs');

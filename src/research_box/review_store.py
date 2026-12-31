@@ -127,6 +127,11 @@ def migrate(db, base, decode):
         return warning
 
 
+def write_detail(db, key, detail):
+    body = encode(detail)
+    db.execute("INSERT INTO details VALUES(?,?,?)", (key, body, len(body.encode())))
+
+
 def insert(db,row,rules,issues):
     row = dict(row)
     detail = {k:row.pop(k) for k in ("messages","output") if k in row}
@@ -138,8 +143,7 @@ def insert(db,row,rules,issues):
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                (row["id"],round(when.timestamp()*1000000),*scope,row.get("seq"),row.pop("fingerprint",None),bypass,missing,encode(row)))
     if detail:
-        body = encode(detail)
-        db.execute("INSERT INTO details VALUES(?,?,?)",(row["id"],body,len(body.encode())))
+        write_detail(db, row["id"], detail)
     for rule,ver,text in rules or [(r,"unknown",None) for r in issues]:
         db.execute("INSERT OR IGNORE INTO versions VALUES(?,?,?)",(rule,ver,text))
         db.execute("""INSERT INTO daily(day,project,op,rule,version,participated,triggered)

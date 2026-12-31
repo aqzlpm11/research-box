@@ -1,4 +1,5 @@
 """Run python -B -m tests.browser_autocheck with playwright-cli and Chrome."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,7 +17,7 @@ def main():
     session = "-s=autocheck" + uuid.uuid4().hex[:10]
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, HOME=tmp, USERPROFILE=tmp, RESEARCH_BOX_DATA_DIR="", RESEARCH_BOX_IMPORT_DIR=""):
-        from .test_autocheck import AutoCheckTests, DENY, review_log
+        from .test_autocheck import AutoCheckTests, ALLOW, DENY, review_log
         case = AutoCheckTests()
         case.setUp()
 
@@ -58,7 +59,10 @@ def main():
                     attempt = review_log.Attempt()
                     attempt.begin(dict(case.req, request_id=f"old-{i}"), case.project)
                     attempt.finish(case.base)
-                case.answer = DENY
+                answer = json.loads(DENY)
+                answer["issues"].append(dict(rule_id="AC03", field="目的", reason="结论超过抽样范围",
+                                             suggestion="请补充样本构成，" * 12))
+                case.answer = json.dumps(answer, ensure_ascii=False)
                 request = dict(case.req, request_id="forced", markdown="# 复核")
                 case.submit("AUTOCHECK_REJECTED", request)
                 case.submit(request=request, skip_autocheck=True,override_reason="已限定抽样范围")
@@ -68,6 +72,20 @@ def main():
                 shutil.copyfile(Path(__file__).with_name("history.browser.js"), Path(tmp)/"history.js")
                 cli("run-code", "--filename=history.js")
                 case.totals(3, 3)
+                cli("close")
+                case.status = 200
+                case.answer = lambda call: json.dumps(answer, ensure_ascii=False) if "抽样复测" in str(call) else ALLOW
+                req = dict(op="edit", request_id="sample-"+"b"*80, project=case.project, items=[
+                    dict(target="E001",rev=1,changes=dict(title="初步观察")),
+                    dict(target="E002",rev=1,changes=dict(title="抽样复测")),
+                    dict(target="E003",rev=1,changes=dict(occurred_at="未知"))])
+                case.submit("AUTOCHECK_REJECTED",request=req)
+                req["items"][1].update(skip_autocheck=True,override_reason="范围已注明")
+                case.submit(request=req)
+                case.totals(6, 6)
+                shutil.copyfile(Path(__file__).with_name("batch-history.browser.js"), Path(tmp)/"batch.js")
+                cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001", "--browser=chrome")
+                cli("run-code", "--filename=batch.js")
                 print("AutoCheck settings and history passed")
             finally:
                 cli("close")

@@ -83,6 +83,65 @@ def sensitive(value, private):
     return any(v in value or json.dumps(v, ensure_ascii=False)[1:-1] in value for v in private)
 
 
+# Only evidence from the failed submission may identify a blocker.
+BATCH_ERRORS = {
+    "AUTOCHECK_REJECTED": "模型拒绝", "AUTOCHECK_UNAVAILABLE": "检查未完成",
+    "AUTOCHECK_CONFIG": "检查配置不可用", "AUTOCHECK_CONTEXT_CHANGED": "审查期间策略、模型或材料变化",
+    "REV_CONFLICT": "版本冲突", "STORE_CONFLICT": "存储冲突", "PROJECT_CLOSED": "项目未开放",
+    "INVALID_FIELD": "字段校验失败", "UNKNOWN_REF": "引用不存在", "DUPLICATE": "重复或无变化",
+    "REQUEST_CONFLICT": "请求号冲突", "WRITE_FAILED": "写入失败",
+}
+
+
+def batch_failure(item, private):
+    code = item.get("code")
+    result = dict(code=code if code in BATCH_ERRORS else "UNKNOWN", label=BATCH_ERRORS.get(code,"具体原因未记录"))
+    if "index" in item:
+        result["position"] = item["index"] + 1
+        if re.fullmatch(r"[EA][0-9]+(?:/R[0-9]+)?", item.get("target") or ""):
+            result["target"] = item["target"]
+    if code == "AUTOCHECK_REJECTED":
+        issues = item.get("autocheck", {}).get("issues") or []
+        hide = sensitive(issues, private) or any(
+            re.search(r"[/\\]|https?:", i[k]) for i in issues for k in ("field","reason"))
+        result["issues"] = [dict(rule_id=i["rule_id"], field=OMITTED if hide else i["field"],
+                                 reason=OMITTED if hide else i["reason"]) for i in issues
+                            if re.fullmatch(r"AC[0-9]{2,6}", i["rule_id"])]
+    return result
+
+
+class Batch:
+    """One diagnostic identity per invocation, independent of the idempotency key."""
+    def __init__(self, request, total):
+        self.id = uuid.uuid4().hex
+        self.total = total
+        self.request = request
+
+    def finish(self, base, active, error):
+        try:
+            private = {v for a in active.values() for v in a.private}
+            shared = {}
+            if re.fullmatch(r"[\w.-]+", self.request) and not sensitive(self.request, private):
+                shared["batch_request"] = self.request
+            summary = dict(id=self.id, total=self.total)
+            if error and not any(a.data["written"] for a in active.values()):
+                info = error.error if isinstance(error, Rejected) else dict(code="WRITE_FAILED")
+                items = info.get("issues") or [info]
+                failures = sorted((batch_failure(i, private) for i in items), key=lambda f:f.get("position",0))
+                shared["failures"] = failures
+                first = {k:v for k,v in failures[0].items() if k!="issues"}
+                if failures[0].get("issues"):
+                    first["rule"] = failures[0]["issues"][0]["rule_id"]
+                summary.update(first=first, count=len(failures))
+            for i, attempt in active.items():
+                attempt.data["batch"] = dict(summary, position=i+1)
+        except Exception:
+            shared = None  # Keep the individual attempts even if the projection fails.
+        for attempt in active.values():
+            if attempt.finish(base, error, shared):
+                shared = None  # Stored with the first successful attempt, once per batch.
+
+
 class Attempt:
     def __init__(self):
         self.id = uuid.uuid4().hex
@@ -100,7 +159,7 @@ class Attempt:
                          mode=mode, policy_rev=rev, alias=alias, written=False, verdict="unavailable",
                          outcome="blocked", error="", elapsed_ms=None, usage={})
 
-    def finish(self, base, error=None):
+    def finish(self, base, error=None, shared=None):
         if not self.data:
             return
         try:
@@ -124,7 +183,10 @@ class Attempt:
                 store.migrate(db,base,legacy)
                 db.execute("BEGIN IMMEDIATE")
                 store.insert(db,row,rules,issues)
+                if shared:
+                    store.write_detail(db, "batch-"+row["batch"]["id"], shared)
                 db.commit()
+                return True
         except Exception:
             # No diagnostic failure may affect a receipt, including reporting the failure itself.
             try:
@@ -280,6 +342,15 @@ def detail(db,key):
     data = db.execute("SELECT body FROM details WHERE id=?",(key,)).fetchone()
     if data:
         row.update(json.loads(data[0]))
+    if "batch" in row:
+        shared = db.execute("SELECT body FROM details WHERE id=?", ("batch-"+row["batch"]["id"],)).fetchone()
+        if shared:
+            try:
+                info = json.loads(shared[0])
+                if isinstance(info,dict):
+                    row.update({k:info[k] for k in ("batch_request","failures") if k in info})
+            except ValueError:
+                pass
     return row
 
 def filters(req,alias):

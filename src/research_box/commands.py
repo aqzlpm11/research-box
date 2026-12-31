@@ -394,18 +394,17 @@ class _Batch:
             items.append(item)
         req["items"] = items
         self.identity = autocheck.digest(req)
+        self.diagnostic = review_log.Batch(req["request_id"], len(items))
 
     def run(self):
         for i, review in self.pending.items():
             review.run(self.attempts[i])
 
     def finish(self, base, error=None):
-        for index, attempt in self.attempts.items():
-            if index in self.pending and "fingerprint" not in attempt.data:
-                continue  # Preparation failed before any call for this item.
-            if attempt.data and not attempt.data["written"] and attempt.data.get("verdict") == "allow":
-                attempt.data["reason"] = "该项通过，整批未写入"
-            attempt.finish(base, error)
+        active = {i: a for i, a in self.attempts.items()
+                  if a.data and (i not in self.pending or "fingerprint" in a.data)}
+        if active:
+            self.diagnostic.finish(base, active, error)
 
     def key(self, edit, index):
         return ("mcp.submit", edit["request_id"], self.identity, index)

@@ -108,6 +108,38 @@ def main():
             """.replace("CASE",str(i)))
             row = case.harness.tool_ok("show", dict(id=f"E006/R{i}"))[0]
             case.assertEqual(row["occurred_at"], stamp_value)
+        year = datetime.now().year
+        for i, value in enumerate([f"{year}-06-01T00:00:01", f"{year}-06-01T00:00:59",
+                                   f"{year}-06-02", f"{year-1}-07-02", None]):
+            if value and "T" in value:
+                value = datetime.fromisoformat(value).astimezone(timezone.utc).isoformat()
+            case.send("experiment", project=case.project, markdown=f"# 目录{i}\n\n匹配上下文",
+                      **(dict(occurred_at=value) if value else {}))
+        case.send("run", target="E012", rev=1, inputs=[env], title="推算", occurred_at=f"{year}-06-03")
+        compact = """
+        const sort=page.locator('#order'), list=page.locator('#list');
+        await sort.selectOption('date');
+        const stamp=id=>list.locator('[data-record='+id+'] td:first-child .short-start');
+        for(const [id,value] of Object.entries({E007:'—',E008:'06-01 00:00',E009:'06-01 00:00',
+            E010:'06-02',E011:'PREV-07-02',E012:'06-03'})){
+          if(await stamp(id).innerText()!==value||!await stamp(id).evaluate(e=>e.scrollWidth<=e.clientWidth))
+            throw Error(id+' short time');
+        }
+        const ids=await list.locator('[data-record]').evaluateAll(rows=>rows.map(r=>r.dataset.record));
+        if(ids.indexOf('E009')>ids.indexOf('E008')||!(await stamp('E009').getAttribute('title')).includes(':59')||
+            !(await stamp('E012').getAttribute('title')).includes('据运行推算'))throw Error('precision');
+        if((await list.innerText()).includes('匹配上下文'))throw Error('excerpt');
+        await page.locator('#query').fill('匹配');
+        await list.getByText(/匹配上下文/).first().waitFor();
+        await page.locator('#query').fill('');
+        await stamp('E008').waitFor();
+        await sort.selectOption('id-asc');
+        if(await list.locator('.short-start,.summary').count())throw Error('extra lines');
+        """.replace("PREV", str(year-1)[-2:])
+        cli("reload")
+        run(compact)
+        open_offline(cli, (case.storage/"index.html").read_text(encoding="utf8"), "E001")
+        run(compact)
         saved = case.harness.tool_ok("show", dict(id="E001/R4"))[0]
         case.assertEqual(saved["occurred_at"], foreign[:10]+"T13:25:00+08:00")
 

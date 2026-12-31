@@ -6,10 +6,12 @@ async page=>{
     await button('Research Box 设置').click();
     await button('AutoCheck 记录').click();
   };
+  const ids=[];
+  page.on('request',r=>{if(r.url().endsWith('/api/owner/autocheck/history')&&r.postDataJSON()?.id)ids.push(r.postDataJSON().id)});
   await open();
   const rows=page.locator('.review-log>details');
   await rows.first().waitFor();
-  if(await rows.count()!==100)throw Error('batch');
+  if(ids.length||await rows.count()!==100)throw Error('batch');
   const colors=new Set();
   async function check(index,label,state,text) {
     const row=rows.nth(index);
@@ -18,7 +20,19 @@ async page=>{
     if(!(await badge.innerText()).includes(label)||!(await summary.innerText()).includes(state))throw Error(await summary.innerText());
     colors.add(await badge.evaluate(el=>getComputedStyle(el).backgroundColor));
     await summary.click();
-    await row.locator('div .review-badge').filter({hasText:label}).waitFor();
+    await row.getByText('调用详情',{exact:true}).waitFor();
+    if(await row.locator('.review-badge').count()!==1)throw Error('duplicate verdict');
+    if(index===1){
+      if(ids.length!==3||new Set(ids).size!==3||await row.locator('.review-issue').count()!==2||
+          !(await row.innerText()).includes('结论超过抽样范围'))throw Error('paired details '+await row.innerText());
+      for(const width of [1400,390]){
+        await page.setViewportSize({width,height:844});
+        if(!await row.evaluate(el=>[el,el.closest('.settings-pane')].every(e=>e.scrollWidth<=e.clientWidth)))
+          throw Error('overflow '+width);
+      }
+      await page.setViewportSize({width:1400,height:900});
+    }
+    if(index===2)await row.getByText('调用详情',{exact:true}).click();
     if(!(await row.innerText()).includes(text))throw Error(await row.innerText());
     await summary.click();
   }

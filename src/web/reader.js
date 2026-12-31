@@ -237,13 +237,21 @@ function orderedExperiments(experiments){
   });
 }
 let lastDirectory;
+function shortStart(r){
+  const {day,label,instant}=r.start||{};
+  const sameYear=day && day.slice(0,4)===data.time?.slice(0,4);
+  const text=!day?'—':!sameYear?day.slice(2):day.slice(5)+(instant?' '+label.slice(11,16):'');
+  const hint='开始时间 · '+dateLabel(r)+(day?(instant?' · 时刻':' · 仅日期'):'')+
+    (r.display_date && r.display_date!==label?' · 原值 '+r.display_date:'');
+  return '<small class="short-start" title="'+esc(hint)+'" aria-label="'+esc(hint)+'">'+esc(text)+'</small>';
+}
 function experimentDirectory(experiments){
   if(!experiments.length)return '';
-  return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
-    orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="false">'+esc(r.title)+'</a>'+
-      (online?.experimentButtons(r)||'')+
-      ($('order').value==='date'?'<small class="summary" title="'+esc(r.display_date||'')+'">'+esc(dateLabel(r))+'</small>':'')+
-      (summary(r)?'<small class="summary">'+esc(summary(r))+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
+  const dated=$('order').value==='date';
+  return '<table class="compact'+(dated?' dated':'')+'" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
+    orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+
+      r.id+(dated?shortStart(r):'')+'</td><td><a href="'+esc(url(r.id))+'" aria-current="false">'+esc(r.title)+'</a>'+
+      (online?.experimentButtons(r)||'')+'</td></tr>').join('')+'</tbody></table>';
 }
 function showList(){
   const q=$('query').value.trim().toLowerCase().replace(/^@/,'');

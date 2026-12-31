@@ -36,6 +36,36 @@ class StoreTests(unittest.TestCase):
         self.old = self.base/store.OLD
         self.db = self.base/store.DB
 
+    def test_batch_pages_and_missing_details(self):
+        active = {}
+        for i in range(101):
+            a = log.Attempt()
+            a.data = dict(row(i),target=f"E{i+1:03d}",verdict="allow",output=dict(decision="allow",issues=[]))
+            a.data.pop("reason")
+            active[i] = a
+        mixed = Rejected("INVALID_FIELD","hidden",issues=[
+            dict(index=100,target="E101",code="AUTOCHECK_UNAVAILABLE",message="hidden"),
+            dict(index=1,target="E002",code="AUTOCHECK_REJECTED",autocheck=dict(issues=[
+                dict(rule_id="AC02",field="目的",reason="password=hidden"),
+                dict(rule_id="AC03",field="补充",reason="other")]))])
+        batch = log.Batch("password=hidden", 101)
+        batch.finish(self.base,active,mixed)
+        page = read(self.base)
+        last, = log.history(self.base,dict(cursor=page["cursor"]),empty)["items"]
+        for entry in [last,page["items"][0]]:
+            self.assertEqual(entry["batch"]["first"]["rule"],"AC02")
+            result = log.history(self.base,dict(id=entry["id"]),empty)
+            self.assertNotIn("hidden",str(result))
+            self.assertEqual([f["position"] for f in result["failures"]],[2,101])
+            self.assertEqual(len(result["failures"][0]["issues"]),2)
+        with store.connect(self.base) as db:
+            self.assertEqual(db.execute("DELETE FROM details WHERE id LIKE 'batch-%'").rowcount,1)
+            db.commit()
+        result = log.history(self.base,dict(id=last["id"]),empty)
+        self.assertNotIn("failures",result)
+        self.assertEqual(result["batch"]["count"],2)
+        self.assertEqual(result["output"]["decision"],"allow")
+
     def test_import(self):
         rows = [row(0),row(1,"新文字"),row(2),dict(row(3),messages=log.OMITTED),row(4)]
         rows[-1].pop("messages")
