@@ -129,8 +129,11 @@ def _prepare_files(box, result, event, previous_text):
             payload, blobs = report_files.prepare(data_dir(), doc, previous_text, fields)
             event["document"] = payload
             apply_document(box, result, event)
+    if not blobs:
+        return blobs
+    storage = data_dir()
     for digest, content in blobs.items():
-        path = report_files.blob_path(data_dir(), digest)
+        path = report_files.blob_path(storage, digest)
         if path.exists():
             ensure(path.stat().st_size == len(content) and path.read_bytes() == content,
                    "STORE_CONFLICT", "已有同名文件损坏，请检查备份")
@@ -331,8 +334,11 @@ def _record_change(box, event, review):
 
 
 def _write_blobs(blobs):
+    if not blobs:
+        return
+    storage = data_dir()
     for digest, content in blobs.items():
-        path = report_files.blob_path(data_dir(), digest)
+        path = report_files.blob_path(storage, digest)
         if not path.exists():
             atomic(path, content)
 

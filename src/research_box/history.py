@@ -107,11 +107,12 @@ class ReadCache:
         """Called under the store lock. No mutable state escapes to the writer."""
         box = copy(self.current())
         log = vars(box).pop("snapshot_log")
-        vars(box).pop("snapshot_links", None)
-        vars(box).pop("snapshot_folds", None)
+        # Derived for one revision only. Reader and MCP relations have different ordering.
+        for key in ("snapshot_links", "snapshot_relations", "snapshot_folds", "snapshot_blob"):
+            vars(box).pop(key, None)
+        # Keep the sealed page for byte comparison and append to the audit events.
+        # A historical prefix can be reused subject to committed()'s project check.
         cut = vars(box).pop("snapshot_history", None)
-        vars(box).pop("snapshot_blob", None)
-        vars(box).pop("snapshot_relations", None)
         # Append-only indices. Writers add keys but never mutate past receipts.
         memo = {id(box.requests): box.requests.copy(), id(box.revisions): box.revisions.copy()}
         draft = deepcopy(box, memo)

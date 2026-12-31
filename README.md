@@ -180,7 +180,7 @@ Streamable HTTP 的默认地址为 `http://127.0.0.1:8765/mcp`。使用其他端
 
 用 MCP 的 `suggest` 提交 Research Box 工具本身的改进提议。WebUI 的「工具改进建议」提供审查与「复制给 Agent」。待审和暂缓可以再次决定，采纳只登记决定。
 
-Agent 可另用 [规则提案](docs/autocheck-rule-proposals-task.md) 建议新增或改写启用的 AutoCheck 规则。工作台出现「查看审批」后，库主可以勾选、改字，再点「批准并保存」。未选条目不采用。设置 → AutoCheck 规则 → 规则提案可查看历史。批准不改变检查档位。新文件 `autocheck-rule-proposals.local.json` 首次提交时创建，请随整个数据目录备份。
+Agent 可另用 [规则提案](docs/autocheck-rule-proposals-task.md) 建议新增或改写启用的 AutoCheck 规则。工作台出现「查看审批」后，库主可以勾选、改字，再点「批准并保存」。未选条目不采用。设置 → AutoCheck 规则 → 规则提案可查看历史。默认对照提交时原文，红色删除线标出删除，绿色下划线标出新增。修改文字时实时预览，关闭「显示差异」可看净稿。历史以实际批准稿为准，未采用的建议单独标明。批准不改变检查档位。新文件 `autocheck-rule-proposals.local.json` 首次提交时创建，请随整个数据目录备份。
 
 ## 提交校验
 

@@ -97,6 +97,30 @@ class SettingsTests(ServiceFixture):
         rb.atomic(old / rb.LOG, "changed")
         self.assertIn("迁移时不同", self.command("check", ok=False))
 
+    def test_migration_rechecks_restored_source(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# 可恢复")
+        old = self.root / "data"
+        self.storage.rename(old)
+        self.assertIn("迁移完成", self.command("migrate-data"))
+        # A restored file can differ while retaining both length and mtime.
+        path = old / rb.LOG
+        stamp = path.stat()
+        original = path.read_bytes()
+        changed = original.replace("可恢复".encode(), "不相同".encode())
+        self.assertNotEqual(original, changed)
+        self.assertEqual(rb.data_dir(), self.storage)
+        path.write_bytes(changed)
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(path.stat().st_mtime_ns, stamp.st_mtime_ns)
+        edit = dict(op="edit", target="E001", rev=1, changes=dict(title="已恢复"), request_id="after-restore")
+        result, failed, _ = self.harness.tool_call("submit", edit)
+        self.assertTrue(failed)
+        self.assertEqual(result["error"]["code"], "STORE_CONFLICT")
+        self.assertEqual((self.storage / rb.LOG).read_bytes(), original)
+        path.write_bytes(original)
+        self.assertEqual(self.send(**edit)["rev"], 2)
+
     def test_failure_keeps_source_and_destination(self):
         old = self.root / "data"
         rb.atomic(old / rb.LOG, "broken")

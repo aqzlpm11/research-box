@@ -157,7 +157,7 @@ def verify(executable, browser_env):
     try:
         case.mixed()
         dense(case)
-        # Keep screenshots outside the checkout. Browser sessions use a fresh temporary profile.
+        # Keep screenshots outside the checkout and use a dedicated profile when configured.
         output = Path(tempfile.mkdtemp(prefix="rb-charts-"))
         print(output)
 
@@ -170,7 +170,9 @@ def verify(executable, browser_env):
                 raise RuntimeError(result.stdout + result.stderr)
 
         shutil.copyfile(Path(__file__).with_name("charts.browser.js"), output/"charts.js")
-        cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001/R1", "--browser=chrome")
+        profile = os.environ.get("RB_TEST_CHROME_PROFILE")
+        cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001/R1", "--browser=chrome",
+            *(["--profile=" + profile] if profile else []))
         try:
             cli("resize", "1400", "900")
             cli("run-code", "--filename=charts.js")

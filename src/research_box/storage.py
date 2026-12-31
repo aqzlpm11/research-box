@@ -1,6 +1,5 @@
 """Filesystem primitives, data directory selection and storage constants."""
 from contextlib import contextmanager
-from functools import lru_cache
 from pathlib import Path
 import hashlib
 import json
@@ -58,19 +57,13 @@ def snapshot_access(path):
         kernel.CloseHandle(handle)
 
 
-@lru_cache(maxsize=8)
-def _old_checksum(path, size, modified):
-    # Hash once per source revision, not once for each file in a report.
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def repository_checksum(folder):
     path = folder / LOG
     ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "旧账本不接受重定向")
     if not path.exists():
         return "empty"
-    info = path.stat()
-    return _old_checksum(path, info.st_size, info.st_mtime_ns)
+    # Restoring a different ledger can preserve its size and modification time.
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def data_dir():

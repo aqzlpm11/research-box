@@ -6,7 +6,7 @@ import hashlib
 import os
 from unittest.mock import patch
 
-from src.research_box import commands, history, projections
+from src.research_box import commands, history, projections, tools
 from . import test_line_questions as fixtures
 from .service_fixture import ServiceFixture
 
@@ -132,14 +132,22 @@ class Refresh(ServiceFixture):
         self.send("experiment", project=self.project, markdown="# Source")
         self.send("experiment", project=self.project, markdown="# Destination")
 
-        def incoming():
-            return self.harness.tool_ok("show", dict(id="E002"))[0]["relations"]["incoming"]
+        def check_snapshot(linked):
+            def query(name, **args):
+                hot = self.harness.tool_ok(name, args)[0]
+                self.assertEqual(hot, tools.dispatch(name, args))  # Independent replay.
+                return hot
 
-        self.assertFalse(incoming())
-        self.send("edit", target="E001", rev=1, changes=dict(markdown="# Source\n\n@E002"))
-        self.assertEqual(incoming()[0]["ref"], "E001")
+            matches = query("list", project=self.project, query="needle")["records"]
+            incoming = query("show", id="E002")["relations"]["incoming"]
+            self.assertEqual([r["id"] for r in matches], ["E001"] if linked else [])
+            self.assertEqual([r["ref"] for r in incoming], ["E001"] if linked else [])
+
+        check_snapshot(False)
+        self.send("edit", target="E001", rev=1, changes=dict(markdown="# Source\n\nNeedle @E002"))
+        check_snapshot(True)
         self.send("edit", target="E001", rev=2, changes=dict(markdown="# Source"))
-        self.assertFalse(incoming())
+        check_snapshot(False)
 
     def test_raw_chunks_recheck_original(self):
         self.open_project()

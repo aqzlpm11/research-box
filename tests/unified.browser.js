@@ -122,22 +122,42 @@ async page=>{
   const inner=panels.frameLocator('iframe');
   await inner.locator('canvas').nth(3).waitFor();
   await inner.locator('button').click();
+  // The grid, ECharts canvases and parent iframe settle on different frames.
+  async function checkPanels(label){
+    const deadline=Date.now()+5000;
+    let previous,state,stage;
+    do{
+      await page.evaluate(()=>new Promise(requestAnimationFrame));
+      state=await inner.locator('main').evaluate(el=>[el.getBoundingClientRect().bottom,innerHeight,
+        el.scrollWidth,innerWidth,echarts.getInstanceByDom(el.firstChild).getOption().legend[0].selected['基线']]);
+      stage=await panels.locator('.html-stage').evaluate(el=>el.clientWidth);
+      const sample=JSON.stringify([...state,stage]);
+      if(Math.abs(state[0]-state[1])<2 && state[2]<=state[3] && Math.abs(state[3]-stage)<=1 &&
+         state[4]===false && previous===sample){
+        metrics[label]=state;
+        return;
+      }
+      previous=sample;
+    }while(Date.now()<deadline);
+    throw Error(label+' unstable panel [bottom,height,scrollWidth,width,legend,stage] '+previous);
+  }
   for(const width of [1480,320,1480]){
     await page.setViewportSize({width,height:820});
-    await wait();
-    const state=await inner.locator('main').evaluate(el=>[el.getBoundingClientRect().bottom,innerHeight,
-      el.scrollWidth,innerWidth,echarts.getInstanceByDom(el.firstChild).getOption().legend[0].selected['基线']]);
-    check(Math.abs(state[0]-state[1])<2&&state[2]<=state[3]&&state[4]===false,JSON.stringify(state));
-    metrics['panel'+width]=state;
-    const stage=await panels.locator('.html-stage').evaluate(el=>el.clientWidth);
-    check(Math.abs(state[3]-stage)<=1,'responsive width '+stage+' '+JSON.stringify(state));
+    // Reflow of earlier figures can push the sandbox out of the viewport.
+    // Chrome throttles animation frames in offscreen cross-origin frames.
+    await panels.locator('iframe').scrollIntoViewIfNeeded();
+    await checkPanels('panel'+width);
   }
   await panels.getByText('全屏',{exact:true}).click();
-  await wait();
+  await panels.getByText('退出全屏',{exact:true}).waitFor();
+  await checkPanels('full');
   await page.keyboard.press('Escape');
-  await wait();
-  check(await inner.locator('main').evaluate(el=>echarts.getInstanceByDom(el.firstChild).getOption().legend[0].selected['基线']===false),'state');
-  await fixed.getByText('停止',{exact:true}).click();
+  await panels.getByText('全屏',{exact:true}).waitFor();
+  await checkPanels('restored');
+  const stop=fixed.getByText('停止',{exact:true});
+  await stop.evaluate(el=>el.scrollIntoView({block:'center'}));
+  await stop.click();
+  await fixed.locator('iframe').waitFor({state:'detached'});
   await group.scrollIntoViewIfNeeded();await fixed.scrollIntoViewIfNeeded();await wait();
   check(!await fixed.locator('iframe').count(),'restart');
   const long=card('long.chart.json');

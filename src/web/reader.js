@@ -2,6 +2,10 @@
 function createReader(data){
 let online;
 const $=id=>document.getElementById(id);
+// Header wrapping changes the initial space above the sticky sidebar.
+const header=document.querySelector('header'),sidebar=$('list').parentElement;
+new ResizeObserver(()=>sidebar.style.setProperty('--header-height',header.offsetHeight+'px')).observe(header);
+new IntersectionObserver(([entry])=>sidebar.classList.toggle('stuck',!entry.isIntersecting)).observe(header);
 const names={E:'实验',A:'资产'};
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ids=/@([EAK]\d+(?:\/R\d+)?)(?![\w/])/g;

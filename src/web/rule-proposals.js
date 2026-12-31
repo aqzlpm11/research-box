@@ -1,4 +1,5 @@
 import {api, bar, button} from './controls.js';
+import {textEdits} from './reading.js';
 
 const post=(action,body)=>api('/api/owner/autocheck/proposals/'+action,body);
 const read=body=>post('read',body);
@@ -38,9 +39,94 @@ function add(host,tag,text,style){
   return el;
 }
 
+function compare(host,change,next,show){
+  host.replaceChildren();
+  if(!show){
+    host.textContent=next;
+    return;
+  }
+  if(!change.id){
+    add(host,'ins',next);
+    return;
+  }
+  const before=change.original;
+  if(typeof before!=='string'||!before){
+    host.textContent=next;
+    return;
+  }
+  const ranges=textEdits(before,next);
+  if(!ranges){
+    add(host,'small','无法逐字比较 · 原文');
+    add(host,'del',before);
+    add(host,'small','新稿');
+    add(host,'ins',next);
+    return;
+  }
+  let cursor=0;
+  for(const {start,end,old} of ranges){
+    host.append(next.slice(cursor,start));
+    if(old)add(host,'del',old);
+    if(end>start)add(host,'ins',next.slice(start,end));
+    cursor=end;
+  }
+  host.append(next.slice(cursor));
+}
+
+function disclosure(block,title){
+  const details=add(block,'details','');
+  add(details,'summary',title);
+  return add(details,'p','','rule-preview');
+}
+
+function comparison(block,change,result,toggle){
+  const original=typeof change.original==='string'&&change.original.length>0;
+  if(change.id&&!original)add(block,'small','缺少提交时原文，无法比较。');
+  if(result){
+    add(block,'strong',result.accepted?'已采用 '+result.id+(result.edited?' · 修改后采用':''):'未采用 · 仅为建议');
+  }
+  const caption=add(block,'small','');
+  const preview=add(block,'p','','rule-preview');
+  if(change.id&&original)disclosure(block,'提交时原文').textContent=change.original;
+  if(change.current!=null&&change.current!==change.original){
+    add(block,'small','当前规则');
+    add(block,'p',change.current);
+  }
+  let suggestion,suggestionMode;
+  return (draft,selected)=>{
+    const next=result?.accepted?result.text:draft??change.text;
+    const show=toggle.getAttribute('aria-checked')==='true';
+    caption.textContent=draft===undefined?'':selected?'拟采用预览':'未勾选 · 草稿不会采用';
+    compare(preview,change,next,show);
+    if(next!==change.text){
+      suggestion??=disclosure(block,'Agent 原建议');
+      if(suggestionMode!==show)compare(suggestion,change,change.text,show);
+      suggestionMode=show;
+    }else if(suggestion){
+      suggestion.parentElement.remove();
+      suggestion=null;
+      suggestionMode=undefined;
+    }
+  };
+}
+
+function copyPreview(event){
+  const selection=window.getSelection();
+  if(!selection?.rangeCount||selection.isCollapsed||event.target.closest('textarea'))return;
+  const range=selection.getRangeAt(0);
+  const root=range.commonAncestorContainer;
+  const element=root.nodeType===1?root:root.parentElement;
+  if(!element?.closest('.rule-preview'))return;
+  event.preventDefault();
+  if(element.closest('del,small'))return;
+  const fragment=range.cloneContents();
+  fragment.querySelectorAll('del,small').forEach(node=>node.remove());
+  event.clipboardData.setData('text/plain',fragment.textContent);
+}
+
 export function proposals(form,dirty,reload,open){
   const panel=document.createElement('details');
   panel.className='rule-proposals';
+  panel.oncopy=copyPreview;
   form.before(panel);
   add(panel,'summary','规则提案');
   const controls=bar();
@@ -88,39 +174,52 @@ export function proposals(form,dirty,reload,open){
       add(body,'small',item.at+' · 提交时版本 '+item.policy_rev+
         (pending?' · 当前版本 '+(item.current_rev??'不可用'):' · '+item.at_decided+
           (item.applied_rev?' · 批准版本 '+item.applied_rev:'')));
-      const rows=[];
-      if(pending)body.append(button('全选可用项',()=>{
+      const rows=[],previews=[];
+      const toggle=button('显示差异',()=>{
+        toggle.setAttribute('aria-checked',String(toggle.getAttribute('aria-checked')!=='true'));
+        key.hidden=toggle.getAttribute('aria-checked')!=='true';
+        for(const render of previews)render();
+      });
+      toggle.setAttribute('role','switch');
+      toggle.setAttribute('aria-checked','true');
+      toggle.onmousedown=e=>e.preventDefault();
+      const toolbar=bar();
+      toolbar.append(toggle);
+      body.append(toolbar);
+      const key=add(body,'small','','rule-key');
+      add(key,'del','删除');
+      add(key,'ins','新增');
+      if(pending)toolbar.append(button('全选可用项',()=>{
         for(const row of rows)row.check.checked=!row.check.disabled;
         recount();
       }));
       for(const change of item.changes){
         const block=add(body,'section','');
-        const title=change.index+'. '+(change.id?'修改 '+change.id:'新增'+(pending?' · 保存后启用':''));
+        const title=change.index+'. '+(change.id?'建议修改 '+change.id:'新增'+(pending?' · 保存后启用':''));
         const label=add(block,'label','');
         const check=document.createElement('input');
         check.type='checkbox';
         check.disabled=!!change.blocked;
         if(pending)label.append(check);
         label.append(title);
-        if(change.id){
-          add(block,'p','提交时原文 · '+change.original);
-          if(pending)add(block,'p','当前文字 · '+(change.current??'不可用'));
-        }
-        add(block,'p','建议 · '+change.text);
+        if(change.blocked)add(block,'small',change.blocked,'form-error');
+        const render=comparison(block,change,pending?null:item.results[change.index-1],toggle);
+        render();
         if(!pending){
-          const result=item.results[change.index-1];
-          add(block,'p',result.accepted?'已采用 '+result.id+' · '+result.text:'未采用');
+          previews.push(()=>render());
           continue;
         }
-        if(change.blocked)add(block,'small',change.blocked,'form-error');
-        const edit=button('修改文字',()=>{text.hidden=false;text.focus();});
         const text=add(block,'textarea','');
         text.value=change.text;
         text.setAttribute('aria-label','第 '+change.index+' 项最终文字');
         text.maxLength=2000;
         text.hidden=true;
+        const refresh=()=>render(text.hidden?undefined:text.value,check.checked);
+        previews.push(refresh);
+        text.oninput=refresh;
+        const edit=button('修改文字',()=>{text.hidden=false;refresh();text.focus();});
         block.append(edit);
-        rows.push({check,text,edit,change});
+        rows.push({check,text,edit,change,refresh});
         check.onchange=recount;
       }
       if(!pending)return;
@@ -132,7 +231,8 @@ export function proposals(form,dirty,reload,open){
       const error=add(body,'p','','form-error');
       function recount(){
         const chosen=rows.filter(r=>r.check.checked).length;
-        for(const {check,text,edit} of rows){
+        for(const {check,text,edit,refresh} of rows){
+          if(!text.hidden&&text.disabled===check.checked)refresh();
           edit.hidden=!check.checked;
           text.disabled=!check.checked;
         }
