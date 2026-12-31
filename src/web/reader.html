@@ -18,8 +18,8 @@
   <div class="spacer"></div><small id="stamp"></small>
   <div class="switch" aria-label="工作台导航"><button id="records">工作台</button><button id="inbox">工具改进建议</button></div>
 </div></header>
-<main>
-  <aside>
+<main aria-label="工作台内容" tabindex="0">
+  <aside aria-label="记录导航">
     <div id="project-actions" hidden></div>
     <label class="search flex"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6.5"/><path d="m13 13 5 5"/></svg>
     <input type="search" id="query" aria-label="搜索当前项目" placeholder="查当前项目的编号、路径或文档"></label>
@@ -30,9 +30,9 @@
     </div>
     <div id="search-options"><label><input type="checkbox" id="include-archived"> 含已归档</label></div>
     <div class="asset-types" id="asset-types" aria-label="资产类别" hidden></div>
-    <div id="list"></div>
+    <div class="list-space"><div id="list" role="region" aria-label="记录列表" tabindex="0"></div></div>
   </aside>
-  <article id="detail" class="panel" aria-live="polite"></article>
+  <article id="detail" class="panel" aria-live="polite" aria-label="阅读区" tabindex="0"></article>
 </main>
 <div id="notice" role="status"></div>
 <dialog class="asset-drawer" id="asset-drawer" aria-labelledby="drawer-title">

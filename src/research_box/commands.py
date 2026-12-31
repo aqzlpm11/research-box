@@ -9,9 +9,9 @@ from .admission import WRITABLE_STATES, require
 from .catalogue import deletion, value
 from .history import apply_attachment, apply_document, attach_source, document_target, load, record_revision, batch_receipt, remember_places
 from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
-from .reader import read_pins, reader
+from .reader import read_experiment_ids, reader
 from .relations import references
-from .storage import FORMAT, LOG, PIN_FILE, atomic, checksum, data_dir, dump, locked, read
+from .storage import FAVORITE_FILE, FORMAT, LOG, PIN_FILE, atomic, checksum, data_dir, dump, locked, read
 from .validation import (
     EDIT_FIELDS, RUN_ID, Rejected, SKILL_ACTIONS, check_start, check_location,
     ensure, parse_json, rename_document, short,
@@ -29,22 +29,30 @@ def check_project_refs(box, result, previous):
 
 
 def set_pin(req, snapshot=None):
-    ensure(isinstance(req, dict) and set(req) == {"target", "pinned"} and
-           isinstance(req["pinned"], bool) and isinstance(req["target"], str) and
-           re.fullmatch(r"E[0-9]{3,}", req["target"]), "INVALID_FIELD", "请指定实验编号和置顶状态")
+    return _set_experiment_flag(req, snapshot, "pinned", PIN_FILE, "置顶")
+
+
+def set_favorite(req, snapshot=None):
+    return _set_experiment_flag(req, snapshot, "favorite", FAVORITE_FILE, "收藏")
+
+
+def _set_experiment_flag(req, snapshot, field, filename, label):
+    ensure(isinstance(req, dict) and set(req) == {"target", field} and
+           isinstance(req[field], bool) and isinstance(req["target"], str) and
+           re.fullmatch(r"E[0-9]{3,}", req["target"]), "INVALID_FIELD", f"请指定实验编号和{label}状态")
     key = req["target"]
     with locked():
         box = snapshot() if snapshot else load(collect_previous=False)[0]
         row = box.records.get(key)
-        ensure(row and not row.get("deleted"), "UNKNOWN_REF", "找不到可置顶的实验")
-        pins = read_pins()
-        if (key in pins) != req["pinned"]:
-            if req["pinned"]:
-                pins.add(key)
+        ensure(row and not row.get("deleted"), "UNKNOWN_REF", f"找不到可{label}的实验")
+        ids = read_experiment_ids(filename)
+        if (key in ids) != req[field]:
+            if req[field]:
+                ids.add(key)
             else:
-                pins.remove(key)
-            atomic(data_dir() / PIN_FILE, dump(sorted(pins)))
-        return dict(ok=True, pinned=key in pins)
+                ids.remove(key)
+            atomic(data_dir() / filename, dump(sorted(ids)))
+        return {"ok": True, field: key in ids}
 
 
 def dependencies(box, section):

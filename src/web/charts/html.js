@@ -51,9 +51,10 @@ export async function htmlSettings(pane){
 
 // This function runs inside the opaque iframe before author code. Send only geometry.
 function measure(token){
-  let raf,last,overflow;
+  let raf,last,overflow,visible=false;
   const schedule=()=>{
     cancelAnimationFrame(raf);
+    if(!visible)return;
     raf=requestAnimationFrame(()=>{
       // Wait for responsive charts to resize their canvases before reading overflow.
       raf=requestAnimationFrame(()=>{
@@ -96,6 +97,13 @@ function measure(token){
   };
   addEventListener('resize',()=>{last=null;schedule();});
   addEventListener('DOMContentLoaded',()=>{
+    // Offscreen sandbox frames can retain pre-resize canvases. Never promote
+    // that transient overflow to a fixed width before the frame is visible.
+    new IntersectionObserver(([entry])=>{
+      visible=entry.isIntersecting;
+      overflow=null;
+      schedule();
+    }).observe(document.documentElement);
     const resize=new ResizeObserver(schedule);
     function observe(){
       resize.disconnect();

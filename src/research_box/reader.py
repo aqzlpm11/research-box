@@ -11,7 +11,7 @@ from .history import at_revision, scope_assets
 from .projections import markdown, sealed_page
 from .relations import index
 from .retrieval import experiment_meta, start_key
-from .storage import FOLDERS, PIN_FILE, SAMPLES_DISMISSED, data_dir, dump, read
+from .storage import FAVORITE_FILE, FOLDERS, PIN_FILE, SAMPLES_DISMISSED, data_dir, dump, read
 from .validation import ROLES, Rejected, ensure, parse_json
 
 
@@ -216,8 +216,12 @@ def public_row(row, legacy=False, reading=False, manifest=None, include_archived
 
 
 def read_pins():
-    path = data_dir() / PIN_FILE
-    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "置顶文件不接受重定向")
+    return read_experiment_ids(PIN_FILE)
+
+
+def read_experiment_ids(filename):
+    path = data_dir() / filename
+    ensure(not path.is_symlink() and path.resolve() == path, "STORE_CONFLICT", "实验偏好文件不接受重定向")
     try:
         ids = parse_json(read(path))
     except FileNotFoundError:
@@ -225,7 +229,7 @@ def read_pins():
     except (ValueError, RecursionError):
         ids = None
     ensure(isinstance(ids, list) and all(isinstance(key, str) and re.fullmatch(r"E[0-9]{3,}", key)
-                                        for key in ids), "STORE_CONFLICT", "置顶文件格式异常，请检查 " + PIN_FILE)
+                                        for key in ids), "STORE_CONFLICT", "实验偏好文件格式异常，请检查 " + filename)
     return set(ids)
 
 
@@ -243,14 +247,17 @@ def reader_data(box, web=False, checks=()):
             marks = reading.preferences(box)
         except Rejected:
             marks = None
-        try:
-            pins = read_pins()
-        except (OSError, ValueError):
-            # A broken preference must not block reading or be overwritten on the next click.
-            pins = set()
+        preferences = {}
+        for name, filename in (("pinned", PIN_FILE), ("favorite", FAVORITE_FILE)):
+            try:
+                preferences[name] = read_experiment_ids(filename)
+            except (OSError, ValueError):
+                # Keep unrelated preferences available. Writes always revalidate.
+                preferences[name] = set()
         for row in records:
             if row["id"].startswith("E"):
-                row["pinned"] = row["id"] in pins
+                for name, ids in preferences.items():
+                    row[name] = row["id"] in ids
                 if marks is None:
                     row["read_error"] = reading.ERROR
                 else:

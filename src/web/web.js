@@ -179,36 +179,48 @@ function startProject(stage) {
   $('detail').querySelector('.empty').append(actions);
 }
 
-function pinButton(record) {
-  if (typeof record.pinned !== 'boolean') return '';
-  const label = (record.pinned ? '取消置顶 ' : '置顶 ') + record.id;
-  return '<button type="button" class="pin" data-pin="' + record.id + '" aria-pressed="' + record.pinned +
-    '" title="' + label + '" aria-label="' + label + '">' +
+function experimentButton(record, favorite) {
+  const field = favorite ? 'favorite' : 'pinned';
+  if (typeof record[field] !== 'boolean') return '';
+  const name = favorite ? 'favorite' : 'pin';
+  const label = (record[field] ? '取消' : '') + (favorite ? '收藏 ' : '置顶 ') + record.id;
+  const icon = favorite ? '<path d="M12 2l3 6.4 7 1-5 5 1.2 7L12 18l-6.2 3.4 1.2-7-5-5 7-1z"/>' :
+    '<path transform="rotate(35 12 12)" d="M6 3h12l-2 2v6l3 3v1H5v-1l3-3V5zM12 15v7"/>';
+  return '<button type="button" class="'+name+'" data-'+name+'="'+record.id+'" aria-pressed="'+record[field]+
+    '" title="'+label+'" aria-label="'+label+'">' +
     '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-    'stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" transform="rotate(35)">' +
-    '<path d="M6 3h12l-2 2v6l3 3v1H5v-1l3-3V5zM12 15v7"/></svg></button>';
+    'stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7">'+icon+'</svg></button>';
 }
 
-const pendingPins = new Set();
+function experimentButtons(record) {
+  return experimentButton(record, true) + experimentButton(record, false);
+}
+
+const pendingFlags = new Set();
 document.addEventListener('click', async event => {
-  const control = event.target.closest('button.pin');
+  const control = event.target.closest('button[data-pin],button[data-favorite]');
   if (!control) return;
-  const target = control.dataset.pin;
-  if (pendingPins.has(target)) return;
-  pendingPins.add(target);
+  const favorite = control.hasAttribute('data-favorite');
+  const name = favorite ? 'favorite' : 'pin';
+  const target = control.dataset[name];
+  const field = favorite ? 'favorite' : 'pinned';
+  const selector = 'button[data-'+name+'="'+target+'"]';
+  if (pendingFlags.has(selector)) return;
+  pendingFlags.add(selector);
   try {
-    const result = await api('/api/owner/pin', {target, pinned: control.getAttribute('aria-pressed') !== 'true'});
-    const record = rbReader.setPinned(target, result.pinned);
-    if (!record || rbReader.page.mode !== 'records') return;
+    const result = await api('/api/owner/'+name, {target, [field]: control.getAttribute('aria-pressed') !== 'true'});
+    const record = rbReader.records.find(row => row.id === target);
+    if (!record || typeof record[field] !== 'boolean') return;
+    record[field] = result[field];
+    if (rbReader.page.mode !== 'records' || rbReader.record(target) !== record) return;
     const host = control.closest('#list, #detail');
     const focused = document.activeElement === control;
     showList();
-    const selector = 'button[data-pin="' + target + '"]';
-    const detailPin = $('detail').querySelector(selector);
-    if (detailPin) detailPin.outerHTML = pinButton(record);
-    if (focused) host?.querySelector(selector)?.focus({preventScroll: true});
+    const detail = $('detail').querySelector(selector);
+    if (detail) detail.outerHTML = experimentButton(record, favorite);
+    if (focused) (host?.querySelector(selector) || $('favorite-filter'))?.focus({preventScroll:true});
   } catch (error) { notice(error.message); }
-  finally { pendingPins.delete(target); }
+  finally { pendingFlags.delete(selector); }
 });
 
 function assignAsset(record) {
@@ -285,7 +297,7 @@ function detail(record) {
   }
   if(record.id.startsWith('E'))reading.open(record,actions);
   actions.prepend(button('编辑', () => editRecord(record, record.sections[0])));
-  actions.insertAdjacentHTML('afterbegin', pinButton(record));
+  actions.insertAdjacentHTML('afterbegin', experimentButtons(record));
   if (record.id.startsWith('A')) {
     actions.append(button('追加更正', () => correct(record.id)));
     if (assetType(record) === '环境') environmentAction(record, actions);
@@ -390,4 +402,4 @@ trigger.append(...brand.childNodes);
 brand.replaceWith(trigger);
 installBadge(trigger,()=>settings(2,null,true));
 const assetAt = params => api('/api/asset?'+new URLSearchParams(params));
-rbReader.mount({ reading, assetAt, projects, detail, inbox, startProject, pinButton, questions:installQuestions() });
+rbReader.mount({ reading, assetAt, projects, detail, inbox, startProject, experimentButtons, questions:installQuestions() });

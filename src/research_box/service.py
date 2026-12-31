@@ -23,7 +23,7 @@ import zipfile
 
 from . import VERSION, autocheck, questions, reading, review_log, rule_proposals, settings
 from .catalogue import attachments
-from .commands import commit, set_pin
+from .commands import commit, set_favorite, set_pin
 from .environment import check_binding, run_check, web_checks
 from .history import ReadCache, at_revision
 from .projections import markdown
@@ -598,6 +598,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.emit(200, reading.confirm(req, self.app.reads.current))
             elif path == "/api/owner/experiments/changes":
                 self.emit(200, reading.changes(req, self.app.reads.current))
+            elif path == "/api/owner/favorite":
+                self.emit(200, set_favorite(req, self.app.reads.current))
             elif path == "/api/owner/pin":
                 self.emit(200, set_pin(req, self.app.reads.current))
             elif path == "/api/submit":

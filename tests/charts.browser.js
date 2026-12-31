@@ -12,11 +12,11 @@ async page => {
     const frame=host.locator('..');
     const icon=frame.locator('.question-icon');
     const whole=frame.getByText('评论整图',{exact:true});
-    const top=await host.evaluate(el=>el.getBoundingClientRect().top+scrollY);
+    const top=await host.evaluate(el=>el.getBoundingClientRect().top+document.getElementById('detail').scrollTop+document.querySelector('main').scrollTop);
     await host.hover();
     check(!await whole.isVisible() && await icon.evaluate(el=>getComputedStyle(el.parentNode).opacity==='1'),'hover');
     await icon.click();
-    check(await whole.isVisible() && Math.abs(top-await host.evaluate(el=>el.getBoundingClientRect().top+scrollY))<1,'pick layout');
+    check(await whole.isVisible() && Math.abs(top-await host.evaluate(el=>el.getBoundingClientRect().top+document.getElementById('detail').scrollTop+document.querySelector('main').scrollTop))<1,'pick layout');
     return whole;
   }
   const dialog=page.locator('dialog[open]').last();

@@ -2,10 +2,10 @@
 function createReader(data){
 let online;
 const $=id=>document.getElementById(id);
-// Header wrapping changes the initial space above the sticky sidebar.
-const header=document.querySelector('header'),sidebar=$('list').parentElement;
-new ResizeObserver(()=>sidebar.style.setProperty('--header-height',header.offsetHeight+'px')).observe(header);
-new IntersectionObserver(([entry])=>sidebar.classList.toggle('stuck',!entry.isIntersecting)).observe(header);
+function readingTop(){
+  $('detail').scrollTop=0;
+  document.querySelector('main').scrollTop=0;
+}
 const names={E:'实验',A:'资产'};
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const ids=/@([EAK]\d+(?:\/R\d+)?)(?![\w/])/g;
@@ -241,7 +241,7 @@ function experimentDirectory(experiments){
   if(!experiments.length)return '';
   return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
     orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="false">'+esc(r.title)+'</a>'+
-      (online?.pinButton(r)||'')+
+      (online?.experimentButtons(r)||'')+
       ($('order').value==='date'?'<small class="summary" title="'+esc(r.display_date||'')+'">'+esc(dateLabel(r))+'</small>':'')+
       (summary(r)?'<small class="summary">'+esc(summary(r))+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
 }
@@ -262,7 +262,7 @@ function showList(){
   $('order').labels[0].textContent=trash?'回收站排序':'实验排序';
   $('asset-types').hidden=true;
   const only=online?.reading.directory(experiments,$('query').value.trim(),tab==='E'&&!trash&&!data.starter&&!!projectFilter);
-  const visible=only?experiments.filter(online.reading.unread):experiments;
+  const visible=only?experiments.filter(online.reading.matches):experiments;
   let directory;
   if(trash&&tab==='E'){
     const parents=experiments.filter(r=>!r.id.includes('/'));
@@ -273,7 +273,7 @@ function showList(){
   }else directory=q?searchDirectory(q,only?visible:matches):tab==='A'?assetDirectory(assets):experimentDirectory(visible);
   // Keep the directory DOM when navigating between otherwise identical rows.
   const list=$('list');
-  if(!directory||directory!==lastDirectory)list.innerHTML=directory||'<p class="muted empty">'+(only?(q?'没有匹配的未阅实验':'当前项目没有未阅实验'):q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
+  if(!directory||directory!==lastDirectory)list.innerHTML=directory||'<p class="muted empty">'+(only?online.reading.empty(q):q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
   lastDirectory=directory;
   if(tab==='E'&&!q&&directory){
     list.querySelector('a[aria-current="true"]')?.setAttribute('aria-current','false');
@@ -480,7 +480,7 @@ function detail(r,focus,guideRev,from){
     if(focus){
       $('detail').innerHTML='<h2>没有这条记录</h2><p>请从工作台选择记录。</p>';
     }else if(online?.reading.filtered()){
-      $('detail').innerHTML='<p>没有匹配的未阅实验，可关闭「仅看未阅」。</p>';
+      $('detail').innerHTML='<p>' + online.reading.empty(true) + '</p>';
     }else if(trash){
       $('detail').innerHTML='<h2>回收站为空</h2><p>移入回收站的记录可在这里恢复。</p>';
     }else if(online&&!data.starter&&!$('query').value.trim()&&projectFilter&&!Object.keys(byId).length){
@@ -654,7 +654,7 @@ function route(){
   mode=lib==='inbox'?'inbox':'records';
   for(const key of ['records','inbox']) $(key).setAttribute('aria-pressed',key===mode);
   document.querySelector('main').classList.toggle('inbox',mode==='inbox');
-  if(mode==='inbox'){inbox();online?.questions?.reload();window.scrollTo(0,0);return}
+  if(mode==='inbox'){inbox();online?.questions?.reload();readingTop();return}
   trash=data.web&&(focus?deleted(focus):params.has('trash'));
   rows=trash?data.trash:data.records;
   const all=[...data.records,...data.trash];
@@ -699,7 +699,7 @@ function route(){
   const destination=material||prose||(revision?$('guide-'+revision)?.querySelector('summary'):focus?.includes('/')?$(focus):null);
   if(destination){destination.scrollIntoView();destination.focus({preventScroll:true})}
   else{
-    window.scrollTo(0,0);
+    readingTop();
     if(focus)$('record-title')?.focus({preventScroll:true});
   }
 }
@@ -784,12 +784,6 @@ if(!data.web)route();
 return {
   mount,refresh,route,url,showList,hydrate,
   blocks:(text,run)=>markdownPlan(text,run).blocks,
-  setPinned(key,pinned){
-    const record=byId[key];
-    if(typeof record?.pinned!=="boolean")return;
-    record.pinned=pinned;
-    return record;
-  },
   renderMarkdown,onBackdrop,field,assetType,ids,
   record:key=>byId[key], chooseProject:project=>{projectFilter=project;},
   get page(){return {mode,trash,tab,selected,projectFilter};},

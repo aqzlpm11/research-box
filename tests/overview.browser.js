@@ -58,10 +58,10 @@ async page=>{
   await page.waitForTimeout(500);
   const scroll=await page.evaluate(()=>{
     window.addEventListener('wheel',e=>window.readWheel=!e.defaultPrevented,{once:true});
-    return window.scrollY;
+    return document.getElementById('detail').scrollTop;
   });
   await page.mouse.wheel(0,120);await page.waitForTimeout(450);
-  check(await page.evaluate(()=>window.readWheel && window.scrollY)>scroll,'page wheel');
+  check(await page.evaluate(()=>window.readWheel && !scrollY && document.getElementById("detail").scrollTop)>scroll,'page wheel');
   await move(bar,A(5));await page.mouse.wheel(360,0);await wait();await expect(0,47);
   for(const width of [390,1400]){
     await resize(width);await expect(0,47);

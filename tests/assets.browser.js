@@ -18,7 +18,7 @@ async page => {
   await run.locator('summary').filter({hasText:'代码 A002'}).click();
   await code.evaluate(el => el.scrollIntoView({block:'center'}));
   await code.focus();
-  const before = await page.evaluate(()=>[scrollY,document.querySelector('.project-filter')?.value]);
+  const before = await page.evaluate(()=>[scrollY,document.querySelector("main").scrollTop,document.getElementById("detail").scrollTop,document.querySelector('.project-filter')?.value]);
   check(!requests.some(r=>r.pathname==='/api/asset'), 'premature fetch');
   await page.keyboard.press('Enter');
   await historical.waitFor();
@@ -57,8 +57,8 @@ async page => {
   await drawer.waitFor({state:'hidden'});
   check(await code.evaluate(el=>el===document.activeElement),'focus');
   check(await code.isVisible() && await env.isVisible() && await run.evaluate(el=>el.open),'collapsed run');
-  const after=await page.evaluate(()=>[scrollY,document.querySelector('.project-filter')?.value]);
-  check(before[0]>0 && before.join()===after.join(),'lost position '+before+' vs '+after);
+  const after=await page.evaluate(()=>[scrollY,document.querySelector("main").scrollTop,document.getElementById("detail").scrollTop,document.querySelector('.project-filter')?.value]);
+  check(before[0]===0 && before[2]>0 && before.join()===after.join(),'lost position '+before+' vs '+after);
   check(page.url()===start && page.context().pages().length===count && !requests.some(r=>r.pathname==='/api/markdown'),'navigation');
   await current.click();
   await drawer.getByText('新代码',{exact:true}).waitFor();

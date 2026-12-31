@@ -87,11 +87,16 @@ export function installQuestions() {
     captured = excerpt(range);
     if (!captured) return;
     const rect = range.getBoundingClientRect();
-    const parent = drawer.open ? drawer : document.body;
+    const parent = drawer.open ? drawer : $('detail');
+    const bounds = parent.getBoundingClientRect();
+    const top = Math.max(bounds.top, document.querySelector('main').getBoundingClientRect().top);
+    const bottom = Math.min(bounds.bottom, innerHeight);
+    if (rect.bottom < top || rect.top > bottom) return;
     if (floating.parentNode !== parent) parent.append(floating);
     floating.hidden = false;
-    floating.style.left = Math.min(innerWidth-34,Math.max(6,rect.left))+'px';
-    floating.style.top = Math.max(4,Math.min(innerHeight-34,rect.top>36?rect.top-33:rect.bottom+4))+'px';
+    floating.style.left = Math.min(parent.clientWidth-34,Math.max(6,rect.left-bounds.left))+'px';
+    const y = rect.top > top+36 ? rect.top-33 : rect.bottom+4;
+    floating.style.top = (parent.scrollTop-bounds.top+Math.max(top+4,Math.min(bottom-34,y)))+'px';
   });
 
   function picking(media) {
@@ -286,13 +291,13 @@ export function installQuestions() {
       groups.get(key).questions.push(q);
     }
     if (CSS.highlights) CSS.highlights.set('questions',new Highlight(...ranges));
-    const parent=drawer.open?drawer:document.body;
+    const parent=drawer.open?drawer:$('detail');
     const bounds=parent.getBoundingClientRect();
     for (const {x,y,questions} of groups.values()) {
       const mark=button(String(questions.length),()=>openList(questions));
       mark.className='question-mark';
       mark.setAttribute('aria-label','查看此处 '+questions.length+' 条评论');
-      mark.style.left=Math.max(1,Math.min(bounds.width-23,x-bounds.left+3))+'px';
+      mark.style.left=Math.max(1,Math.min(parent.clientWidth-24,x-bounds.left+3))+'px';
       mark.style.top=(y-bounds.top+parent.scrollTop-9)+'px';
       parent.append(mark);markers.push(mark);
     }
@@ -449,7 +454,10 @@ export function installQuestions() {
 
   window.addEventListener('resize',schedule);
   document.addEventListener('toggle',schedule,true);
-  document.addEventListener('scroll',e=>{if (e.target!==document && e.target!==drawer) schedule();},true);
+  // Markers scroll with their article. Only nested scrollers (e.g. tables) move anchors within it.
+  for(const area of [$('detail'),drawer]){
+    area.addEventListener('scroll',e=>{if(e.target!==area){floating.hidden=true;schedule();}},true);
+  }
   document.addEventListener('load',e=>{if (e.target.tagName==='IMG') schedule();},true);
   document.addEventListener('chartdraw',schedule);
   drawer.addEventListener('close',schedule);

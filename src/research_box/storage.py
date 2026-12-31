@@ -11,6 +11,7 @@ from . import settings
 from .validation import Rejected, ensure
 
 
+FAVORITE_FILE = "favorite-experiments.local.json"
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
 READ_MARKS = "experiment-read.local.json"

@@ -91,12 +91,12 @@ async page=>{
   await inside.getByText('tall').click();await size(760);
   await dynamic.evaluate(el=>el.scrollIntoView({block:'start'}));
   await wait();
-  const y=await page.evaluate(()=>scrollY);
+  const y=await page.evaluate(()=>document.getElementById('detail').scrollTop);
   await dynamic.locator('iframe').hover();
   await page.mouse.wheel(0,180);
   await wait();
-  metrics.wheel=(await page.evaluate(()=>scrollY))-y;
-  check(metrics.wheel>0,'wheel');
+  metrics.wheel=(await page.evaluate(()=>document.getElementById('detail').scrollTop))-y;
+  check(metrics.wheel>0&&await page.evaluate(()=>!scrollY),'wheel');
   for(const width of [390,320,1280]){
     await page.setViewportSize({width,height:840});
     await fixed.scrollIntoViewIfNeeded();
@@ -141,7 +141,7 @@ async page=>{
     }while(Date.now()<deadline);
     throw Error(label+' unstable panel [bottom,height,scrollWidth,width,legend,stage] '+previous);
   }
-  for(const width of [1480,320,1480]){
+  for(const width of [1480,320,1480,320,1480]){
     await page.setViewportSize({width,height:820});
     // Reflow of earlier figures can push the sandbox out of the viewport.
     // Chrome throttles animation frames in offscreen cross-origin frames.

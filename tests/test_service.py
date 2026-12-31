@@ -140,6 +140,59 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(pin(), 409)
         self.assertEqual(rb.read(prefs), "broken")
 
+    def test_local_experiment_favorites(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# 收藏测试")
+        self.send("asset", kind="环境", project=self.project, markdown="# 环境")
+        h = self.harness
+        headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+        url = "/api/owner/favorite"
+        req = dict(target="E001", favorite=True)
+
+        def post(**changes):
+            return h.json_request("POST", url, req | changes, headers)[0]
+
+        def record():
+            return next(r for r in h.json_request("GET", "/api/data")[2]["records"] if r["id"] == "E001")
+
+        def facts():
+            return ((self.storage / rb.LOG).read_bytes(), (self.storage / "index.html").read_bytes(),
+                    h.tool_ok("show", dict(id="E001"))[0])
+
+        before = facts()
+        for missing in headers:
+            partial = {k: v for k, v in headers.items() if k != missing}
+            self.assertEqual(h.json_request("POST", url, req, partial)[0], 403)
+        for fields in (dict(target="A001"), dict(target="E001/R1"), dict(favorite=1), dict(extra=True)):
+            self.assertEqual(post(**fields), 400)
+        self.assertEqual(post(target="E999"), 404)
+        self.reject("INVALID_FIELD", op="favorite", **req)
+        for pin, star in ((True, False), (True, True), (False, True), (False, False)):
+            self.assertEqual(h.json_request("POST", "/api/owner/pin", dict(target="E001", pinned=pin), headers)[0], 200)
+            if pin and not star:
+                self.assertFalse(record()["favorite"])
+            for _ in range(2):
+                self.assertEqual(post(favorite=star), 200)
+            rows = h.json_request("GET", "/api/data")[2]["records"]
+            experiment, = [r for r in rows if r["id"] == "E001"]
+            self.assertEqual((experiment["pinned"], experiment["favorite"]), (pin, star))
+            self.assertNotIn("favorite", next(r for r in rows if r["id"] == "A001"))
+        self.assertEqual(facts(), before)
+        self.assertFalse(any("favorite" in r for r in rb.reader_data(rb.load()[0])["records"]))
+        self.assertEqual(post(), 200)
+        self.send("edit", target="E001", rev=1, changes=dict(title="进展"))
+        self.assertTrue(record()["favorite"])
+        self.send("delete", target="E001", rev=2)
+        self.assertEqual(post(favorite=False), 404)
+        self.assertNotIn("favorite", h.json_request("GET", "/api/data")[2]["trash"][0])
+        self.send("restore", target="E001", rev=3)
+        self.assertTrue(record()["favorite"])
+        path = self.storage / "favorite-experiments.local.json"
+        path.write_text("broken", encoding="utf8")
+        self.assertFalse(record()["favorite"])
+        self.assertEqual(post(), 409)
+        self.assertEqual(path.read_text(encoding="utf8"), "broken")
+
     def test_backfill_edit_history_and_trash(self):
         self.open_project()
         h = self.harness
@@ -396,6 +449,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertNotIn('<button id="examples">', page)
         _, _, data = h.json_request("GET", "/api/data")
         self.assertTrue(data["starter"])
+        self.assertFalse(any("favorite" in r for r in data["records"]))
         self.assertIn("E001", {r["id"] for r in data["records"]})
         self.assertEqual(data["projects"], [])
         self.assertEqual(h.tool_ok("list", {})[0]["records"], [])

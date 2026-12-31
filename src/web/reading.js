@@ -3,8 +3,11 @@ import {$,api,button,dialog,refresh} from './controls.js';
 const endpoint='/api/owner/experiments/';
 const unread=r=>r.read_error||r.read_rev<(r.latest||r.rev);
 const snapshot=r=>({id:r.id,rev:r.rev});
-let only=false, current;
-const filtered=()=>only && !$('read-filter')?.hidden;
+let only=false, favorites=false, filterProject, current;
+const filtered=()=>(only||favorites) && !$('read-filter')?.hidden;
+const matches=row=>(!only||unread(row))&&(!favorites||row.favorite);
+const empty=query=>favorites?'没有匹配的收藏实验，可关闭「只看收藏」。':
+  query?'没有匹配的未阅实验':'当前项目没有未阅实验';
 
 
 function directory(rows,query,visible){
@@ -16,8 +19,12 @@ function directory(rows,query,visible){
   }
   bar.hidden=!visible;
   bar.replaceChildren();
+  if(filterProject!==rbReader.page.projectFilter){
+    filterProject=rbReader.page.projectFilter;
+    favorites=false;
+  }
   if(!visible)return false;
-  const pending=rows.filter(unread);
+  const pending=rows.filter(r=>unread(r)&&(!favorites||r.favorite));
   const toggle=button('仅看未阅 '+pending.length,()=>{
     only=!only;
     rbReader.showList();
@@ -27,8 +34,15 @@ function directory(rows,query,visible){
     }
   });
   toggle.setAttribute('aria-pressed',String(only));
-  bar.append(toggle);
-  if(!query&&pending.length&&!pending.some(r=>r.read_error)){
+  const stars=button('只看收藏',()=>{
+    favorites=!favorites;
+    rbReader.showList();
+    $('favorite-filter').focus({preventScroll:true});
+  });
+  stars.id='favorite-filter';
+  stars.setAttribute('aria-pressed',String(favorites));
+  bar.append(toggle,stars);
+  if(!favorites&&!query&&pending.length&&!pending.some(r=>r.read_error)){
     bar.append(button('全部标为已阅',()=>{
       const project=rbReader.page.projectFilter;
       const items=pending.map(snapshot);
@@ -46,7 +60,7 @@ function directory(rows,query,visible){
       panel.actions.append(button('取消',()=>panel.el.close()),confirm);
     }));
   }
-  return only;
+  return filtered();
 }
 
 async function submit(project,items){
@@ -517,5 +531,5 @@ function open(row,actions){
   update();
 }
 
-export const reading={open,directory,unread,filtered,
+export const reading={open,directory,matches,filtered,empty,
   dot:row=>row.id.startsWith('E')&&!row.deleted&&rbReader.page.tab==='E'&&!rbReader.starter&&unread(row)?'data-unread aria-description="未阅"':''};
