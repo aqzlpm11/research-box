@@ -43,10 +43,6 @@ class StdioUpgrade(ServiceFixture):
         self.assertEqual(reply["id"], 42)
         return reply
 
-    def stopped(self):
-        self.assertEqual(self.proc.wait(5), 0)
-        self.assertEqual(self.proc.stdout.read()+self.proc.stderr.read(), "")
-
     def test_in_place(self):
         self.start("0.0.9")
         self.assertEqual(self.call("initialize")["result"]["serverInfo"]["version"], "0.0.9")
@@ -57,18 +53,47 @@ class StdioUpgrade(ServiceFixture):
         req.update(title="新入口", request_id="new")
         before = (self.storage / rb.LOG).read_bytes()
         rb.atomic(self.init, 'VERSION = "0.0.10"\n')
-        error = self.call(name="submit", **req)["result"]["structuredContent"]["error"]
-        self.assertEqual(error["code"], "SERVER_RESTART_REQUIRED")
-        for word in ("0.0.9", "0.0.10", "重连"):
-            self.assertIn(word, error["message"])
-        self.stopped()
-        self.assertEqual((self.storage / rb.LOG).read_bytes(), before)
+        receipt = self.call(name="submit", **req)["result"]["structuredContent"]
+        self.assertTrue(receipt["ok"])
+        after = (self.storage / rb.LOG).read_bytes()
+        self.assertEqual(len(after.splitlines()), len(before.splitlines()) + 1)
         self.assertFalse((self.storage / "autocheck-recent.local.json").exists())
         self.assertFalse((self.storage / "autocheck-review.local.sqlite3").exists())
-        self.start("0.0.10")
-        self.assertEqual(self.call("initialize")["result"]["serverInfo"]["version"], "0.0.10")
         self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.10")
+        rb.atomic(self.init, 'VERSION = "0.0.11"\n')
+        self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.11")
+        self.assertEqual(self.call(name="submit", **req)["result"]["structuredContent"], receipt)
+        self.assertEqual((self.storage / rb.LOG).read_bytes(), after)
+        rb.atomic(self.init, 'VERSION = "0.0.9"\n')
+        self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.9")
+
+    def test_lost_reply_is_not_replayed(self):
+        self.start("0.0.9")
+        self.call("initialize")
+        tools = self.init.with_name("tools.py")
+        with tools.open("a", encoding="utf8") as f:
+            f.write("""
+from pathlib import Path
+original_dispatch = dispatch
+def dispatch(name, args):
+    receipt = original_dispatch(name, args)
+    if name == "submit":
+        with Path("attempts").open("a") as attempts:
+            attempts.write("x")
+        if Path("attempts").stat().st_size == 1:
+            raise SystemExit(1)
+    return receipt
+""")
+        rb.atomic(self.init, 'VERSION = "0.0.10"\n')
+        req = dict(op="experiment", project=self.project, markdown="# 仅写入一次", request_id="once")
+        before = (self.storage / rb.LOG).read_bytes()
+        error = self.call(name="submit", **req)["result"]["structuredContent"]["error"]
+        self.assertEqual(error["code"], "SERVER_RESPONSE_LOST")
+        self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.10")
+        self.assertEqual((self.workspace / "attempts").read_text(), "x")
         self.assertTrue(self.call(name="submit", **req)["result"]["structuredContent"]["ok"])
+        self.assertEqual((self.workspace / "attempts").read_text(), "xx")
+        self.assertEqual(len((self.storage / rb.LOG).read_bytes().splitlines()), len(before.splitlines()) + 1)
 
     def test_location_across_transports(self):
         self.start(rb.VERSION)
@@ -97,13 +122,28 @@ class StdioUpgrade(ServiceFixture):
         self.call("initialize")
         with service.make_server(0):
             self.assertIn("同库网页版本", rb.dump(self.call()))
-        self.stopped()
-        self.start("0.0.1000")
+        rb.atomic(self.init, 'VERSION = "0.0.1000"\n')
         self.assertIn("result", self.call())
         self.init.unlink()
-        self.assertIn("重连", self.call("ping")["error"]["message"])
-        self.stopped()
-        self.start("0.0.1000")
+        self.assertEqual(self.call("ping")["error"]["data"]["code"], "SERVER_RESTART_REQUIRED")
+        rb.atomic(self.init, 'VERSION = "0.0.1000"\n')
         rb.atomic(self.marker, "bad")
         self.assertIn("标记", self.call("initialize")["error"]["message"])
-        self.stopped()
+        self.marker.unlink()
+        self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.1000")
+
+    def test_incomplete_upgrade(self):
+        self.start("0.0.9")
+        self.call("initialize")
+        tools = self.init.with_name("tools.py")
+        original = tools.read_bytes()
+        tools.write_text("raise ImportError('private detail')", encoding="utf8")
+        rb.atomic(self.init, 'VERSION = "0.0.10"\n')
+        before = (self.storage / rb.LOG).read_bytes()
+        error = self.call(name="submit", op="experiment", project=self.project,
+                          markdown="# 不应写入", request_id="blocked")["result"]["structuredContent"]["error"]
+        self.assertEqual(error["code"], "SERVER_RESTART_REQUIRED")
+        self.assertNotIn("private detail", str(error))
+        tools.write_bytes(original)
+        self.assertEqual(self.call()["result"]["structuredContent"]["server_version"], "0.0.10")
+        self.assertEqual((self.storage / rb.LOG).read_bytes(), before)

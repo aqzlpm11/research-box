@@ -105,13 +105,14 @@ class Reading(ServiceFixture):
         self.send("edit",target="E002/R1",rev=2,changes=dict(parent="E001",parent_rev=7))
         self.assertEqual(self.changes(8,6)["changes"],[])
 
-    def media(self):
+    def media(self,extra=""):
         from examples.audio.generate import generate
         generate(self.workspace/"audio")
         file=self.workspace/"c.html"
         file.write_bytes(b"<p>old</p>")
         files={"c.html":str(file),"a.wav":str(self.workspace/"audio/440.wav")}
         doc="# 基线\n\n重复\n\n原始中文\n\n重复\n\n- 一\n- 二\n\n![声音](a.wav)\n\n![图](c.html)"
+        doc+=extra
         self.send("edit",target="E001",rev=1,changes=dict(markdown=doc,files=files))
         return doc,files
 

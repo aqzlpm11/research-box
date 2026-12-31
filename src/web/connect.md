@@ -91,4 +91,6 @@ E 写研究问题、证据和判断。R 记录一次实际执行，A 登记可�
 
 ## 升级与重连
 
-使用 service.py 绝对路径。首次升级请手动断开旧 stdio，更新安装并重启工作台（如使用），再重连每个客户端、刷新工具列表。用 describe.server_version 核对进程版本。 接口 version 与 history_format 保持原义。收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及数据目录后重连。
+使用 service.py 绝对路径。从旧版首次升级时，请重连一次原有 stdio。以后在同一安装目录更新版本后，下一次请求自动切换到新版，不依赖工作台常开。用 describe.server_version 核对实际处理请求的版本。 接口 version 与 history_format 保持原义。切换安装位置、解释器、数据目录或刷新工具清单时请重连。网页服务需要单独重启。
+
+收到 SERVER_RESTART_REQUIRED 时请求尚未执行，检查安装及同库网页版本，修复后直接重试。收到 SERVER_RESPONSE_LOST 时执行结果未知。服务不会自动重复提交，写入请用原 request_id 和原内容重试。

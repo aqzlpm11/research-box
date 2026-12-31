@@ -17,10 +17,68 @@ async page=>{
   });
   await page.getByText('下一处').waitFor();
   const body=page.locator('#E001-body');
-  if(requests!==1||await body.locator('[data-read-change]').allTextContents().then(a=>a.join('').includes('重复')))
+  if(requests!==1||await body.locator('[data-read-change]').allTextContents().then(a=>a.includes('重复')))
     throw Error('wrong alignment');
   await body.locator('p[data-read-change]').filter({hasText:'修订中文'}).waitFor();
   await body.locator('li[data-read-change]').waitFor();
+  const metric=body.locator('p').filter({hasText:'其余配置保持不变'});
+  const sentence=body.locator('p').filter({hasText:'重复验证'});
+  const detailed=page.getByRole('button',{name:'详细 Diff',exact:true});
+  if((await metric.locator('strong .read-ins').allTextContents()).join()!=='10.2%' ||
+     (await body.locator('td .read-ins').allTextContents()).join()!=='85,34,12' ||
+     await body.getByText('只改链接').locator('.read-ins,.read-del').count() ||
+     (await sentence.locator('.read-ins').allTextContents()).join()!=='12,少量,二' ||
+     (await sentence.locator('a').textContent())!=='第二版' ||
+     (await body.locator('pre .read-ins').allTextContents()).join()!=='1.8,34,12' ||
+     await body.locator('.read-del:visible').count() ||
+     await metric.evaluate(p=>getComputedStyle(p).backgroundColor!=='rgba(0, 0, 0, 0)'))
+    throw Error('simple view highlighted unchanged text');
+  await detailed.click();
+  const oldCells=await body.locator('td .read-del').evaluateAll(a=>a.map(el=>el.dataset.old));
+  if(oldCells.join()!=='82,12,34')throw Error('values crossed cells '+oldCells);
+  await body.getByText('补充证据').click();
+  await body.locator('pre .read-del[data-old="1.5"]').waitFor();
+  for(const old of ['10.8%','仅','82','这一段将被移除。']){
+    const deleted=body.locator('.read-del[data-old="'+old+'"]');
+    if(!await deleted.isVisible()||!await deleted.evaluate(el=>getComputedStyle(el).textDecorationLine.includes('line-through')))
+      throw Error('missing deletion '+old);
+  }
+  if(await metric.textContent()!=='验证集 WER 从 12.3% 降到 10.2%，其余配置保持不变。')
+    throw Error('old text in current document');
+  await metric.evaluate(p=>{
+    const range=document.createRange();range.selectNodeContents(p);
+    getSelection().removeAllRanges();getSelection().addRange(range);
+    if(getSelection().toString()!==p.textContent)throw Error('selection includes old text');
+  });
+  await page.locator('.question-float').click();
+  const quote=await page.locator('dialog[open]').innerText();
+  if(!quote.includes('从 12.3% 降到 10.2%')||quote.includes('10.8%'))throw Error(quote);
+  await page.locator('dialog[open] textarea').fill('核对当前指标');
+  await page.getByText('保存评论',{exact:true}).click();
+  const marker=page.locator('.question-mark');
+  await marker.waitFor();
+  async function checkComment(){
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    const distance=await metric.evaluate(p=>{
+      const range=new Range();
+      range.selectNodeContents(p);
+      const last=[...range.getClientRects()].at(-1);
+      const mark=document.querySelector('.question-mark')?.getBoundingClientRect();
+      return mark?Math.abs(mark.left-last.right-3)+Math.abs(mark.top-last.top+9):Infinity;
+    });
+    if(distance>5)throw Error('comment moved away from quote '+distance);
+  }
+  await checkComment();
+  await page.getByText('隐藏高亮').click();
+  await checkComment();
+  if(await body.locator('.read-del:visible').count()||
+     await metric.locator('.read-ins').evaluate(el=>getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'))
+    throw Error('diff still visible');
+  await page.getByText('显示高亮').click();
+  await checkComment();
+  await body.locator('pre .read-del[data-old="1.5"]').waitFor();
+  await page.getByRole('button',{name:'简易显示',exact:true}).click();
+  if(await body.locator('.read-del:visible').count()||requests!==1)throw Error('mode switch');
   await page.getByText('下一处').click();
   await page.keyboard.press('Enter');
   await page.getByText('原始中文',{exact:true}).waitFor();

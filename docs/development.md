@@ -22,7 +22,7 @@
 | 库主已阅 | `reading.py`、`reading.js` | 本机偏好锁内单调合并，只比较已阅与当前版本，沿用 Markdown 分块 |
 | 查询与阅读 | `retrieval.py`、`reader.py`、`reader.js` | MCP 与页面使用相同的编号、修订、报告序号和关系语义 |
 | 工具、传输、库主动作 | `tools.py`、`service.py`、`environment.py` | 两种 MCP 共用分派。库主权限、来源校验、操作确认留在入口 |
-| 版本、配置与本机检查 | `service.py`（stdio 请求前检查安装与同库网页标记）、`__init__.py`、`settings.py`、`environment.py` | `rb.py` 保留维护命令和兼容导出。导入模块不创建库。环境检查只在库主确认后执行 |
+| 版本、配置与本机检查 | `service.py`（stdio 请求前检查安装与同库网页标记、切换新版处理进程）、`__init__.py`、`settings.py`、`environment.py` | `rb.py` 保留维护命令和兼容导出。升级保留客户端连接，禁止自动重放写入。导入模块不创建库。环境检查只在库主确认后执行 |
 | 页面交互、设置和标注 | `web.js`、`controls.js`、`editor.js`、`autocheck.js`、`questions.js` 及对应后端 | 离线阅读独立工作。密钥和本机私有配置不进入页面数据、MCP、账本或日志 |
 | 随文文件与图表证据 | `report_files.py`、`chart_group.py`、`charts.py`、`line.py`、`questions.py` | `report_files.PLUGINS` 是唯一名单。按原修订解析证据，处理器的 `chart_value` 解释真实下标和原值 |
 | 音频 | `audio.py`、`report_files.py`、`reader.py`、`audio.js` | 按实际内容识别，按修订取件。正文和附件共享播放状态，只在点击后创建 Blob |

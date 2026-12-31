@@ -74,7 +74,7 @@ function renderMarkdown(source,from,omitTitle=false,doc=null){
           return '<div class="table-scroll"'+blockTag(t)+'><table class="compact"><thead>'+row(t.header,'th')+
             '</thead><tbody>'+t.rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
         }
-        case 'image': return illustration(t,doc);
+        case 'image': return doc?.comparison?'':illustration(t,doc);
         case 'link': {
           // Marked also emits link tokens for bare URLs, email and angle autolinks.
           if(!t.raw.startsWith('['))return esc(t.raw);

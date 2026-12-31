@@ -452,6 +452,8 @@ export function installQuestions() {
   document.addEventListener('chartdraw',schedule);
   drawer.addEventListener('close',schedule);
   new ResizeObserver(schedule).observe($('detail'));
+  // Inline deletions can shift a quote without changing the article height.
+  new MutationObserver(schedule).observe($('detail'),{attributeFilter:['class']});
   new MutationObserver(schedule).observe($('list'),{childList:true});
   return {reload,schedule};
 }

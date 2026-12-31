@@ -13,8 +13,10 @@ import ast
 import base64
 import gzip
 import io
+import os
 import re
 import secrets
+import subprocess
 import sys
 import webbrowser
 import zipfile
@@ -216,7 +218,7 @@ def version_parts(value):
     return tuple(map(int, value.split(".")))
 
 
-def restart_reason():
+def installed_version():
     try:
         if INSTALL.stat().st_size > 65536:
             raise ValueError
@@ -226,9 +228,7 @@ def restart_reason():
                     and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "VERSION"]
         version_parts(version)
     except (OSError, ValueError, SyntaxError, RecursionError):
-        return "无法确定当前安装版本，请等待安装完成"
-    if version != VERSION:
-        return f"当前安装为 {version}"
+        raise ValueError("无法确定当前安装版本，请等待安装完成") from None
     try:
         path = settings.current(settings.ROOT).data / WEB_VERSION
         if path.is_symlink() or path.resolve() != path or path.stat().st_size > 256:
@@ -236,29 +236,111 @@ def restart_reason():
         marker = parse_json(read(path))
         if not isinstance(marker, dict) or set(marker) != {"version"}:
             raise ValueError
-        if version_parts(marker["version"]) > version_parts(VERSION):
-            return f"同库网页版本为 {marker['version']}"
+        newer = version_parts(marker["version"]) > version_parts(version)
     except FileNotFoundError:
-        return None
+        return version
     except (OSError, ValueError, RecursionError):
-        return "同库网页版本标记异常，请核对安装与数据目录"
+        raise ValueError("同库网页版本标记异常，请核对安装与数据目录") from None
+    if newer:
+        raise ValueError(f"当前安装为 {version}，同库网页版本为 {marker['version']}，请先更新此安装")
+    return version
 
 
-def restart_reply(message, reason):
-    text = (f"Research Box stdio 正在运行 {VERSION}，{reason}。本次请求未执行。"
-            "请在 Agent 客户端重连 Research Box。若仍提示旧版本，请核对 service.py 的绝对路径。")
+def stdio_error(message, code, text):
     reply = dict(jsonrpc="2.0", id=message["id"])
-    code = "SERVER_RESTART_REQUIRED"
     if message["method"] == "tools/call":
         return tool_reply(reply, failure(Rejected(code, text)))
     return dict(reply, error=dict(code=-32000, message=text, data=dict(code=code)))
 
 
+class StdioSession:
+    """Keep the client's pipes. Only an upgraded installation needs a worker."""
+    def __init__(self):
+        self.app = App()
+        self.worker = None
+        self.version = VERSION
+
+    def close(self):
+        proc, self.worker = self.worker, None
+        self.version = VERSION
+        if proc is not None:
+            with proc:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def exchange(self, message):
+        self.worker.stdin.write((dump(message) + "\n").encode())
+        self.worker.stdin.flush()
+        line = self.worker.stdout.readline()
+        if not line.endswith(b"\n"):
+            raise ValueError
+        reply = parse_json(line.decode())
+        if (not isinstance(reply, dict) or reply.get("id") != message["id"]
+                or reply.get("jsonrpc") != "2.0" or ("result" in reply) == ("error" in reply)):
+            raise ValueError
+        return reply
+
+    def switch(self, version):
+        self.close()
+        if version != VERSION:
+            # Use the same interpreter and library. Ignore stale timestamp-based
+            # bytecode when two same-size versions were installed in one second.
+            root = settings.ROOT
+            self.worker = subprocess.Popen(
+                [sys.executable, "-B", "-X", f"pycache_prefix={root / '.stdio-no-cache'}",
+                 str(root / "service.py"), "--stdio"],
+                env=dict(os.environ, RESEARCH_BOX_DATA_DIR=str(data_dir())),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            hello = self.exchange(dict(jsonrpc="2.0", id=0, method="initialize", params={}))
+            if hello.get("result", {}).get("serverInfo", {}).get("version") != version:
+                raise ValueError
+            self.worker.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            self.worker.stdin.flush()
+        self.version = version
+
+    def handle(self, message):
+        if not (isinstance(message, dict) and message.get("jsonrpc") == "2.0"
+                and isinstance(message.get("method"), str) and "id" in message):
+            return rpc(self.app, message)
+        try:
+            version = installed_version()
+        except ValueError as exc:
+            return stdio_error(message, "SERVER_RESTART_REQUIRED", f"{exc}。本次请求未执行，修复后可直接重试。")
+        if version != self.version or (self.worker and self.worker.poll() is not None):
+            try:
+                self.switch(version)
+            except (OSError, ValueError, RecursionError):
+                self.close()
+                return stdio_error(message, "SERVER_RESTART_REQUIRED",
+                                   f"无法加载 Research Box {version}。本次请求未执行，请检查安装后重试。")
+        if self.worker is None:
+            return rpc(self.app, message)
+        try:
+            return self.exchange(message)
+        except (OSError, ValueError, RecursionError):
+            # It may have committed before losing the reply. Never replay a call.
+            self.close()
+            return stdio_error(message, "SERVER_RESPONSE_LOST",
+                               "新版服务未返回完整回执，执行结果未知。写入请用原 request_id 和原内容核对重试。")
+
+
 def serve_stdio():
+    session = StdioSession()
+    try:
+        stdio_loop(session)
+    finally:
+        session.close()
+
+
+def stdio_loop(session):
     """Reserve stdout for newline-delimited MCP messages."""
-    app = App()
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
-    reason = None
     while line := stdin.readline(WIRE_LIMIT + 3):
         try:
             message = parse_message(line.removesuffix(b"\n").removesuffix(b"\r"), "/mcp")
@@ -269,18 +351,13 @@ def serve_stdio():
         except (ValueError, RecursionError):
             response = dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))
         else:
-            if (isinstance(message, dict) and message.get("jsonrpc") == "2.0"
-                    and isinstance(message.get("method"), str) and "id" in message):
-                reason = restart_reason()
-            response = restart_reply(message, reason) if reason else rpc(app, message)
+            response = session.handle(message)
         if response is not None:
             try:
                 stdout.write((dump(response).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n").encode("utf-8", errors="backslashreplace"))
                 stdout.flush()
             except BrokenPipeError:
                 return
-        if reason:
-            return
 
 
 def skill_archive():

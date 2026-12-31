@@ -77,7 +77,37 @@ async function submit(project,items){
   return results;
 }
 
-// Longest common subsequence of blocks, with a bounded number of duplicate candidates.
+// Duplicate-heavy text can have millions of matching pairs but just a few edits.
+// In that case follow short Myers edit paths, skipping equal runs in one step.
+function sparseEdits(old,next,start,a,b){
+  const frontier=new Map([[0,{x:start,y:start}]]);
+  let budget=200000;
+  for(let d=1;d<=128;d++){
+    for(let k=-d;k<=d;k+=2){
+      const left=frontier.get(k-1),up=frontier.get(k+1);
+      const remove=!up||(left&&left.x>=up.x);
+      const prev=remove?left:up;
+      let x=prev.x+(remove?1:0),y=x-k;
+      const last=prev.last;
+      const span=last&&last.x===prev.x&&last.y===prev.y?
+        {...last,x,y}:{x,y,oldIndex:prev.x,index:prev.y,prev:last};
+      while(x<a&&y<b&&old[x]===next[y]){
+        if(--budget<0)return null;
+        x++;y++;
+      }
+      if(x===a&&y===b){
+        const result=[];
+        for(let s=span;s;s=s.prev)result.push({oldIndex:s.oldIndex,index:s.index,
+          old:old.slice(s.oldIndex,s.x),next:next.slice(s.index,s.y)});
+        return result.reverse();
+      }
+      frontier.set(k,{x,y,last:span});
+    }
+  }
+  return null;
+}
+
+// Longest common subsequence of blocks or text tokens.
 export function edits(old,next){
   let start=0,a=old.length,b=next.length;
   while(start<a&&start<b&&old[start]===next[start])start++;
@@ -90,7 +120,8 @@ export function edits(old,next){
   let budget=200000;
   for(let i=start;i<a;i++){
     const matches=positions.get(old[i])||[];
-    if((budget-=matches.length)<0)return [{index:start,old:old.slice(start,a),next:next.slice(start,b),group:true}];
+    if((budget-=matches.length)<0)return sparseEdits(old,next,start,a,b)||
+      [{index:start,oldIndex:start,old:old.slice(start,a),next:next.slice(start,b),group:true}];
     for(const j of matches){
       let lo=0,hi=tails.length;
       while(lo<hi){
@@ -105,10 +136,181 @@ export function edits(old,next){
   const result=[];
   let x=start,y=start;
   for(const {i,j} of anchors.reverse()){
-    if(x<i||y<j)result.push({index:y,old:old.slice(x,i),next:next.slice(y,j)});
+    if(x<i||y<j)result.push({index:y,oldIndex:x,old:old.slice(x,i),next:next.slice(y,j)});
     x=i+1;y=j+1;
   }
   return result;
+}
+
+// Keep a measurement together, but don't turn a one-character edit into a whole word.
+const graphemes=Intl.Segmenter&&new Intl.Segmenter(undefined,{granularity:'grapheme'});
+function tokens(text){
+  const parts=[];
+  // Extend a number only at grapheme boundaries (e.g. a digit keycap is one glyph).
+  const number=/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[%‰]?/y;
+  let end=0;
+  for(const {segment,index} of graphemes.segment(text)){
+    if(index<end){
+      if(index+segment.length>end)parts[parts.length-1]+=segment.slice(end-index);
+    }else if(/^\d/.test(segment)&&segment.length===1){
+      number.lastIndex=index;
+      parts.push(number.exec(text)[0]);
+      end=number.lastIndex;
+    }else parts.push(segment);
+  }
+  return parts;
+}
+
+// Offsets refer to the current text, in the UTF-16 units used by the DOM.
+export function textEdits(before,after){
+  if(before===after)return [];
+  if(!before||!after)return [{start:0,end:after.length,old:before}];
+  if(!graphemes)return null;
+  // Trim before allocating tokens. Leave the full measurement and the grapheme
+  // touching each boundary in the comparison, even for a single changed digit.
+  let start=0,a=before.length,b=after.length;
+  while(start<a&&start<b&&before[start]===after[start])start++;
+  while(a>start&&b>start&&before[a-1]===after[b-1]){a--;b--;}
+  const numeric=/[\d.eE+%‰-]/;
+  while(start&&numeric.test(before[start-1]))start--;
+  while(a<before.length&&numeric.test(before[a])){a++;b++;}
+  if(start)start=graphemes.segment(before).containing(start-1).index;
+  if(a<before.length){
+    const left=graphemes.segment(before).containing(a);
+    const right=graphemes.segment(after).containing(b);
+    const x=left.index+left.segment.length,y=right.index+right.segment.length;
+    if(before.length-x===after.length-y){
+      before=before.slice(0,x);
+      after=after.slice(0,y);
+    }
+  }
+  before=before.slice(start);
+  after=after.slice(start);
+  const next=tokens(after),result=[];
+  let cursor=0,offset=start;
+  for(const change of edits(tokens(before),next)){
+    if(change.group)return null;
+    while(cursor<change.index)offset+=next[cursor++].length;
+    result.push({start:offset,end:offset+change.next.join('').length,old:change.old.join('')});
+  }
+  return result;
+}
+
+function blocksByIndex(root){
+  const blocks=[];
+  for(const el of root?.querySelectorAll('[data-read-block]')||[]){
+    blocks[Number(el.dataset.readBlock)]=el;
+  }
+  return blocks;
+}
+
+// Read the same visible text on both sides without flattening the live markup.
+function textView(blocks){
+  const nodes=[];
+  let text='',last;
+  for(const block of blocks){
+    if(!block)continue;
+    const root=block.matches('details')?block.querySelector('summary'):block;
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    while(walker.nextNode()){
+      const node=walker.currentNode,el=node.parentElement;
+      if(!node.length||el.closest('button,.chart,.sound,.illustration,.comment-media,.question-mark,.muted'))continue;
+      const region=el.closest('th,td,p,li')||root;
+      if(last&&region!==last)text+='\n';
+      last=region;
+      nodes.push({node,start:text.length});
+      text+=node.data;
+    }
+  }
+  return {text,nodes};
+}
+
+// The quote/clipboard text must stay identical to the current revision.
+function deletion(old){
+  const el=document.createElement('del');
+  el.className='read-del';
+  el.dataset.old=old;
+  el.setAttribute('aria-label','已删除 '+old);
+  return el;
+}
+
+function markText(view,ranges,tag,empty){
+  const {nodes}=view;
+  if(!nodes.length){
+    if(ranges[0]?.old){
+      const el=deletion(ranges[0].old);
+      if(empty)empty.append(el);else tag.after(el);
+    }
+    return;
+  }
+  // Work backwards so earlier offsets remain valid when a text node splits.
+  let anchor=nodes.length-1;
+  for(const {start,end,old} of ranges.reverse()){
+    while(anchor>0&&nodes[anchor].start>start)anchor--;
+    for(let i=anchor;i<nodes.length&&(i===anchor||nodes[i].start<end);i++){
+      const {node,start:offset}=nodes[i];
+      const left=Math.min(node.length,Math.max(0,start-offset));
+      const right=Math.min(node.length,end-offset);
+      if(right>left){
+        if(right<node.length)node.splitText(right);
+        const part=left?node.splitText(left):node;
+        const ins=document.createElement('ins');
+        ins.className='read-ins';
+        part.replaceWith(ins);
+        ins.append(part);
+        if(!tag.destination||ins.compareDocumentPosition(tag.destination)&Node.DOCUMENT_POSITION_FOLLOWING)
+          tag.destination=ins;
+        if(i===anchor&&old)ins.before(deletion(old));
+      }else if(i===anchor&&old){
+        if(left===node.length)node.after(deletion(old));
+        else node.splitText(left).before(deletion(old));
+      }
+    }
+  }
+}
+
+// Adjacent changed cells and lines may contain each other's old values.
+// Keep their offsets independent even if the surrounding Markdown is one block.
+function compareBlocks(previous,present,tag){
+  if(previous.length===present.length&&present.length>1){
+    for(let i=0;i<present.length;i++)compareBlocks([previous[i]],[present[i]],tag);
+    return;
+  }
+  const a=previous[0],b=present[0];
+  if(previous.length===1&&present.length===1&&a&&b){
+    if(a.matches('.table-scroll')&&b.matches('.table-scroll')){
+      const rows=[...a.querySelectorAll('tr')],current=[...b.querySelectorAll('tr')];
+      const keys=list=>list.map(r=>JSON.stringify([...r.cells].map(c=>c.textContent)));
+      const groups=rows.length===current.length?[{oldIndex:0,index:0,old:rows,next:current}]:edits(keys(rows),keys(current));
+      for(const group of groups){
+        if(group.group||group.old.length&&group.old.length!==group.next.length)continue;
+        group.next.forEach((_,i)=>{
+          const cells=current[group.index+i].cells;
+          const old=group.old.length?rows[group.oldIndex+i].cells:[];
+          if(old.length&&old.length!==cells.length)return;
+          [...cells].forEach((cell,j)=>compareBlocks(old[j]?[old[j]]:[],[cell],tag));
+        });
+      }
+      return;
+    }
+    if(a.matches('pre')&&b.matches('pre')){
+      const lines=a.textContent.split('\n'),now=b.textContent.split('\n');
+      if(lines.length===now.length){
+        const ranges=[];
+        let offset=0;
+        now.forEach((line,i)=>{
+          for(const r of textEdits(lines[i],line)||[])
+            ranges.push({...r,start:r.start+offset,end:r.end+offset});
+          offset+=line.length+1;
+        });
+        markText(textView(present),ranges,tag);
+        return;
+      }
+    }
+  }
+  const view=textView(present);
+  const ranges=textEdits(textView(previous).text,view.text);
+  if(ranges)markText(view,ranges,tag,b?.matches('td,th')?b:null);
 }
 
 function node(tag,text,cls){
@@ -136,9 +338,10 @@ function evidence(host,change,base){
 
 function clear(){
   const detail=$('detail');
-  detail.querySelectorAll('.read-tag').forEach(el=>el.remove());
+  detail.querySelectorAll('.read-tag,.read-del').forEach(el=>el.remove());
+  detail.querySelectorAll('.read-ins').forEach(el=>el.replaceWith(...el.childNodes));
   detail.querySelectorAll('[data-read-change]').forEach(el=>delete el.dataset.readChange);
-  detail.classList.remove('hide-changes');
+  detail.classList.remove('hide-changes','show-deletions');
 }
 
 function highlight(row,changes,bar,base){
@@ -165,6 +368,7 @@ function highlight(row,changes,bar,base){
       if(head&&!head.dataset.readChange)head.dataset.readChange='updated';
     }
     points.push(tag);
+    return tag;
   }
   for(const change of changes){
     const {key,item,kind,label,before,after}=change;
@@ -182,26 +386,25 @@ function highlight(row,changes,bar,base){
     if(kind==='markdown'||change.path)rbReader.hydrate(doc);
     if(kind==='markdown'){
       try{
-        const blocks=text=>rbReader.blocks(text,run&&!item);
+        const omitTitle=run&&!item;
+        const blocks=text=>rbReader.blocks(text,omitTitle);
         const groups=edits(blocks(before),blocks(after));
         if(!groups.length){
           point(doc||host,'正文源码有变化 · 原文',change,false,'end');
           continue;
         }
-        for(const group of groups){
-          const {old,next,index}=group;
-          const target=doc?.querySelector('[data-read-block="'+index+'"]');
-          const title=group.group?'区域有变化 · 原文':!next.length?'已删除 · 原文':!old.length?'新增':'已修改 · 原文';
+        const template=document.createElement('template');
+        template.innerHTML=rbReader.renderMarkdown(before,key,omitTitle,{id:key,comparison:true});
+        const previous=blocksByIndex(template.content),present=blocksByIndex(doc);
+        for(const {old,next,index,oldIndex,group} of groups){
+          const target=present[index];
+          const changed=present.slice(index,index+next.length);
+          const title=group?'区域有变化 · 原文':!next.length?'已删除 · 原文':!old.length?'新增':'已修改 · 原文';
           const info={key,before:old.join('\n\n'),after:next.join('\n\n')};
-          if(!target){
-            point(doc||host,title,info,false,'end');
-            continue;
-          }
-          point(target,title,info,!old.length,target.matches('li')?'inside':'before',next.length>0);
-          for(let i=1;i<next.length;i++){
-            const other=doc.querySelector('[data-read-block="'+(index+i)+'"]');
-            if(other)other.dataset.readChange=old.length?'changed':'new';
-          }
+          const position=!target?'end':target.matches('li')?'inside':'before';
+          const tag=point(target||doc||host,title,info,false,position,false);
+          for(const el of changed)if(el)el.dataset.readChange='text';
+          if(!group)compareBlocks(previous.slice(oldIndex,oldIndex+old.length),changed,tag);
         }
       }catch{point(host,'正文无法逐段比较 · 查看原文',change,false,'end');}
     }else if(kind==='media'){
@@ -209,11 +412,19 @@ function highlight(row,changes,bar,base){
       if(media)point(media.closest('.comment-media')||media,label,change,!change.original);
       else point(doc||host,label,change,false,'end');
     }else if(kind==='field'){
-      const caption=label==='状态'?before+' → '+after:label+' · 已修改';
+      const caption=label+' · 已修改';
       const field=[...host.querySelectorAll(':scope>.detail-data th')].find(th=>th.textContent===(label==='使用'?'登记的输入':label));
-      if(field)point(field.nextElementSibling,caption,change,false,'inside');
-      else if(summary)point(summary,caption,change,false,'inside');
-      else point($('record-title'),caption,change);
+      const target=field?.nextElementSibling||summary;
+      const tag=point(target||$('record-title'),caption,change,false,target?'inside':'before',false);
+      const content=label==='状态'?summary?.querySelector('.state'):
+        label==='运行标题'?summary?.querySelector('strong'):field?.nextElementSibling;
+      if(content&&typeof before==='string'&&typeof after==='string'&&after){
+        const view=textView([content]);
+        if(view.text.endsWith(after)){
+          const ranges=textEdits(view.text.slice(0,-after.length)+before,view.text);
+          if(ranges)markText(view,ranges,tag);
+        }
+      }
     }else if(summary){
       point(summary,label,change,kind.startsWith('new_')||kind==='in','inside');
     }
@@ -230,18 +441,31 @@ function highlight(row,changes,bar,base){
   function navigate(step){
     index=index===-1?(step>0?0:points.length-1):(index+step+points.length)%points.length;
     const target=points[index];
-    for(let el=target.closest('details');el;el=el.parentElement.closest('details'))el.open=true;
+    const destination=target.destination||target;
+    for(let el=destination.closest('details');el;el=el.parentElement.closest('details'))el.open=true;
     count.textContent=(index+1)+' / '+points.length;
-    target.scrollIntoView({block:'center'});
+    destination.scrollIntoView({block:'center'});
     target.focus({preventScroll:true});
   }
   const prev=button('上一处',()=>navigate(-1)),next=button('下一处',()=>navigate(1));
+  const modes=node('div','','switch');
+  modes.setAttribute('role','group');
+  modes.setAttribute('aria-label','变化显示方式');
+  const simple=button('简易显示',()=>mode(false)),detailed=button('详细 Diff',()=>mode(true));
+  function mode(showOld){
+    $('detail').classList.toggle('show-deletions',showOld);
+    simple.setAttribute('aria-pressed',String(!showOld));
+    detailed.setAttribute('aria-pressed',String(showOld));
+  }
+  simple.className=detailed.className='';
+  modes.append(simple,detailed);
+  mode(false);
   const toggle=button('隐藏高亮',()=>{
     const hide=$('detail').classList.toggle('hide-changes');
-    prev.disabled=next.disabled=hide;
+    prev.disabled=next.disabled=simple.disabled=detailed.disabled=hide;
     toggle.textContent=hide?'显示高亮':'隐藏高亮';
   });
-  bar.append(prev,count,next,toggle);
+  bar.append(modes,prev,count,next,toggle);
 }
 
 function open(row,actions){

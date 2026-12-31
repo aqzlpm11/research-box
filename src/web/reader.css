@@ -377,6 +377,13 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 #list .hit[data-unread] small{padding-left:10px}
 .read-status{font-size:13px;color:#45566d}
 .read-navigation{width:100%}
+.read-navigation .switch button:disabled{opacity:.55;cursor:default}
+.read-ins{text-decoration:none}
+#detail:not(.hide-changes) .read-ins{background:#cff3dc;color:#125433;border-radius:2px;box-shadow:inset 0 -2px #53a87e}
+.read-del{display:none;pointer-events:none;user-select:none;color:#942d32;background:#ffe1df;text-decoration:line-through;border-radius:2px}
+.read-del:before{content:attr(data-old);white-space:pre-wrap;overflow-wrap:anywhere}
+#detail.show-deletions:not(.hide-changes) .read-del{display:inline}
+#detail.show-deletions:not(.hide-changes) .read-del:has(+.read-ins){margin-right:.2em}
 #detail:not(.hide-changes) [data-read-change=changed]{box-shadow:inset 3px 0 #ce922e;background:#fff7e7;padding-left:9px}
 #detail:not(.hide-changes) [data-read-change=new]{box-shadow:inset 3px 0 #269565;background:#eefaf4;padding-left:9px}
 #detail:not(.hide-changes) [data-read-change=updated]:after{content:'有更新';color:#85540d;font-size:12px;margin-left:6px}
