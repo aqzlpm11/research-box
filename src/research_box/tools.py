@@ -9,7 +9,7 @@ from .retrieval import list_records
 from .storage import FORMAT, data_dir, locked
 from .validation import (
     ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
-    ROLES, SCHEMAS, SUBMIT_TYPES, ensure, parse_json
+    ROLES, SCHEMAS, START_HINT, SUBMIT_TYPES, ensure, parse_json
 )
 
 
@@ -75,7 +75,8 @@ def describe(box):
         "序号不得重复，未列材料原样保留；拒绝空值、越界、额外字段和非布尔值，不能添加、替换、重排或移除材料。"
         "适用于 E、R 的报告和普通附件及 A 的普通附件；Skill 须走库主专用操作，直接拒绝。"
         "只改归档或同时整理 occurred_at 免审，不传跳审参数；混入其他编辑照常审查。用 show(id,include_archived=true) 查完整清单，list 同名开关包含归档材料。")
-    return dict(version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
+    return dict(occurred_at=START_HINT + "E 记实际着手时间，R 记实际启动或尝试时间。display_date 可据运行推算，不回填。",
+                version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 audio=dict(formats=audio.MIME, max_bytes=16*1024*1024,
                            markdown="![低音 440 Hz](audio/440.wav)", files={"audio/440.wav":"<获准的本机绝对路径>"},
                            attach=dict(op="attach",request_id="sound-1",target="E013/R2",rev=5,name="样本",
@@ -149,10 +150,12 @@ def action_schema(channel):
                  body=dict(type="string", description="自由正文，保留换行和缩进。整条请求至多 128 KiB"), rev=POSITIVE, inputs=inputs, kind=dict(type="string", enum=KINDS),
                  type=dict(type="string", enum=SUBMIT_TYPES),
                  state=dict(type="string", enum=WRITABLE_STATES))
+    typed["occurred_at"] = dict(type="string", description=START_HINT)
     changes = {k: typed.get(k, TEXT) for fields in EDIT_FIELDS.values() for k in fields}
     changes["locations"] = location_schema(editing=True)
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
+    changes["occurred_at"]["description"] = START_HINT
     changes["attachments"] = ATTACHMENT_ARCHIVE
     exclusive = {"required": ["location", "locations"]}
     incompatible = {"anyOf": [exclusive, {"required": ["title", "markdown"]},

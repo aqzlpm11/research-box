@@ -13,7 +13,7 @@ from .reader import read_pins, reader
 from .relations import references
 from .storage import FORMAT, LOG, PIN_FILE, atomic, checksum, data_dir, dump, locked, read
 from .validation import (
-    EDIT_FIELDS, RUN_ID, Rejected, SKILL_ACTIONS, check_date, check_location,
+    EDIT_FIELDS, RUN_ID, Rejected, SKILL_ACTIONS, check_start, check_location,
     ensure, parse_json, rename_document, short,
 )
 
@@ -275,6 +275,12 @@ def _record_change(box, event, review):
     section = box.sections.get(target, {})
     prior = autocheck.snapshot(section) if review and req.get("op") in ("edit", "handoff", "update") else {}
     changes = req.get("changes")
+    if req["op"] in ("experiment", "run") and "occurred_at" in req:
+        check_start(req["occurred_at"])
+    if req["op"] == "edit" and isinstance(changes, dict):
+        stamp = changes.get("occurred_at")
+        if stamp is not None and stamp != section.get("occurred_at"):
+            check_start(stamp)
     if req["op"] == "edit" and isinstance(changes, dict) and "title" in changes:
         ensure("markdown" not in changes, "INVALID_FIELD", "title 和 markdown 只能提供一种")
         if old_row:
@@ -442,10 +448,11 @@ def _batch_targets(box, req, batch):
                 ensure(index not in batch.skips, "INVALID_FIELD", "免审编辑不接受跳审参数")
             if item["changes"].keys() == {"occurred_at"}:
                 date = item["changes"]["occurred_at"]
+                current = box.sections[target].get("occurred_at")
+                ensure(current != date and not (date is None and not current),
+                       "DUPLICATE", "开始时间未变化，请移除该项")
                 if date is not None:
-                    check_date(short("occurred_at", date))
-                ensure((box.sections[target].get("occurred_at") or None) != date,
-                       "DUPLICATE", "时间未变化，请移除该项")
+                    check_start(date)
             parents.add(parent)
         except Rejected as exc:
             issues.append(_issue(index, target, exc))

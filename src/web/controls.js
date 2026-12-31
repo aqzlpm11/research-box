@@ -1,7 +1,7 @@
 const labels = {
   title: '标题', purpose: '目的 / 用途', handoff: '交接', actor: '经手人', method: '做法', result: '结果',
-  origin: '来源运行编号', version: '版本', day: '发生日期（可清空）',
-  time: '具体时刻（可选）', zone: '时区（可选，如 +08:00 或 Z）', ref: '编号', detail: '细节', guide_rev: '说明版本',
+  origin: '来源运行编号', version: '版本', day: '开始日期（可清空）',
+  time: '开始时刻（可选，精确到秒）', zone: '时区（填写时刻时必填，如 +08:00 或 Z）', ref: '编号', detail: '细节', guide_rev: '说明版本',
   op: '操作', target: '记录', project: '项目', rev: '当前修订', applies: '适用条件',
   verify: '验收办法', text: '说明正文', source: '固定版本来源', reason: '理由',
   decision: '决定', statement: '更正内容', basis: '依据',

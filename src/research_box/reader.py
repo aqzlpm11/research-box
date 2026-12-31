@@ -10,7 +10,7 @@ from .catalogue import attachments, deletion, document, is_tool_suggestion, numb
 from .history import at_revision, scope_assets
 from .projections import markdown, sealed_page
 from .relations import index
-from .retrieval import experiment_meta
+from .retrieval import experiment_meta, start_key
 from .storage import FOLDERS, PIN_FILE, SAMPLES_DISMISSED, data_dir, dump, read
 from .validation import ROLES, Rejected, ensure, parse_json
 
@@ -174,6 +174,8 @@ def public_section(section, legacy=False, reading=False, manifest=None, include_
     archived_count = sum(bool(a.get("archived")) for _, a in full)
     if archived_count:
         result["archived_count"] = archived_count
+    if reading and "/" in section["key"]:
+        result["start"] = start_key(section.get("occurred_at"))
     if result.pop("_input_revs", {}):
         result["inputs"] = registered_inputs(section)
     result.pop("figures", None)
@@ -205,6 +207,8 @@ def public_row(row, legacy=False, reading=False, manifest=None, include_archived
             section["markdown"] = document(row, section)
     if row["id"].startswith("E"):
         result.update(experiment_meta(row))
+        if reading:
+            result["start"] = start_key(result["display_date"])
     elif row["id"].startswith("A"):
         result.setdefault("deleted", False)
         result.setdefault("deleted_at", None)
@@ -267,7 +271,7 @@ def reader_data(box, web=False, checks=()):
                     if web:
                         run = public_section(s, reading=True, manifest=manifest)
                         run["markdown"] = document(row, s)
-                        trash.append(dict(id=s["key"], title=row["title"], project=row["project"],
+                        trash.append(dict(id=s["key"], start=run["start"], title=row["title"], project=row["project"],
                                           rev=row["rev"], sections=[run], updated_at=s["updated_at"],
                                           deleted=True, deleted_at=s["deleted_at"]))
     links = getattr(box, "snapshot_links", None)

@@ -4,7 +4,7 @@ const { field, assetType, renderMarkdown, url } = rbReader;
 function dateControls(form, original) {
   const date = original && original !== '未知' ? original : '';
   const day = control(form, 'day', {type: 'date', value: date.slice(0, 10)});
-  const clock = control(form, 'time', {type: 'time', value: date.slice(11, 19).split(/[Z+-]/)[0]});
+  const clock = control(form, 'time', {type: 'time', value: date.slice(11).match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] || ''});
   clock.step = '1';
   const zone = control(form, 'zone', {value: date.slice(11).match(/Z|[+-]\d\d:?\d\d$/)?.[0] || ''});
   const initial = [day.value, clock.value, zone.value].join('|');
@@ -12,7 +12,12 @@ function dateControls(form, original) {
   return () => {
     if (initial === [day.value, clock.value, zone.value].join('|')) return original;
     if ((!day.value && clock.value) || (!clock.value && zone.value)) throw Error('请先填写日期和对应的时刻。');
-    return day.value ? day.value + (clock.value ? 'T' + clock.value + zone.value.trim() : '') : null;
+    if (!clock.value) return day.value || null;
+    const offset = zone.value.trim();
+    if (!/^(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(offset))
+      throw Error('开始时刻需要时区，如 +08:00 或 Z。只知道日期时请留空时刻和时区。');
+    const time = clock.value.length === 5 ? clock.value + ':00' : clock.value;
+    return day.value + 'T' + time + offset;
   };
 }
 

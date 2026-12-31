@@ -96,7 +96,7 @@ def confirm(req):
 
 
 def fields(section):
-    result = {"发生时间":section.get("occurred_at",""),"更正":section.get("corrections",[])}
+    result = {"开始时间":section.get("occurred_at",""),"更正":section.get("corrections",[])}
     if "/" in section["key"]:
         result["运行标题"] = section["label"].partition(" ")[2]
     for line in section["body"].splitlines():

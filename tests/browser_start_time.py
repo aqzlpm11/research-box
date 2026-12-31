@@ -1,0 +1,81 @@
+"""Check service-local start ordering online and in the sealed offline snapshot."""
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from src.research_box import commands
+from .browser_assets import open_offline
+from .browser_session import browser_case
+
+
+def main():
+    with browser_case("rbstart") as (case, cli, run, profile):
+        case.open_project()
+        env = case.environment()
+
+        def stamp(time):
+            return datetime.fromisoformat("2026-04-09T" + time).astimezone().isoformat()
+
+        for i, value in enumerate(["11:15:10", "10:41:20", "12:42:30", "12:17:00", "10:35:00",
+                                   "2026-04-09", "未知"], 1):
+            case.send("experiment", project=case.project, title="实验"+str(i),
+                      occurred_at=stamp(value) if ":" in value else value)
+        rev = 1
+        foreign = datetime.fromisoformat(stamp("00:30:00")).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        for value in ["2026-04-09", "2026-04-08", stamp("00:10:00"), foreign, stamp("00:00:00"),
+                      "未知", stamp("01:02:03.456789"), stamp("01:02:03.456788"), "未知", "2026-04-08"]:
+            with patch.object(commands, "check_start"):
+                case.send("run", target="E001", rev=rev, inputs=[env], title="运行"+str(rev),
+                          occurred_at=value)
+            rev += 1
+        cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001", "--browser=chrome", "--profile=" + profile)
+        order = """
+        const sort=page.locator('#order');
+        const ids=async()=>page.locator('#list tr[data-record]').evaluateAll(rows=>rows.map(r=>r.dataset.record));
+        await sort.selectOption('date');
+        if((await ids()).join()!=='E003,E004,E001,E002,E005,E006,E007')throw Error('order '+await ids());
+        if(!await page.locator('#list [data-record="E001"] [aria-current="true"]').count())throw Error('selection');
+        await page.locator('#timeline').click();
+        const runs=await page.locator('details.run').evaluateAll(rows=>rows.map(r=>r.id.split('/')[1]));
+        if(runs.join()!=='R2,R10,R5,R3,R4,R8,R7,R1,R6,R9')throw Error('timeline '+runs);
+        await page.locator('details.run').getByText('2026-04-09 00:30:00',{exact:true}).waitFor();
+        if((await page.locator('details.run>summary').allTextContents()).join().includes('.4567'))throw Error('fraction');
+        """
+        run(order+"""
+        await page.locator('#list [aria-label="置顶 E007"]').click();
+        await page.locator('#list [aria-label="取消置顶 E007"]').waitFor();
+        if((await ids())[0]!=='E007')throw Error('pin');
+        await page.locator('#list [aria-label="取消置顶 E007"]').click();
+        await page.locator('#list [aria-label="置顶 E007"]').waitFor();
+        await page.reload();
+        if(await sort.inputValue()!=='date')throw Error('preference');
+        await page.locator('#list [data-record="E006"] a').click();
+        await page.getByText('标记已阅',{exact:true}).click();
+        await page.getByText('仅看未阅 6').click();
+        if((await ids()).join()!=='E003,E004,E001,E002,E005,E007')throw Error('filter '+await ids());
+        await page.getByText('仅看未阅 6').click();
+        """)
+        open_offline(cli, (case.storage/"index.html").read_text(encoding="utf8"), "E001")
+        run(order)
+        cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/E001/R4")
+        run("""
+        await page.locator('[id="E001/R4"]').getByText('编辑',{exact:true}).click();
+        const dialog=page.locator('dialog[open]');
+        await dialog.getByText('元数据',{exact:true}).click();
+        const field=name=>dialog.locator('[name="'+name+'"]');
+        const original='FOREIGN';
+        if(await field('day').inputValue()!==original.slice(0,10)||await field('zone').inputValue()!=='Z'||
+           (await field('time').inputValue()).slice(0,5)!==original.slice(11,16))throw Error('backfill');
+        await field('time').fill('13:25');
+        await field('zone').fill('');
+        await dialog.getByText('保存',{exact:true}).click();
+        await dialog.getByText(/开始时刻需要时区/).waitFor();
+        await field('zone').fill('+08:00');
+        await dialog.getByText('保存',{exact:true}).click();
+        await dialog.waitFor({state:'hidden'});
+        """.replace("FOREIGN",foreign))
+        saved = case.harness.tool_ok("show", dict(id="E001/R4"))[0]
+        case.assertEqual(saved["occurred_at"], foreign[:10]+"T13:25:00+08:00")
+
+
+if __name__ == "__main__":
+    main()

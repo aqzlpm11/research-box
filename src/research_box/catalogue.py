@@ -481,6 +481,9 @@ class Box(LegacyBox):
         ensure(not unknown, "INVALID_FIELD", f"不可编辑的字段 {sorted(unknown)}", unknown_fields=sorted(unknown))
         if "markdown" in section:
             ensure(not changes.keys() & DOCUMENT_FIELDS, "INVALID_FIELD", "请用 markdown 修改文档")
+        # Runs without a registered time can carry the legacy empty string.
+        if changes.get("occurred_at") == section.get("occurred_at") == "":
+            changes = {k: v for k, v in changes.items() if k != "occurred_at"}
         changes = document_fields(changes)
         for name, content in changes.items():
             if name in ("files", "images"):

@@ -67,7 +67,7 @@ E 的阅读顺序是研究问题、验证方法和当前发现。可用目的写
 | 行 | 内容 | 例子 |
 |---|---|---|
 | 状态 | 受控状态 | 失败 |
-| 经手 | 操作者与时间。系统记录接收时间，可另记实际发生时间 | 7 月 3 日 · Agent 甲 |
+| 经手 | 操作者与时间。系统记录接收时间，可另记开始时间 | 7 月 3 日 · Agent 甲 |
 | 使用 | 输入、角色、实际版本及当次环境 | 模型 A005，测试集 A006，仓库 A002 提交 b431fa2，环境 A003 单卡 40 GB |
 | 做法 | 操作入口、关键差异和定位线索 | 提交 job-49，批大小 64 |
 | 结果 | 一条可读观察，必要时附证据位置 | 显存不足，未产生完整预测，日志见 lab-a:/work/49/error.log |
@@ -217,13 +217,13 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 | 动作 | 目标 | 业务字段 | 准入条件及结果 |
 |---|---|---|---|
-| `experiment` | 新建 E | `project, markdown, [occurred_at]` | 项目已开放。发生时间可只填日期。同项目规范化后同名提示复用 |
+| `experiment` | 新建 E | `project, markdown, [occurred_at]` | 项目已开放。开始时间可只填日期。同项目规范化后同名提示复用 |
 | `asset` | 新建 A | `[project], kind, markdown, [locations 或 location], [version], [origin], [source]` | 只有环境可省略访问入口。其他类型位置必填。kind 取第 2 节允许值。origin 是已存在的生产运行号，source 是外部来源简述，二者至多一项 |
 | `location` | A | `location, [name], [description]` | 新位置默认追加，已有地址省略字段保留原值。不可借此改变版本 |
 | `run` | E | `markdown, inputs, [state], [occurred_at]` | 按登记顺序发 R 号。未填状态为未知。不改所属 E 的文档。不猜日期 |
 | `update` | E/R | `[state], [inputs], [markdown]` | 未结束运行，仅提交变化的字段，至少有一项变化。未给的字段保持不变。状态变化遵循状态表 |
 | `handoff` | E | `handoff` | 仅兼容尚未切换为 Markdown 的旧实验。拒绝无变化的提交 |
-| `edit` | E、E/R 或 A | `changes` | 直接修订提供的业务字段，包括终态和实际发生时间。保留旧版，无需审批 |
+| `edit` | E、E/R 或 A | `changes` | 直接修订提供的业务字段，包括终态和开始时间。保留旧版，无需审批 |
 | `delete` | E、A、R | 无额外字段 | 仅移入回收站。保留编号、运行、引用、资产及外部文件 |
 | `restore` | E、A、R | 无额外字段 | 恢复指定对象，沿用原编号 |
 | `attach` | E、E/R 或 A | `name, type, location, [description], [path], [save]` | 名称至多 80 字。普通类型为 document、report、image、audio、script、other。同一父对象按类型、位置和相对子路径去重 |
@@ -252,7 +252,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 - `show` 的 `moves` 按时间保留每次归属变更。撤销时重读当前 R 和原 E，用新请求号按相同格式移回，恢复原编号和顺序。撤销只改归属，不会回滚期间的编辑。撤销本身也写入历史。若原 E 已删除，先核对并恢复原 E。
 - WebUI 在运行的「编辑 → 元数据 → 所属实验」选择目标，保存后可立即撤销。稍后也可以在「历史版本 → 归属历史」查看并撤销最近一次移动。
 
-系统保留 `created_at`，每次变更更新 `updated_at`。实验的 `display_date` 优先取显式时间，再取最早已知运行日期，推算时 `date_inferred=true`。
+系统保留 `created_at`，每次变更更新 `updated_at`。实验的 `display_date` 优先取显式时间，未填、清空或未知时按未删除且实际执行的 R 推算。取最早已知日，日内优先取最早的具体时刻，保留原精度与偏移。推算时 `date_inferred=true`。
 
 删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。 恢复 E 不清除单独删除的 R 标记。
 
@@ -260,13 +260,15 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 #### 同项目批量编辑（仅 MCP）
 
+`occurred_at` 是开始时间。E 记实际着手研究的时间，R 记实际启动或尝试的时间。新时刻到秒并带时区，如 `2026-04-09T13:25:46+08:00` 或 `2026-04-09T05:25:46Z`。截去小数秒，不四舍五入。只精确到分钟可补 `:00`。只知日期或时区无依据时填确知的日期，如 `2026-04-09`，不补午夜。没有依据就省略，不用计划、结束或登记时间倒推。可显式填 `未知`。编辑省略保留原值，传 `null` 清空。旧记录无需重交，推算值不能作为登记依据。
+
 批量编辑先确认 `describe.actions.submit.edit.items` 存在。用 `list` 查同项目 E/R/A 的编号、标题、版本和实际登记的 `occurred_at`，不把 `display_date` 当登记值。只换标题传 `changes.title`，服务端保留正文。改正文先 `show` 读全文，合并后传带标题的 `changes.markdown`，不可再传 title。同一目标只列一次，同父 E/R 都填批前版本。移动 R 单独提交。整包不超过 128 KiB。
 
 ```json
 {"op":"edit","project":"虚构听评","request_id":"cleanup-01","items":[{"target":"E001","rev":4,"changes":{"title":"长静音识别"}},{"target":"E001/R1","rev":4,"changes":{"occurred_at":null}},{"target":"E002","rev":2,"changes":{"markdown":"# 复测\n\n核对了 10 条样本。","occurred_at":"2026-12-02"}}]}
 ```
 
-只改发生时间、材料归档状态或同时整理这两项时免审，不传跳审参数，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+只改开始时间、材料归档状态或同时整理这两项时免审，不传跳审参数，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
 
 报告和普通附件可原位归档。先用 `show(id="E001/R1",include_archived=true)` 查完整清单、真实 item 和最新 rev。用 `edit` 的 `changes.attachments` 局部修改，恢复填 `archived:false`，批量 `items` 同理。默认清单以 `archived_count` 提示收起的数量，搜索归档材料给 `list` 加 `include_archived:true`。按原修订和 item 仍可直接取证。归档不移动、不删除、不备份外部文件，Skill 只能走库主专用操作。
 
@@ -356,7 +358,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 ### AutoCheck 写入检查（v0.0.12）
 
-只修改 E 或 R 的发生时间时，使用 `edit`，`changes` 仅传 `occurred_at`，清空传 `null`。此操作免模型审查，仍校验权限、时间格式、版本和请求号。同时提交归档状态仍免审，混入其他业务字段按原策略检查。在 Markdown 中改日期也按正文修改处理。
+只修改 E 或 R 的开始时间时，使用 `edit`，`changes` 仅传 `occurred_at`，清空传 `null`。此操作免模型审查，仍校验权限、时间格式、版本和请求号。同时提交归档状态仍免审，混入其他业务字段按原策略检查。在 Markdown 中改日期也按正文修改处理。
 
 `describe.autocheck` 返回档位、策略修订和启用规则。配置见[本机设置](../README.md)。`submit` 的顶层可选字段 `skip_autocheck` 只接受布尔值，不属于 changes。自动检查在程序校验之后、落账之前进行，等待期间释放写锁。模型返回后重新核对权限、修订、策略和导入内容。
 

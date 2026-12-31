@@ -11,16 +11,19 @@ let mode,rows,tab,selected,byId,links;
 let projectFilter=null;
 let trash=false, timeline=false;
 const deleted=key=>data.deleted_ids.includes(key)||data.deleted_ids.includes(key.split('/')[0]);
-const dateLabel=r=>(r.display_date||'时间未知')+(r.date_inferred?' · 据运行推算':'');
-function chronological(items,when,reverse=false){
-  const date=i=>when(i)&&when(i)!=='未知'?when(i):'';
-  const partial=new Set(items.map(date).filter(t=>t.length===10));
+const dateLabel=r=>(r.start?.label||'时间未知')+(r.date_inferred?' · 据运行推算':'');
+function chronological(items,reverse=false){
+  const direction=reverse?-1:1;
+  const number=row=>Number((row.key||row.id).match(/[0-9]+$/)[0]);
   return [...items].sort((a,b)=>{
-    const x=date(a),y=date(b);
-    if(!x||!y)return Number(!x)-Number(!y);
-    const day=x.slice(0,10).localeCompare(y.slice(0,10));
-    const diff=day||(partial.has(x.slice(0,10))?0:Date.parse(x)-Date.parse(y));
-    return reverse?-diff:diff;
+    const x=a.start,y=b.start;
+    if(Boolean(x)!==Boolean(y))return x?-1:1;
+    if(x&&y){
+      if(x.day!==y.day)return direction*(x.day<y.day?-1:1);
+      if(Boolean(x.instant)!==Boolean(y.instant))return x.instant?-1:1;
+      if(x.instant!==y.instant)return direction*(x.instant<y.instant?-1:1);
+    }
+    return number(a)-number(b);
   });
 }
 let assetKind='';
@@ -221,7 +224,7 @@ function assetDirectory(assets){
 }
 function orderedExperiments(experiments){
   const order=$('order').value;
-  const rows=order==='date'?chronological(experiments,r=>r.display_date,true):[...experiments];
+  const rows=order==='date'?chronological(experiments,true):[...experiments];
   const direction=order==='id-asc'?1:order==='id-desc'?-1:0;
   return rows.sort((a,b)=>{
     const pinned=Number(!!b.pinned)-Number(!!a.pinned);
@@ -235,7 +238,7 @@ function experimentDirectory(experiments){
     orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
       (selected===r.id)+'">'+esc(r.title)+'</a>'+
       (online?.pinButton(r)||'')+
-      ($('order').value==='date'?'<small class="summary">'+esc(dateLabel(r))+'</small>':'')+
+      ($('order').value==='date'?'<small class="summary" title="'+esc(r.display_date||'')+'">'+esc(dateLabel(r))+'</small>':'')+
       (summary(r)?'<small class="summary">'+esc(summary(r))+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
 }
 function showList(){
@@ -404,7 +407,7 @@ function renderSection(s,focus,guideRev,from,historical){
     entries.push([name==='使用'?(state==='待执行'?'计划输入':'登记的输入'):name,content]);
   }
   if(who)meta.push(['经手',esc(who)]);
-  for(const [name,val] of [['发生时间',s.occurred_at],['首次入账',s.created_at||(!run&&record.created_at)],['更新时间',s.updated_at||record.updated_at],['修订号',record.rev]]){
+  for(const [name,val] of [['开始时间',s.occurred_at],['首次入账',s.created_at||(!run&&record.created_at)],['更新时间',s.updated_at||record.updated_at],['修订号',record.rev]]){
     if(val)meta.push([name,esc(String(val))]);
   }
   if(s.markdown){
@@ -455,7 +458,7 @@ function renderSection(s,focus,guideRev,from,historical){
   const preview=summary(record,s);
   return '<details data-record="'+s.key+'" id="'+s.key+'" tabindex="-1" class="run"'+(focus===s.key?' open':'')+'><summary><strong>'+
     esc(s.label)+'</strong> '+'<span class="state '+color+'">'+esc(state)+'</span>'+(state==='待执行'?' 历史计划，未计入实际使用':'')+
-    (s.corrections?.length?' · 有更正':'')+(timeline&&s.occurred_at?' · '+esc(s.occurred_at):'')+
+    (s.corrections?.length?' · 有更正':'')+(timeline&&s.start?' · <span title="'+esc(s.occurred_at)+'">'+esc(s.start.label)+'</span>':'')+
     (preview?'<span class="summary preview">'+esc(preview)+'</span>':'')+'</summary>'+
     '<div class="flex"><a href="'+esc(url(s.key))+'">'+s.key+'</a>' +'</div>'+text+'</details>';
 }
@@ -490,12 +493,12 @@ function detail(r,focus,guideRev,from){
   $('detail').innerHTML=(from?'<a href="'+url(from)+'">← 返回 '+from+'</a>':'')+
     '<div class="line"><b class="id">'+r.id+'</b><span>/</span>'+esc(r.project||field(r,'类型')||'历史操作指南')+'</div><div id="record-title" tabindex="-1">'+(top.markdown?'':'<h1>'+esc(r.title)+'</h1>')+'</div>'+
     (r.deleted?'<p class="handoff">已移入回收站 · '+esc(r.deleted_at)+' · 恢复后可编辑</p>':'')+
-    (isExp&&$('order').value==='date'?'<p class="note">发生时间 · '+esc(dateLabel(r))+'</p>':'')+
+    (isExp&&$('order').value==='date'?'<p class="note" title="'+esc(r.display_date||'')+'">开始时间 · '+esc(dateLabel(r))+'</p>':'')+
     (solo?'<p>所属实验 '+ref(r.id.split('/')[0])+' · '+esc(r.title)+'</p>':'')+
     renderSection(top,solo?r.id:focus,guideRev,from)+(isExp&&items.length?'<h2 class="divider">运行记录 <small> &nbsp;'+items.length+' 次</small> '+
-      (items.length?'<button class="action-button" id="timeline">'+(timeline?'按登记顺序':'按发生时间')+'</button>':'')+'</h2>':'')+
-    (timeline&&isExp?chronological(items,s=>s.occurred_at):items).map((s,i,all)=>{
-      const unknown=item=>!item.occurred_at||item.occurred_at==='未知';
+      (items.length?'<button class="action-button" id="timeline">'+(timeline?'按登记顺序':'按开始时间')+'</button>':'')+'</h2>':'')+
+    (timeline&&isExp?chronological(items):items).map((s,i,all)=>{
+      const unknown=item=>!item.start;
       return (timeline&&isExp&&unknown(s)&&(!i||!unknown(all[i-1]))?'<h3>时间未知</h3>':'')+renderSection(s,focus);
     }).join('')+(solo?'':renderRelations(top));
   if($('timeline'))$('timeline').onclick=()=>{timeline=!timeline;detail(r,focus,guideRev,from)};

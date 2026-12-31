@@ -253,6 +253,24 @@ def check_files(name, images):
         check_location(source)
 
 
+START_HINT = ("occurred_at 为开始时间。可填 2026-04-09、未知，或到秒且带时区的 "
+              "2026-04-09T13:25:46+08:00、2026-04-09T05:25:46Z。"
+              "截去小数秒，无时区只填确知日期，无依据省略，编辑用 null 清空。")
+
+
+def check_start(value):
+    """Current admission only. Do not tighten the replay parser below."""
+    pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]))?"
+    if value == "未知":
+        return
+    try:
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise ValueError
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Rejected("INVALID_FIELD", START_HINT, field="occurred_at") from None
+
+
 def check_date(occurred):
     if occurred != "未知":
         try:

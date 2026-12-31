@@ -169,7 +169,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertIn("状态：完成", changed["body"])
         self.assertIn("经手：丙", changed["body"])
         self.assertEqual(first["body"], show("E001/R1", rev=4)["body"])
-        self.assertEqual(show()["display_date"], "2026-04-11")
+        self.assertEqual(show()["display_date"], "2026-04-11T23:40:00-08:00")
         self.assertIn("保持交接", show()["sections"][0]["body"])
         for i, (rev, changes, code) in enumerate([
                 (4, {"title": "过期"}, "REV_CONFLICT"), (5, {}, "INVALID_FIELD"),

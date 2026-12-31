@@ -51,7 +51,7 @@ class EditItems(ServiceFixture):
         self.assertEqual(reading.preferences(cache), {"E001": 2})
         changes = reading.changes(dict(project=self.project, id="E001", rev=4, read_rev=2))
         self.assertEqual([(x["key"], x["label"]) for x in changes["changes"]],
-                         [("E001", "发生时间"), ("E001/R1", "发生时间")])
+                         [("E001", "开始时间"), ("E001/R1", "开始时间")])
         for rev, date in [(3, ""), (4, self.items[2]["changes"]["occurred_at"])]:
             row = self.harness.tool_ok("show", dict(id="E001/R1", rev=rev))[0]
             self.assertEqual(row.get("occurred_at") or "", date)

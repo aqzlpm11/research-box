@@ -1,17 +1,46 @@
 """Project-scoped record listings, matching and snippets."""
 import re
+from datetime import date, datetime, timezone
 
 from .catalogue import actual_run, attachments, deletion, ensure, location_names, numbered_reports, value
 from .validation import RUN_ID
 
 
+def start_key(raw):
+    """Use the service timezone at the recorded instant, even for offline readers."""
+    if not raw or raw == "未知":
+        return None
+    try:
+        if len(raw) == 10:
+            day = date.fromisoformat(raw).isoformat()
+            return dict(day=day, label=day, instant=None)
+        stamp = datetime.fromisoformat(raw.removesuffix("Z") + ("+00:00" if raw.endswith("Z") else ""))
+        # Naive historical times denote wall time on this host.
+        local = stamp.astimezone() if stamp.tzinfo else stamp
+        instant = stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+        return dict(day=local.date().isoformat(), label=local.replace(tzinfo=None).isoformat(" ", timespec="seconds"),
+                    instant=instant)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def experiment_meta(row):
     explicit = row["sections"][0].get("occurred_at")
-    known = [s["occurred_at"][:10] for s in row["sections"][1:] if not s.get("deleted") and s.get("occurred_at") not in (None, "", "未知")]
-    inferred = explicit in (None, "", "未知")
+    display = explicit
+    inferred = False
+    if explicit in (None, "", "未知"):
+        candidates = []
+        for run in row["sections"][1:]:
+            if run.get("deleted") or not actual_run(run):
+                continue
+            key = start_key(run.get("occurred_at"))
+            if key:
+                number = int(run["key"].split("/R")[1])
+                candidates.append((key["day"], key["instant"] is None, key["instant"], number, run["occurred_at"]))
+        display = min(candidates)[-1] if candidates else None
+        inferred = bool(candidates)
     return dict(deleted=row.get("deleted", False), deleted_at=row.get("deleted_at"),
-                occurred_at=explicit, display_date=min(known, default=None) if inferred else explicit,
-                date_inferred=inferred and bool(known))
+                occurred_at=explicit, display_date=display, date_inferred=inferred)
 
 
 SEARCH_LABELS = {
