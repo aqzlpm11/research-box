@@ -9,7 +9,7 @@ def main():
         case.open_project()
         env_input = case.environment()
         case.send("experiment", project=case.project, markdown="# 归档测试")
-        case.send("run", target="E001", rev=1, title="测量", inputs=[env_input])
+        case.send("run", occurred_at="未知", target="E001", rev=1, title="测量", inputs=[env_input])
         target = "E001/R1"
         case.send("attach", target=target, rev=2, name="说明", type="document", location="lab:/note")
         chart = case.workspace / "chart.html"

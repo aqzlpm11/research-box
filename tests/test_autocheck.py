@@ -122,7 +122,7 @@ class AutoCheckTests(ServiceFixture):
     def test_trash_policy(self):
         asset = self.send("asset", kind="环境", title="临时")
         self.send("experiment", project=self.project, title="实验")
-        self.send("run", target="E001", rev=1, title="运行", inputs=[dict(role="环境", ref=asset["id"])])
+        self.send("run", occurred_at="未知", target="E001", rev=1, title="运行", inputs=[dict(role="环境", ref=asset["id"])])
         self.mode("required")
         self.answer = DENY
         for target, rev in (("A001", 1), ("E001/R1", 2)):
@@ -278,14 +278,14 @@ class AutoCheckTests(ServiceFixture):
             self.assertEqual(self.submit()["autocheck"]["outcome"], "off")
             self.send("edit", target="E001", rev=1, changes=dict(markdown="# 已修改"))
             self.submit("INVALID_FIELD", skip_autocheck=1)
-            self.reject("INVALID_FIELD", op="run", target="E001", rev=2, title="无环境")
+            self.reject("INVALID_FIELD", op="run", occurred_at="未知", target="E001", rev=2, title="无环境")
         self.totals(0, 2)
 
     def prepare_batch(self):
         env = self.environment()
         for title in ("原始", "另一个", "未整理"):
             self.send("experiment", project=self.project, markdown="# "+title+"\n\n保留此文")
-        self.send("run", target="E001", rev=1, markdown="# 基线复测", inputs=[env])
+        self.send("run", occurred_at="未知", target="E001", rev=1, markdown="# 基线复测", inputs=[env])
         example = self.harness.tool_ok("describe", {})[0]["actions"]["submit"]["edit"]["items"]["example"]
         example["project"] = self.project
         for item, rev in zip(example["items"], [2, 2, 1, 1]):
@@ -455,7 +455,7 @@ class AutoCheckTests(ServiceFixture):
     def test_time_only_edit(self):
         env = self.send("asset", kind="环境", title="本机")
         self.send("experiment", project=self.project, markdown="# 实验")
-        self.send("run", target="E001", rev=1, markdown="# 运行",
+        self.send("run", occurred_at="未知", target="E001", rev=1, markdown="# 运行",
                   inputs=[dict(role="环境", ref=env["id"])])
         self.mode("required")
         self.answer = DENY
@@ -552,8 +552,8 @@ class AutoCheckTests(ServiceFixture):
         self.mode()
         self.answer = DENY
         self.reject("REV_CONFLICT", op="edit", target="E001", rev=2, changes={"markdown": "改"})
-        self.reject("INVALID_FIELD", op="run", target="E001", rev=1, title="缺少环境")
-        self.reject("INVALID_FIELD", op="run", target="E001", rev=1, title="跨项目",
+        self.reject("INVALID_FIELD", op="run", occurred_at="未知", target="E001", rev=1, title="缺少环境")
+        self.reject("INVALID_FIELD", op="run", occurred_at="未知", target="E001", rev=1, title="跨项目",
                     inputs=[dict(role="环境", ref="A001")])
         self.totals(0, 3)
         path = self.workspace / "chart.png"
@@ -1326,7 +1326,7 @@ class AutoCheckTests(ServiceFixture):
     def test_review_uses_current_run_only(self):
         env = self.environment()
         self.submit()
-        self.send("run", target="E001", title="运行", inputs=[env], rev=1, result="原观察", state="进行中")
+        self.send("run", occurred_at="未知", target="E001", title="运行", inputs=[env], rev=1, result="原观察", state="进行中")
         self.mode("required")
         self.send("update", target="E001/R1", state="完成", rev=2)
         data = json.loads(self.calls[-1]["messages"][1]["content"])
@@ -1343,7 +1343,10 @@ class AutoCheckTests(ServiceFixture):
         self.send("experiment", project=self.project, markdown="# 计划 @A001")
         self.mode("required")
         self.start = self.count()
-        req = dict(op="run", target="E001", rev=1, inputs=[env], markdown="# 已启动", request_id="started")
+        req = dict(op="run", occurred_at="未知", target="E001", rev=1, inputs=[env], markdown="# 已启动", request_id="started")
+        undated = {k: v for k, v in req.items() if k != "occurred_at"}
+        self.submit("INVALID_FIELD", undated)
+        self.submit("INVALID_FIELD", undated, occurred_at="2026-02-30")
         self.submit("INVALID_STATE", req, state="待执行")
         self.submit("INVALID_FIELD", req, inputs=[])
         self.totals(0, 0)
@@ -1366,7 +1369,7 @@ class AutoCheckTests(ServiceFixture):
         req = dict(op="run", target="E001", rev=1, state="待执行", inputs=[planned],
                    markdown="# 旧计划", request_id="old-run")
         # Generate a format-2 event using the previous admission rules.
-        with patch.object(commands, "check_run_state", return_value=False) as legacy:
+        with patch.object(commands, "check_start"), patch.object(commands, "check_run_state", return_value=False) as legacy:
             receipt = self.submit(request=req)
             legacy.assert_called_once()
         self.send("report", target="E001/R1", title="旧报告", markdown="保留这段", rev=2)
@@ -1397,7 +1400,7 @@ class AutoCheckTests(ServiceFixture):
             self.send("edit", target="A002", rev=rev, changes=dict(markdown=f"# 修改{rev}"))
         self.submit()
         code = dict(role="代码", ref="A002")
-        self.send("run", rev=1, target="E001", inputs=[env, code], state="进行中", markdown="# 运行甲")
+        self.send("run", occurred_at="未知", rev=1, target="E001", inputs=[env, code], state="进行中", markdown="# 运行甲")
         self.send("edit", target="A002", rev=7, changes=dict(locations=[dict(location="lab:/new")]))
         self.send("update", rev=2, target="E001/R1", inputs=[dict(code, detail="commit abc"), env, code])
         self.send("experiment", project=self.project, markdown="# 目标")
@@ -1417,7 +1420,7 @@ class AutoCheckTests(ServiceFixture):
         self.send("edit", target="E001/R1", rev=6, changes=dict(inputs=[env, code, code]))
         self.assertEqual(show("E001/R1")["inputs"][1]["ref_rev"], 8)
         previous = dict(role="上次运行", ref="E001/R1")
-        self.send("run", target="E001", rev=7, markdown="# 使用乙 @A002", inputs=[env, previous, dict(role="其他",detail="A002")])
+        self.send("run", occurred_at="未知", target="E001", rev=7, markdown="# 使用乙 @A002", inputs=[env, previous, dict(role="其他",detail="A002")])
         self.send("edit", target="E001/R1", rev=8, changes=dict(parent="E002", parent_rev=3))
         h.owner("project", project="另一项目")
         other = self.environment("另一项目")
@@ -1532,10 +1535,10 @@ class AutoCheckTests(ServiceFixture):
                   location="lab:/not-forwarded", version="v3")
         self.submit()
         inputs = [env, dict(role="代码", ref="A002")]
-        self.send("run", target="E001", markdown="# 其他运行", inputs=[env], rev=1)
+        self.send("run", occurred_at="未知", target="E001", markdown="# 其他运行", inputs=[env], rev=1)
         self.start = self.count()
         self.mode()
-        self.send("run", target="E001", markdown="# 启动", state="进行中", inputs=inputs, rev=2)
+        self.send("run", occurred_at="未知", target="E001", markdown="# 启动", state="进行中", inputs=inputs, rev=2)
         req = dict(op="edit", target="E001/R2", changes=dict(markdown="# 修改"), request_id="edit-review", rev=3)
         self.answer = DENY
         self.submit("AUTOCHECK_REJECTED", req)

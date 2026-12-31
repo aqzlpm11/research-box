@@ -37,7 +37,7 @@ class LineQuestions(ServiceFixture):
         self.open_project()
         env = self.environment()
         self.send("experiment", project=self.project, markdown="# 验证集对照实验\n\n同一验证集、同一计算口径。")
-        self.send("run", rev=1, target="E001", inputs=[env], state="进行中", markdown="# 训练记录")
+        self.send("run", occurred_at="未知", rev=1, target="E001", inputs=[env], state="进行中", markdown="# 训练记录")
         self.run_id = "E001/R1"
         self.source = self.workspace / "source"
         (self.source / "figs").mkdir(parents=True)
@@ -96,7 +96,7 @@ class LineQuestions(ServiceFixture):
         req = dict(markdown="# 混排示例\n\n" + "\n\n".join(docs), files=files)
         self.send("experiment", project=self.project, **req)
         self.send("asset", project=self.project, kind="环境", **req)
-        self.stdio("submit", op="run", request_id="examples", target="E002", rev=1,
+        self.stdio("submit", op="run", occurred_at="未知", request_id="examples", target="E002", rev=1,
                    inputs=[dict(role="环境", ref="A002")], **req)
         for key in ("E002", "A002", "E002/R1"):
             self.assertEqual(len(self.tool(id=key)["files"]), 9)
@@ -324,7 +324,7 @@ class LineQuestions(ServiceFixture):
         self.send("experiment", project=self.project, markdown="# 对照实验")
         inputs = self.tool(id=self.run_id)["inputs"]
         self.assertEqual(inputs[0].pop("ref_rev"), 1)
-        self.send("run", target="E002", rev=1, inputs=inputs, markdown="# 另一轮")
+        self.send("run", occurred_at="未知", target="E002", rev=1, inputs=inputs, markdown="# 另一轮")
         self.send("asset", project=self.project, kind="模型", title="产物", origin=self.run_id, location="lab:/model")
         req = dict(op="edit", request_id="move", target=self.run_id, rev=3,
                    changes=dict(parent="E002", parent_rev=2))
@@ -353,7 +353,7 @@ class LineQuestions(ServiceFixture):
         self.reject("REV_CONFLICT", op="edit", target=self.run_id, rev=4, changes=dict(markdown="# 旧编号"))
         self.reject("INVALID_FIELD", op="edit", target=new, rev=3,
                     changes=dict(inputs=inputs+[dict(ref="A002", role="模型")]))
-        self.assertEqual(self.send("run", target="E001", rev=4, inputs=inputs, markdown="# 下一轮")["id"], "E001/R2")
+        self.assertEqual(self.send("run", occurred_at="未知", target="E001", rev=4, inputs=inputs, markdown="# 下一轮")["id"], "E001/R2")
         self.send("edit", target=new, rev=3, changes=dict(markdown="# 运行新内容"))
         undo = dict(op="edit", target=new, rev=4, changes=dict(parent="E001", parent_rev=5), request_id="undo")
         self.assertEqual(self.stdio("submit", **undo)["id"], self.run_id)

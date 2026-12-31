@@ -79,7 +79,7 @@ class ReportTests(ServiceFixture):
     def test_attachment_handoff(self):
         self.open_project()
         self.send("experiment", project=self.project, markdown="# 实验")
-        run = self.send("run", inputs=[self.environment()], target="E001", rev=1, markdown="# 运行")["id"]
+        run = self.send("run", occurred_at="未知", inputs=[self.environment()], target="E001", rev=1, markdown="# 运行")["id"]
         source = self.workspace / "source"
         source.mkdir()
         png = self.fixture_image(source / "原 图.png", "blue")
@@ -151,7 +151,7 @@ class ReportTests(ServiceFixture):
         self.open_project()
         for title in ("实验", "新归属"):
             self.send("experiment", project=self.project, title=title)
-        first = self.send("run", inputs=[self.environment()], target="E001", rev=1, title="运行")["id"]
+        first = self.send("run", occurred_at="未知", inputs=[self.environment()], target="E001", rev=1, title="运行")["id"]
         path = self.workspace / "figure.png"
         self.fixture_image(path, "green")
         self.send("report", target=first, rev=2, title="图文", markdown="![图](figure.png)", images={path.name: str(path)})
@@ -226,7 +226,7 @@ class ReportTests(ServiceFixture):
         draft.write_bytes(text.encode())
         run = "E001/R1"
         self.send("experiment", project=self.project, markdown="# 问题")
-        self.send("run", inputs=[self.environment()], target="E001", rev=1, markdown="# 运行\n\n![对照](figs/loss.png)",
+        self.send("run", occurred_at="未知", inputs=[self.environment()], target="E001", rev=1, markdown="# 运行\n\n![对照](figs/loss.png)",
                   images={name: str(source / "figs/b.webp")}, state="进行中")
         self.send("attach", target=run, rev=2, type="image", name="只登记", location="example.png")
         self.send("report", target=run, rev=3, title="外部", location="lab:/report")

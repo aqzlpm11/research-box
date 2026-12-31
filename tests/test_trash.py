@@ -24,7 +24,7 @@ class Trash(ServiceFixture):
         return self.send("run", target="E001", rev=rev, inputs=[self.env], **args)
 
     def test_asset(self):
-        self.run_at(1, title="测试")
+        self.run_at(1, occurred_at="未知", title="测试")
         self.send("location", target="A001", rev=1, location="pool")
         req = dict(op="delete", target="A001", rev=2, request_id="trash")
         receipt = self.send(**req)
@@ -32,7 +32,7 @@ class Trash(ServiceFixture):
         self.assertTrue(self.ls(kind="A", deleted=True)[0]["deleted"])
         self.assertEqual(self.ls(input="A001")[0]["id"], "E001/R1")
         self.assertFalse(self.send("delete", target="A001", rev=3)["changed"])
-        self.reject("RECORD_DELETED", op="run", target="E001", rev=2, title="禁止", inputs=[self.env])
+        self.reject("RECORD_DELETED", op="run", occurred_at="未知", target="E001", rev=2, title="禁止", inputs=[self.env])
         self.reject("RECORD_DELETED", op="location", target="A001", rev=3, location="x")
         self.send("edit", target="E001/R1", rev=2, changes=dict(inputs=[dict(self.env, detail="现场")]))
         run = self.show("E001/R1")
@@ -62,7 +62,7 @@ class Trash(ServiceFixture):
         for path in ("index.html", rb.load()[0].records["E001"]["path"]):
             self.assertNotIn("测试2", rb.read(self.storage/path))
         self.reject("RECORD_DELETED", op="update", target=key, rev=5, result="修改")
-        self.assertEqual(self.run_at(5, title="新运行")["id"], "E001/R4")
+        self.assertEqual(self.run_at(5, occurred_at="未知", title="新运行")["id"], "E001/R4")
         self.reject("REV_CONFLICT", op="restore", target=key, rev=5)
         self.send("delete", target="E001", rev=6)
         self.assertEqual(len(self.ls(kind="R", deleted=True)), 4)
@@ -74,20 +74,20 @@ class Trash(ServiceFixture):
         self.assertEqual([i["id"] for i in self.ls(parent="E001")], [f"E001/R{i}" for i in range(1,5)])
 
     def test_move_and_sources(self):
-        self.run_at(1, markdown="# 来源")
+        self.run_at(1, occurred_at="未知", markdown="# 来源")
         self.send("experiment", project=self.project, title="其他")
         first, moved = "E001/R1", "E002/R1"
         product = dict(kind="模型", project=self.project, origin=first)
         self.send("asset", **product, title="产物", location="lab:a")
         old = [self.env, dict(role="上次运行", ref=first)]
-        self.send("run", target="E001", rev=2, title="后续", inputs=old)
+        self.send("run", occurred_at="未知", target="E001", rev=2, title="后续", inputs=old)
         self.send("edit", target=first, rev=3, changes=dict(parent="E002", parent_rev=1))
         self.reject("REV_CONFLICT", op="delete", target=first, rev=4)
         self.send("delete", target=moved, rev=2)
         self.assertTrue(self.show(first)["deleted"])
         self.assertTrue(self.show("A002")["relations"]["outgoing"][0]["deleted"])
         self.reject("RECORD_DELETED", op="asset", **product, title="新产物", location="lab:b")
-        self.reject("RECORD_DELETED", op="run", target="E001", rev=4, title="新增", inputs=old)
+        self.reject("RECORD_DELETED", op="run", occurred_at="未知", target="E001", rev=4, title="新增", inputs=old)
         self.reject("RECORD_DELETED", op="edit", target=moved, rev=3, changes=dict(parent="E001", parent_rev=4))
         self.send("edit", target="E001/R2", rev=4, changes=dict(inputs=[self.env, dict(old[1], ref=moved)]))
         self.send("edit", target="A002", rev=1, changes=dict(markdown="# 产物\n见 @E002/R1"))
@@ -106,7 +106,7 @@ class Trash(ServiceFixture):
         self.assertEqual(len(self.ls(kind="A", query="同名")), 2)
 
     def test_stdio(self):
-        self.run_at(1, title="临时")
+        self.run_at(1, occurred_at="未知", title="临时")
         self.copy_runtime()
 
         def submit(target, op, rev):
@@ -126,7 +126,7 @@ class Trash(ServiceFixture):
             self.assertFalse(self.show(key)["deleted"])
 
     def test_evidence(self):
-        self.run_at(1, markdown="# 样本\n\n试验")
+        self.run_at(1, occurred_at="未知", markdown="# 样本\n\n试验")
         key = "E001/R1"
         self.send("attach", target=key, rev=2, name="附件", type="document", location="disk:/note")
         self.send("report", target=key, rev=3, title="报告", markdown="# 结果")
@@ -150,7 +150,7 @@ class Trash(ServiceFixture):
         self.assertTrue(h.tool_ok("reply", reply)[0]["ok"])
 
     def test_conflict_and_last_run(self):
-        self.run_at(1, title="唯一")
+        self.run_at(1, occurred_at="未知", title="唯一")
         for target, rev in (("A001", 1), ("E001/R1", 2)):
             row = rb.load()[0].records[target.split("/")[0]]
             path = self.storage / row["path"]
@@ -161,4 +161,4 @@ class Trash(ServiceFixture):
         self.send("delete", target="E001/R1", rev=2, request_id="one")
         self.reject("REQUEST_CONFLICT", op="delete", target="E001", rev=3, request_id="one")
         self.assertEqual(self.ls(kind="E")[0]["run_count"], 0)
-        self.assertEqual(self.run_at(3, title="继续")["id"], "E001/R2")
+        self.assertEqual(self.run_at(3, occurred_at="未知", title="继续")["id"], "E001/R2")

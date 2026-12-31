@@ -1,15 +1,21 @@
 import { $, api, button, bar, resume, dialog, control, choice, refresh } from './controls.js';
 const { field, assetType, renderMarkdown, url } = rbReader;
 
-function dateControls(form, original) {
+function dateControls(form, original, creating) {
   const date = original && original !== '未知' ? original : '';
   const day = control(form, 'day', {type: 'date', value: date.slice(0, 10)});
   const clock = control(form, 'time', {type: 'time', value: date.slice(11).match(/^\d{2}:\d{2}(?::\d{2})?/)?.[0] || ''});
   clock.step = '1';
   const zone = control(form, 'zone', {value: date.slice(11).match(/Z|[+-]\d\d:?\d\d$/)?.[0] || ''});
+  const unknown = creating && control(form, '开始时间未知', {type: 'checkbox'});
+  if (creating) {
+    day.parentElement.firstChild.textContent = '开始日期（必填或勾选未知）';
+    unknown.onchange = () => { day.disabled = clock.disabled = zone.disabled = unknown.checked; };
+  }
   const initial = [day.value, clock.value, zone.value].join('|');
   day.onchange = () => { if (!day.value) clock.value = zone.value = ''; };
   return () => {
+    if (unknown.checked) return '未知';
     if (initial === [day.value, clock.value, zone.value].join('|')) return original;
     if ((!day.value && clock.value) || (!clock.value && zone.value)) throw Error('请先填写日期和对应的时刻。');
     if (!clock.value) return day.value || null;
@@ -209,7 +215,7 @@ function editRecord(record, section, creating = false, report = null) {
   meta.innerHTML = '<summary>元数据</summary>';
   form.append(rendered, meta);
   doc.focus();
-  if (!asset && !report) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at);
+  if (!asset && !report) fields.occurred_at = dateControls(meta, creating ? null : section.occurred_at, creating);
   if (report) meta.hidden = true;
   else if (run) {
     if (!creating) {
@@ -244,7 +250,7 @@ function editRecord(record, section, creating = false, report = null) {
     }
     if (creating) {
       meta.open = true;
-      meta.querySelector('summary').textContent = '元数据 · 环境必填，其他输入可选';
+      meta.querySelector('summary').textContent = '元数据 · 开始时间和环境必填，其他输入可选';
     }
     fields.inputs = inputControls(meta, creating ? [] : section.inputs, record.project, creating);
   } else if (asset) {
@@ -277,6 +283,11 @@ function editRecord(record, section, creating = false, report = null) {
     event.preventDefault();
     save.disabled = true;
     try {
+      if (creating && !form.elements.day.disabled && !form.elements.day.value) {
+        meta.open = true;
+        form.elements.day.focus();
+        throw Error('请填写开始日期，无法确认时勾选「开始时间未知」。');
+      }
       const next = values();
       const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) =>
         JSON.stringify(v) !== JSON.stringify(initial[k])));

@@ -68,7 +68,7 @@ def main():
                          .replace("|12|34|","|34|12|").replace("\n12\n34\n","\n34\n12\n")
                          .replace("/before)", "/after)"))
                 case.send("edit",target="E001",rev=2,changes=dict(markdown=changed,files=files))
-                case.send("run",target="E001",rev=3,inputs=[case.environment()],state="进行中",markdown="# 新运行")
+                case.send("run", occurred_at="未知",target="E001",rev=3,inputs=[case.environment()],state="进行中",markdown="# 新运行")
                 shutil.copyfile(Path(__file__).with_name("reading.browser.js"),Path(tmp)/"reading.js")
                 cli("run-code","--filename=reading.js")
                 case.assertEqual((Path(tmp)/"old.html").read_bytes(),b"<p>old</p>")

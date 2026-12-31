@@ -73,6 +73,41 @@ def main():
         await dialog.getByText('保存',{exact:true}).click();
         await dialog.waitFor({state:'hidden'});
         """.replace("FOREIGN",foreign))
+        for i, stamp_value in enumerate(["未知", "2026-04-09", "2026-04-09T13:25:46+08:00"], 1):
+            cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/E006")
+            run("""
+            await page.getByText('补录运行',{exact:true}).click();
+            const dialog=page.locator('dialog[open]');
+            const field=name=>dialog.locator('[name="'+name+'"]');
+            const save=dialog.getByText('保存补录',{exact:true});
+            const day=field("day"), unknown=field("开始时间未知");
+            if(!await day.isVisible()||await day.inputValue()||await unknown.isChecked())throw Error("default");
+            await field('markdown').fill('# 补录CASE');
+            await field('ref').selectOption('A001');
+            await field('state').selectOption('未知');
+            await save.click();
+            await dialog.getByText(/请填写开始日期/).waitFor();
+            if(!await day.evaluate(e=>e===document.activeElement)||await field("ref").inputValue()!=="A001"||
+               await field("markdown").inputValue()!=="# 补录CASE")throw Error("lost form");
+            await day.fill('2026-04-09');
+            await unknown.check();
+            for(const name of ['day','time','zone'])if(!await field(name).isDisabled())throw Error('disabled');
+            if(CASE!==1){
+              await unknown.uncheck();
+              if(await day.inputValue()!=='2026-04-09')throw Error('lost date');
+            }
+            if(CASE===3){
+              await field('time').fill('13:25:46');
+              await save.click();
+              await dialog.getByText(/开始时刻需要时区/).waitFor();
+              await field('zone').fill('+08:00');
+            }
+            await save.click();
+            await dialog.waitFor({state:'hidden'});
+            await page.locator('[id="E006/RCASE"]').waitFor();
+            """.replace("CASE",str(i)))
+            row = case.harness.tool_ok("show", dict(id=f"E006/R{i}"))[0]
+            case.assertEqual(row["occurred_at"], stamp_value)
         saved = case.harness.tool_ok("show", dict(id="E001/R4"))[0]
         case.assertEqual(saved["occurred_at"], foreign[:10]+"T13:25:00+08:00")
 

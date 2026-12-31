@@ -16,7 +16,7 @@ class AttachmentArchiveTests(ServiceFixture):
         env = self.environment()
         self.run_id = "E001/R1"
         self.send("experiment", project=self.project, markdown="# 阶段实验\n\n实验正文。")
-        self.send("run", target="E001", rev=1, inputs=[env], state="进行中",
+        self.send("run", occurred_at="未知", target="E001", rev=1, inputs=[env], state="进行中",
                   markdown="# 阶段实验\n\n运行正文。")
         self.plain, self.third = self.workspace / "old.txt", self.workspace / "third.txt"
         self.plain.write_text("旧文本证据", encoding="utf-8")

@@ -12,6 +12,51 @@ class StartTime(ServiceFixture):
         super().setUp()
         self.open_project()
 
+    def test_run_start_required(self):
+        self.send("experiment", project=self.project, markdown="# 起点")
+        h = self.harness
+        stdio = test_line_questions.LineQuestions.stdio
+        info = h.tool_ok("describe", {})[0]
+        actions = info["actions"]["submit"]
+        self.assertIn("occurred_at", actions["run"]["required"])
+        self.assertNotIn("occurred_at", actions["run"]["optional"])
+        self.assertIn("occurred_at", actions["experiment"]["optional"])
+        self.assertEqual(stdio(self, "describe")["actions"]["submit"]["run"], actions["run"])
+        req = dict(op="run", target="E001", rev=1, inputs=[self.environment()],
+                   state="未知", markdown="# 2026-04-09", request_id="missing")
+        headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
+        ledger = self.storage / rb.LOG
+        page = self.storage / "index.html"
+        before = ledger.read_bytes(), page.read_bytes()
+        for fields in [{}, {"skip_autocheck": True}] + [dict(occurred_at=x) for x in
+                (None, "", " ", 123, False, [], "2026-02-30", "2026-02-01T01:02:03")]:
+            bad = dict(req, **fields)
+            error = h.tool_call("submit", bad)[0]["error"]
+            self.assertEqual((error["code"], error["field"]), ("INVALID_FIELD", "occurred_at"))
+            self.assertIn("不要重新启动", error["message"])
+            self.assertNotEqual(h.request("POST", "/api/submit", bad, headers)[0], 200)
+        self.assertEqual(stdio(self, "submit", **req)["error"]["field"], "occurred_at")
+        self.assertEqual(before, (ledger.read_bytes(), page.read_bytes()))
+        first = dict(req, request_id="known", occurred_at="未知", state="失败")
+        receipt = stdio(self, "submit", **first)
+        self.assertEqual(receipt["id"], "E001/R1")
+        self.assertEqual(self.send(**first), receipt)
+        self.assertEqual(self.send("run", target="E001", rev=2, inputs=req["inputs"],
+                                   title="日期", occurred_at="2026-04-09")["id"], "E001/R2")
+
+    def test_legacy_run_retry(self):
+        self.send("experiment", project=self.project, title="旧实验")
+        req = dict(op="run", target="E001", rev=1, inputs=[self.environment()],
+                   state="进行中", title="旧运行", request_id="pre-upgrade")
+        with patch.object(commands, "check_start"):
+            original = self.send(**req)
+        self.send("update", target="E001/R1", rev=2, state="完成", result="完成")
+        stdio = test_line_questions.LineQuestions.stdio
+        self.assertEqual(stdio(self, "submit", **req), original)
+        self.reject("REQUEST_CONFLICT", **req, occurred_at="未知")
+        self.assertFalse(stdio(self, "show", id="E001/R1", rev=2).get("occurred_at"))
+        self.assertEqual(rb.load()[0].records["E001"]["rev"], 3)
+
     def test_legacy_and_retry(self):
         legacy = "2026-04-09 13:25:46.123456"
         request = dict(op="experiment", project=self.project, title="旧实验",
@@ -57,7 +102,8 @@ class StartTime(ServiceFixture):
     def test_empty_legacy_run(self):
         env = self.environment()
         self.send("experiment", project=self.project, title="旧时间")
-        self.send("run", target="E001", rev=1, title="无时间", inputs=[env])
+        with patch.object(commands, "check_start"):
+            self.send("run", target="E001", rev=1, title="无时间", inputs=[env])
         self.reject("DUPLICATE", op="edit", target="E001/R1", rev=2, changes=dict(occurred_at=""))
         self.send("edit", target="E001/R1", rev=2, changes=dict(occurred_at="", title="保留空值"))
         self.assertEqual(rb.load()[0].sections["E001/R1"]["occurred_at"], "")

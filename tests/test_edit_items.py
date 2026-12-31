@@ -19,7 +19,7 @@ class EditItems(ServiceFixture):
         env = self.environment()
         for title in ("实验甲", "实验乙"):
             self.send("experiment", project=self.project, title=title)
-        self.send("run", target="E001", rev=1, title="实测", inputs=[env])
+        self.send("run", occurred_at="未知", target="E001", rev=1, title="实测", inputs=[env])
         self.items = [
             dict(target="E001", rev=2, changes=dict(occurred_at="2026-01-02")),
             dict(target="E002", rev=1, changes=dict(occurred_at="未知")),
@@ -52,7 +52,7 @@ class EditItems(ServiceFixture):
         changes = reading.changes(dict(project=self.project, id="E001", rev=4, read_rev=2))
         self.assertEqual([(x["key"], x["label"]) for x in changes["changes"]],
                          [("E001", "开始时间"), ("E001/R1", "开始时间")])
-        for rev, date in [(3, ""), (4, self.items[2]["changes"]["occurred_at"])]:
+        for rev, date in [(3, "未知"), (4, self.items[2]["changes"]["occurred_at"])]:
             row = self.harness.tool_ok("show", dict(id="E001/R1", rev=rev))[0]
             self.assertEqual(row.get("occurred_at") or "", date)
         self.send("edit", target="E001", rev=4, changes=dict(occurred_at=None))

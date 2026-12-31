@@ -20,14 +20,17 @@ class Refresh(ServiceFixture):
                    changes={"occurred_at": "2026-01-02"})
         def show():
             return self.harness.tool_ok("show", {"id": self.run_id})[0]
-        def check_list(rev, date):
+        def check_list(rev, date, run_date=None):
             for kind in ("E", "R"):
                 item, = self.harness.tool_ok("list", dict(project=self.project, kind=kind))[0]["records"]
                 self.assertEqual(item["rev"], rev)
-                self.assertEqual(item["occurred_at" if kind == "R" else "display_date"] or None, date)
+                if kind == "R":
+                    self.assertEqual(item["occurred_at"] or None, run_date or date)
+                else:
+                    self.assertEqual(item["display_date"] or None, date)
 
         with patch.object(history, "_replay", wraps=history._replay) as replay:
-            check_list(3, None)
+            check_list(3, None, run_date="未知")
             self.assertEqual(show()["rev"], 3)
             first = self.send(**req)
             check_list(4, "2026-01-02")

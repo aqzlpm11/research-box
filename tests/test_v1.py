@@ -523,7 +523,7 @@ class CliNormalTests(Base):
                        "DUPLICATE")
 
         lab.send_ok("submit", {"op": "asset", "title": "本地", "kind": "环境"})
-        r = lab.send_ok("submit", {"op": "run", "target": "E001", "rev": 1, "title": "单次",
+        r = lab.send_ok("submit", {"op": "run", "occurred_at": "未知", "target": "E001", "rev": 1, "title": "单次",
                                    "inputs": [{"role": "数据", "ref": "A001"}, {"role": "环境", "ref": "A002"}],
                                    "method": "默认参数", "state": "进行中", "result": "已启动",
                                    "handoff": "准备开始。"})

@@ -59,7 +59,7 @@ def describe(box):
         actions["submit"][op]["files"] = FILE_HINT + "新标准图格式为 图名.chart.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
     run = actions["submit"]["run"]
-    run["usage"] = "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
+    run["usage"] = START_HINT + "实际启动或尝试后才登记，计划写 E。历史待执行转实必须显式提交完整实际 inputs。inputs 至少一项 role 为环境，ref 指向本项目环境资产。其他输入可选。"
     actions["submit"]["asset"].update(project="限已开放项目。仅有一个项目时可省略，否则必填。", locations=LOCATION_GUIDE, location="单地址简写，与 locations 二选一")
     actions["submit"]["attach"]["usage"] = AUDIO_HINT + "默认仅位置。save:true 保存获准的本机绝对路径单文件，最大 16 MiB，同一普通附件可补存。用 show(id,rev,item) 读取。"
     actions["submit"]["report"]["usage"] = ("新建填 title 和 location（只登记）或 markdown。save:true 从本次本机绝对路径导入报告及相对插图。"
@@ -101,7 +101,7 @@ def describe(box):
                               asset=dict(op="asset", project=box.projects[0] if box.projects else "示例项目", request_id="code-01", kind="代码", markdown="# 训练代码",
                                          locations=[dict(location="team:/train", name="团队仓库"),
                                                     dict(location="node:/train", description="补丁尚未回传")]),
-                              run=dict(op="run", request_id="listen-01", target="E001", rev=1,
+                              run=dict(op="run", request_id="listen-01", target="E001", rev=1, occurred_at="2026-04-09",
                                        inputs=[dict(role="环境", ref="A001")], markdown="# 抽听\n\n长静音后吞掉句首，原音频待核对。"),
                               show=dict(id="E001/R1", item=1, rev=3, image="figs/curve.png")),
                 markdown="show 读取 markdown，用 changes.markdown 替换全文。标题从文档提取，勿混用旧内容字段。",
@@ -175,7 +175,7 @@ def action_schema(channel):
         if op in CREATIONS:
             branches[-1]["oneOf"] = [{"required": ["markdown"]}, {"required": ["title"]}]
         if op == "run":
-            branches[-1]["required"].append("inputs")
+            branches[-1]["required"].extend(["inputs", "occurred_at"])
             props["inputs"] = dict(inputs, description="至少登记一个本项目环境资产，其他输入可选",
                                    contains={"required": ["role", "ref"], "properties": {"role": {"const": "环境"}}})
         if op == "report":
@@ -239,8 +239,8 @@ TOOLS = {
     "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.chart.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '批量用 edit 的 project 和 items，先查 describe.actions.submit.edit.items。只改标题用 changes.title。'
                '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样加 skip_autocheck=true，明确拒绝须同时提供 override_reason，检查故障可省略。请确认成功回执，无法登记时报告阻塞。'
-               'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
-               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
+               'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新建或补录 R 必填顶层 occurred_at，填实际开始时刻（到秒带时区）、日期或「未知」。E 选填。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
+               '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"occurred_at":"2026-04-09","inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
     "suggest": ('kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', suggestion_schema()),

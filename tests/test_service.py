@@ -38,7 +38,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.harness.owner("guide", target="A002", rev=1, applies="示例机", verify="检查输出", text="旧步骤")
         self.send("attach", target="A002", rev=2, name="旧附件", type="document", location="lab:/note")
         self.send("experiment", project=self.project, markdown="# 输入版本\n" + "\n\n".join(f"段落 {i}" for i in range(40)))
-        self.send("run", target="E001", rev=1, state="完成", markdown="# 运行记录\n\n观察结果",
+        self.send("run", occurred_at="未知", target="E001", rev=1, state="完成", markdown="# 运行记录\n\n观察结果",
                   inputs=[dict(role="环境", ref="A001"), dict(role="代码", ref="A002", guide_rev=2, detail="现场版本")])
         self.send("edit", target="A001", rev=1, changes=dict(locations=[dict(location="lab:/new-env")]))
         self.send("edit", target="A002", rev=3, changes=version("新", "red", 9))
@@ -72,7 +72,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         env = self.environment()
         self.harness.owner("project", project="外部")
         other = self.environment("外部")
-        run = dict(op="run", target="E001", rev=1, title="测试")
+        run = dict(op="run", occurred_at="未知", target="E001", rev=1, title="测试")
         self.reject("INVALID_FIELD", **run)
         for item in (dict(role="环境", detail="仅文字"), dict(role="环境", ref="A001"),
                      dict(role="数据", ref=env["ref"]), other):
@@ -86,6 +86,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         schema = service.TOOLS["submit"][1]
         branch = next(b for b in schema["oneOf"] if b["properties"]["op"]["const"] == "run")
         self.assertIn("inputs", branch["required"])
+        self.assertIn("occurred_at", branch["required"])
         self.assertIn("inputs", self.harness.tool_ok("describe", {})[0]["actions"]["submit"]["run"]["required"])
 
     def test_local_experiment_pins(self):
@@ -215,7 +216,7 @@ class ServiceAcceptanceT13(ServiceFixture):
                                  version="1", location="first", source="外部"))
         endpoint = "/api/submit"
         headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
-        run = dict(op="run", request_id="run", target="E001", rev=1, title="补录", state="完成",
+        run = dict(op="run", occurred_at="未知", request_id="run", target="E001", rev=1, title="补录", state="完成",
                    method="测试", result="ok", inputs=[dict(ref="A001", role="数据"), self.environment()])
         self.assertNotEqual(h.request("POST", endpoint, run)[0], 200)
         self.assertEqual(h.request("POST", endpoint, run, headers)[0], 200)
@@ -457,7 +458,7 @@ class ServiceAcceptanceT13(ServiceFixture):
     def test_sparse_writes(self):
         self.open_project()
         self.send("experiment", project=self.project, title="问题", handoff="保持")
-        self.send("run", target="E001", rev=1, title="观察", inputs=[self.environment()])
+        self.send("run", occurred_at="未知", target="E001", rev=1, title="观察", inputs=[self.environment()])
         self.send("update", target="E001/R1", rev=2, method="方法", state="未知")
         self.send("update", target="E001/R1", rev=3, state="进行中")
         patch = dict(op="update", target="E001/R1", rev=4)
@@ -488,7 +489,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         raw = ("  # 观察\r\n\t|样本|结果|\n## R99\n- 状态：完成\n@A001 和 @A777，" +
                "汉" * 620 + "\u2028下一行\u2029\n`@A002`\n```py\n@A002\n```\n</script><img src=x>  ")
         env = self.environment()
-        req = dict(op="run", inputs=[env], target="E001", title="抽听", rev=1, body=raw, request_id="body")
+        req = dict(op="run", occurred_at="未知", inputs=[env], target="E001", title="抽听", rev=1, body=raw, request_id="body")
         receipt = h.tool_ok("submit", req)[0]
         self.assertEqual(receipt, h.tool_ok("submit", req)[0])
         self.assertEqual(len((rb.data_dir() / rb.LOG).read_bytes().splitlines()), 6)
@@ -502,7 +503,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(first["body_text"], raw)
         self.assertIn("状态：未知", first["body"])
         self.assertEqual(first["relations"]["outgoing"], [dict(ref="A003", kind="input", role="环境"), dict(ref="A001", kind="mention")])
-        self.send("run", target="E001", rev=2, title="登记", inputs=[env, dict(role="模型", ref="A001")])
+        self.send("run", occurred_at="未知", target="E001", rev=2, title="登记", inputs=[env, dict(role="模型", ref="A001")])
         self.send("update", target="E001/R1", rev=3, state="进行中")
         self.send("update", target="E001/R1", rev=4, body="新正文")
         self.send("update", target="E001/R1", rev=5, method="方法", handoff="交接")
@@ -546,7 +547,7 @@ class ServiceAcceptanceT13(ServiceFixture):
             if n == 10:
                 patch = dict(inputs=[dict(role="数据", ref="A001", detail="PairCode Cb32f")])
             patch.setdefault("inputs", []).append(env)
-            self.send("run", target="E001", rev=n, title=f"操作{n}", **patch)
+            self.send("run", occurred_at="未知", target="E001", rev=n, title=f"操作{n}", **patch)
         self.assertEqual(find()["total"], 3)
         self.assertEqual(find(kind="E")["records"][0]["run_count"], 12)
         matches = find(query="  pAIRcode  ")
@@ -567,7 +568,7 @@ class ServiceAcceptanceT13(ServiceFixture):
             self.assertEqual(h.tool_call("list", args)[0]["error"]["code"], code)
         h.owner("project", project="其他")
         self.send("experiment", project="其他", title="第二组")
-        self.send("run", target="E002", rev=1, title="另一次", inputs=[self.environment("其他")], body="CB32F")
+        self.send("run", occurred_at="未知", target="E002", rev=1, title="另一次", inputs=[self.environment("其他")], body="CB32F")
         self.assertEqual(find(kind="R", query="cb32f")["total"], 1)
         self.assertTrue(h.tool_call("list", dict(query="cb32f"))[1])
         self.assertEqual(find(query="cb32f", project=self.project)["total"], 1)
@@ -597,7 +598,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual((e["id"], e["rev"]), ("E001", 1))
         body = ("20 条中有 3 条在长静音后吞掉句首。\n\n"
                 "其中 2 条原音频也听不清，不能归因于模型。\n线索在 lab-a:/listen/cases.csv。")
-        run = self.send("run", request_id="listen-01", target=e["id"], rev=e["rev"],
+        run = self.send("run", occurred_at="未知", request_id="listen-01", target=e["id"], rev=e["rev"],
                         title="抽听长静音样本", inputs=[self.environment()], body=body)
         reader = Harness(self.harness.server)
         reader.port, reader.rpc_id = self.harness.port, 0
@@ -646,8 +647,8 @@ class ServiceAcceptanceT13(ServiceFixture):
         def find(word):
             return self.harness.tool_ok("list", dict(query=word))[0]["records"]
         self.send("experiment", project=self.project, markdown="# 数据去重是否有效？")
-        self.send("run", inputs=[env], target="E001", rev=1, markdown="# 基线\n\nWER 9.1%", state="完成")
-        self.send("run", inputs=[env], target="E001", rev=2, markdown="准备训练")
+        self.send("run", occurred_at="未知", inputs=[env], target="E001", rev=1, markdown="# 基线\n\nWER 9.1%", state="完成")
+        self.send("run", occurred_at="未知", inputs=[env], target="E001", rev=2, markdown="准备训练")
         raw = ("# 去重数据训练\r\n\n|WER|\n|---|\n|8.2%|\n## R99\n- 状态：失败\n"
                "  缩进\u2028" + "长" * 600 + "\n</script><img src=x>\n")
         self.send("update", target="E001/R2", rev=3, markdown=raw)
@@ -686,7 +687,7 @@ class ServiceAcceptanceT13(ServiceFixture):
     def test_markdown_legacy(self):
         self.open_project()
         self.send("experiment", project=self.project, title="旧", purpose="旧发现", handoff="旧进展", body="旧原话")
-        self.send("run", target="E001", rev=1, title="观察", inputs=[self.environment()], result="旧结果")
+        self.send("run", occurred_at="未知", target="E001", rev=1, title="观察", inputs=[self.environment()], result="旧结果")
         def show(**opts):
             return self.harness.tool_ok("show", dict(id="E001", **opts))[0]
         old = show()["markdown"]
@@ -771,7 +772,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertIn("主位置", md)
         self.assertIn("抽取并重采样", md)
         self.send("experiment", project=self.project, markdown="# 复查")
-        self.send("run", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache), self.environment()])
+        self.send("run", occurred_at="未知", target="E001", rev=1, markdown="# 抽样", inputs=[dict(role="代码", ref="A001", detail=cache), self.environment()])
         extra = "worker:/scratch"
         self.send("location", target="A001", rev=1, location=extra, name="工作区")
         self.assertNotIn("history", read_places()[-1])
@@ -832,7 +833,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         for i, project in enumerate((self.project, "项目乙"), 1):
             asset, exp = f"A{i:03d}", f"E{i:03d}"
             self.send("experiment", title="同名实验", project=project)
-            self.send("run", target=exp, rev=1, markdown="# 运行 @" + asset, inputs=[dict(role="数据", ref=asset), self.environment(project)])
+            self.send("run", occurred_at="未知", target=exp, rev=1, markdown="# 运行 @" + asset, inputs=[dict(role="数据", ref=asset), self.environment(project)])
             self.assertEqual(h.tool_ok("show", dict(id=asset, project=project))[0]["project"], project)
             for kind, key in (("E", exp), ("A", asset), ("R", exp + "/R1")):
                 hits = h.tool_ok("list", dict(project=project, kind=kind))[0]["records"]
@@ -842,7 +843,7 @@ class ServiceAcceptanceT13(ServiceFixture):
             self.assertEqual(h.tool_ok("list", dict(parent=exp))[0]["total"], 1)
         self.assertTrue(h.tool_call("show", dict(id="A002", project=self.project))[1])
         self.reject("INVALID_FIELD", op="edit", target="E001", rev=2, changes=dict(markdown="# @A002"))
-        self.reject("INVALID_FIELD", op="run", target="E001", rev=2, title="测试",
+        self.reject("INVALID_FIELD", op="run", occurred_at="未知", target="E001", rev=2, title="测试",
                     inputs=[dict(role="上次运行", ref="E002/R1")])
         self.reject("INVALID_FIELD", op="asset", project="项目乙", title="外来", kind="模型",
                     location="x", origin="E001/R1")
@@ -925,10 +926,10 @@ class ServiceAcceptanceT13(ServiceFixture):
         for i, project in enumerate((self.project, "其他"), 1):
             self.send("experiment", project=project, markdown="# 问题" + (" @A001" if i == 1 else ""))
             if i == 2:
-                self.reject("INVALID_FIELD", op="run", target="E002", rev=1, markdown="# 运行",
+                self.reject("INVALID_FIELD", op="run", occurred_at="未知", target="E002", rev=1, markdown="# 运行",
                             inputs=[dict(role="环境", ref="A001")])
                 self.send("asset", project=project, title="新名称", kind="环境")
-            self.send("run", target=f"E{i:03d}", rev=1, markdown="# 运行", inputs=[dict(role="环境", ref=f"A{i:03d}")])
+            self.send("run", occurred_at="未知", target=f"E{i:03d}", rev=1, markdown="# 运行", inputs=[dict(role="环境", ref=f"A{i:03d}")])
         edges = h.tool_ok("show", dict(id="A001"))[0]["relations"]["incoming"]
         self.assertCountEqual([e["kind"] for e in edges], ["mention", "input"])
 
@@ -939,7 +940,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.send("asset", kind="数据", location="lab:/data", title="其他")
         self.send("attach", target="A001", rev=1, name="只读检查", type="script", location="lab:/example")
         self.send("experiment", project=self.project, title="实验")
-        self.send("run", target="E001", rev=1, title="训练", state="进行中", inputs=[dict(role="环境", ref="A001")])
+        self.send("run", occurred_at="未知", target="E001", rev=1, title="训练", state="进行中", inputs=[dict(role="环境", ref="A001")])
         req = dict(op="check_environment", target="A001", rev=2)
         headers = {"Origin": f"http://127.0.0.1:{h.port}", "Cookie": h.cookie}
 
@@ -1075,7 +1076,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         detail = repo + " gpu/batch commit 123abcd"
         with self.assertRaises(rb.Rejected):
             app.preview(dict(skill, op="attach_skill", target="E001", rev=1))
-        h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=1, title="第一轮",
+        h.tool_ok("submit", dict(op="run", occurred_at="未知", request_id="run", target="E001", rev=1, title="第一轮",
                                  inputs=[dict(role="环境", ref="A001", detail=detail)], method="批量",
                                  state="完成", result="已复核", handoff="结束"))
         h.owner("update_skill", **dict(skill, location=str(self.workspace / "skills"), path="gpu/new"), rev=3, item=1)
@@ -1121,7 +1122,7 @@ class ServiceAcceptanceT13(ServiceFixture):
         self.assertEqual(json.dumps(shown).count("lab:/report.html"), 1)
         dup = dict(req, request_id="dual", type="report", rev=3, location=report["location"])
         self.assertEqual(h.tool_call("submit", dup)[0]["error"]["code"], "DUPLICATE")
-        h.tool_ok("submit", dict(op="run", request_id="run", target="E001", rev=3, title="训练",
+        h.tool_ok("submit", dict(op="run", occurred_at="未知", request_id="run", target="E001", rev=3, title="训练",
                                  inputs=[self.environment()], method="对照", state="完成", result="已复核", handoff="结束"))
         h.tool_ok("submit", dict(req, request_id="run-image", target="E001/R1", rev=4,
                                  description="</script><img src=x>"))

@@ -279,7 +279,9 @@ def _record_change(box, event, review):
     section = box.sections.get(target, {})
     prior = autocheck.snapshot(section) if review and req.get("op") in ("edit", "handoff", "update") else {}
     changes = req.get("changes")
-    if req["op"] in ("experiment", "run") and "occurred_at" in req:
+    if req["op"] == "run":
+        check_start(req.get("occurred_at"), run=True)
+    elif req["op"] == "experiment" and "occurred_at" in req:
         check_start(req["occurred_at"])
     if req["op"] == "edit" and isinstance(changes, dict):
         stamp = changes.get("occurred_at")

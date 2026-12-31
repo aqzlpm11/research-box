@@ -255,10 +255,10 @@ def check_files(name, images):
 
 START_HINT = ("occurred_at 为开始时间。可填 2026-04-09、未知，或到秒且带时区的 "
               "2026-04-09T13:25:46+08:00、2026-04-09T05:25:46Z。"
-              "截去小数秒，无时区只填确知日期，无依据省略，编辑用 null 清空。")
+              "截去小数秒，无时区只填确知日期，新建及补录 R 必填顶层 occurred_at，日期无法确认填未知，E 选填，编辑用 null 清空。")
 
 
-def check_start(value):
+def check_start(value, *, run=False):
     """Current admission only. Do not tighten the replay parser below."""
     pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]))?"
     if value == "未知":
@@ -268,7 +268,9 @@ def check_start(value):
             raise ValueError
         datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        raise Rejected("INVALID_FIELD", START_HINT, field="occurred_at") from None
+        hint = ("运行尚未登记。请填写实际开始时间 occurred_at，例如 2026-04-09T13:25:46+08:00。"
+                "只知日期填 2026-04-09，无法确认填「未知」。核对父实验版本后换新请求号补交记录，不要重新启动任务。")
+        raise Rejected("INVALID_FIELD", hint if run else START_HINT, field="occurred_at") from None
 
 
 def check_date(occurred):

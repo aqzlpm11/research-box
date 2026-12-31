@@ -132,7 +132,7 @@ class Reading(ServiceFixture):
     def test_changes(self):
         self.mark()
         env=self.environment()
-        self.send("run",target="E001",rev=1,inputs=[env],state="进行中",markdown="# 基线运行")
+        self.send("run", occurred_at="未知",target="E001",rev=1,inputs=[env],state="进行中",markdown="# 基线运行")
         self.assertEqual(self.changes(2)["changes"][0]["kind"],"new_run")
         self.mark(2)
         self.send("edit",target="E001",rev=2,changes=dict(markdown="# 基线\n\n中文"))
@@ -199,7 +199,7 @@ class Reading(ServiceFixture):
 
     def test_input_versions(self):
         env=self.environment()
-        self.send("run",target="E001",rev=1,inputs=[env],state="进行中",markdown="# 验证")
+        self.send("run", occurred_at="未知",target="E001",rev=1,inputs=[env],state="进行中",markdown="# 验证")
         self.mark(2)
         self.send("edit",target=env["ref"],rev=1,changes=dict(markdown="# 环境改名"))
         self.changes(2,2,409)

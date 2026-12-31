@@ -160,6 +160,7 @@
 ```json
 {
   "op": "run",
+  "occurred_at": "2026-04-09T13:25:46+08:00",
   "inputs": [{"role": "环境", "ref": "A003"}],
   "request_id": "listen-013-02",
   "target": "E013",
