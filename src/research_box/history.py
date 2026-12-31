@@ -1,5 +1,5 @@
 """Read-only ledger replay and revision lookup."""
-from copy import deepcopy
+from copy import copy, deepcopy
 import re
 from threading import Lock
 
@@ -76,40 +76,64 @@ class ReadCache:
         self.lock = Lock()
         self.box = None
         self.raw = None
+        self.buffer = bytearray()
 
     def current(self):
         with self.lock:
             # Compare contents, not timestamps: independent writers and restored files
             # must be visible, even for same-size edits with preserved mtime.
-            raw = _read_log(None, binary=True)
+            raw = _read_log(None, binary=True, buffer=self.buffer)
             if raw != self.raw:
                 try:
                     log = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
                 except UnicodeError as exc:
                     raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
-                box = _replay(log, collect_previous=False)
+                bypasses = []
+                box = _replay(log, collect_previous=False, on_bypass=bypasses.append)
+                box.snapshot_bypasses = bypasses
                 box.snapshot_log = log
                 self.box = box
-                self.raw = raw
+                self.raw = bytes(raw)
             return self.box
+
+    def audit(self, *, on_bypass):
+        """Match load's callback contract. Always join against fresh SQLite rows."""
+        box = self.current()
+        for event in box.snapshot_bypasses:
+            on_bypass(event)
+        return box, box.snapshot_log, box.checkpoint
 
     def fork(self):
         """Called under the store lock. No mutable state escapes to the writer."""
-        current = self.current()
-        box = deepcopy(current)
+        box = copy(self.current())
         log = vars(box).pop("snapshot_log")
         vars(box).pop("snapshot_links", None)
-        return box, log, box.checkpoint
+        vars(box).pop("snapshot_folds", None)
+        cut = vars(box).pop("snapshot_history", None)
+        vars(box).pop("snapshot_blob", None)
+        vars(box).pop("snapshot_relations", None)
+        # Append-only indices. Writers add keys but never mutate past receipts.
+        memo = {id(box.requests): box.requests.copy(), id(box.revisions): box.revisions.copy()}
+        draft = deepcopy(box, memo)
+        if cut:
+            draft.snapshot_history = cut  # read-only prefix of this exact log
+        return draft, log, box.checkpoint
 
     def committed(self, box, log, raw):
         # Ownership transfers after the atomic write. current() always rechecks
         # the complete file before returning this snapshot.
+        # Only our own verified append can carry a historical cut forward.
+        # Later asset assignment can change its historical project attribution.
+        cut = getattr(box, "snapshot_history", None)
+        if cut and any(row["project"] != box.records[key]["project"]
+                       for key, row in cut[1].records.items() if key.startswith("A")):
+            del box.snapshot_history
         box.snapshot_log = log
         with self.lock:
             self.box, self.raw = box, raw
 
 
-def _read_log(storage, *, binary=False):
+def _read_log(storage, *, binary=False, buffer=None):
     base = storage or data_dir()
     log_path = base / LOG
     if storage is None and base == settings.current(settings.ROOT).file.parent / "data" and (settings.ROOT / LOG).exists():
@@ -118,7 +142,15 @@ def _read_log(storage, *, binary=False):
         require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
         if log_path.exists():
             with snapshot_access(log_path):
-                log = log_path.read_bytes() if binary else read(log_path)
+                if binary and buffer is not None:
+                    with log_path.open("rb") as stream:
+                        length = stream.readinto(buffer)
+                        if length < len(buffer):
+                            del buffer[length:]
+                        buffer.extend(stream.read())
+                    log = buffer
+                else:
+                    log = log_path.read_bytes() if binary else read(log_path)
         else:
             for name in FOLDERS:
                 folder = base / name
@@ -372,15 +404,21 @@ def at_revision(box, args):
         seq = box.revisions.get((key, args.rev))
         ensure(seq is not None, "UNKNOWN_REF", f"{key} 没有 rev {args.rev}", ref=args.id)
         current = box
-        if not hasattr(current, "snapshot_log"):
-            box, _, _ = load(until=seq)
-        elif current.records[key]["rev"] != args.rev:
-            box = _replay(current.snapshot_log, seq, collect_previous=False)
-        # A legacy asset can be assigned by a later reference or owner decision.
-        if box is not current:
+        cached = getattr(current, "snapshot_history", None)
+        if cached and cached[0] == seq and current.records[key]["rev"] != args.rev:
+            box = cached[1]
+        elif not hasattr(current, "snapshot_log") or current.records[key]["rev"] != args.rev:
+            # One historical cut per verified snapshot.
+            if hasattr(current, "snapshot_log"):
+                box = _replay(current.snapshot_log, seq, collect_previous=False)
+            else:
+                box, _, _ = load(until=seq, collect_previous=False)
+            # A legacy asset can be assigned by a later reference or owner decision.
             for asset, row in box.records.items():
                 if asset.startswith("A"):
                     row["project"] = current.records[asset]["project"]
+            if hasattr(current, "snapshot_log"):
+                current.snapshot_history = (seq, box)
         ensure(args.id in box.sections, "UNKNOWN_REF", f"rev {args.rev} 时尚无 {args.id}", ref=args.id)
     if getattr(args, "project", None) is not None:
         ensure(args.project == box.records[key]["project"], "UNKNOWN_REF", "当前项目中没有该记录")

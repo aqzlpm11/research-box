@@ -25,7 +25,7 @@ from . import VERSION, autocheck, questions, reading, review_log, rule_proposals
 from .catalogue import attachments
 from .commands import commit, set_pin
 from .environment import check_binding, run_check, web_checks
-from .history import ReadCache, at_revision, load
+from .history import ReadCache, at_revision
 from .projections import markdown
 from .reader import public_row, read_document, reader, reader_data, show, starter_records
 from .report_files import FORMATS, MIB, installed, mime_type
@@ -53,6 +53,7 @@ class App:
     def __init__(self):
         self.owner_cookie = secrets.token_urlsafe(32)
         self.reads = ReadCache()
+        self.last_data = (None, None)
         self.pending = {}
         self.checking = set()
         self.lock = Lock()
@@ -64,7 +65,7 @@ class App:
         ensure(isinstance(raw, dict) and "actor" not in raw and "request_id" not in raw,
                "INVALID_FIELD", "页面操作只接受业务字段")
         req = dict(raw)
-        box, _, _ = load()
+        box, _, _ = self.reads.fork()
         if req.get("op") == "check_environment":
             binding = check_binding(box, req)
             title, scope, _ = binding
@@ -118,7 +119,7 @@ class App:
             ensure(pending and pending[0] > monotonic(), "FORBIDDEN", "确认已过期，请重新预览")
             _, route, req = pending
             if route == "samples":
-                ensure(starter_records(load()[0]), "INVALID_STATE", "当前没有示例数据")
+                ensure(starter_records(self.reads.current()), "INVALID_STATE", "当前没有示例数据")
                 atomic(data_dir() / SAMPLES_DISMISSED, "dismissed\n")
                 del self.pending[token]
                 return dict(ok=True)
@@ -129,9 +130,9 @@ class App:
                 ensure(target not in self.checking, "INVALID_STATE", "该环境正在检查，请勿重复启动")
                 self.checking.add(target)
         if route == "owner":
-            return commit("owner", req, lambda: True, source="web.owner")
+            return commit("owner", req, lambda: True, source="web.owner", reads=self.reads)
         try:
-            current = check_binding(load()[0], req)
+            current = check_binding(self.reads.current(), req)
             ensure(current == binding, "INVALID_STATE", "绑定已改变，请重新预览")
             _, scope, argv = current
             text = run_check(argv)
@@ -408,7 +409,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/api/data", "/echarts.min.js") and len(content) >= 4096:
             self.send_header("Vary", "Accept-Encoding")
             if "gzip" in [token.strip().lower() for token in self.headers.get("Accept-Encoding", "").split(",")]:
-                content = gzip.compress(content, compresslevel=1)
+                if self.path == "/api/data":
+                    # Match the complete response, including marks, file state and preferences.
+                    previous, compressed = self.app.last_data
+                    if previous != content:
+                        compressed = gzip.compress(content, compresslevel=1)
+                        self.app.last_data = (content, compressed)
+                    content = compressed
+                else:
+                    content = gzip.compress(content, compresslevel=1)
                 self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
@@ -586,11 +595,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/owner/html-mode":
                 self.emit(200, reading.html_mode(req))
             elif path == "/api/owner/experiments/read":
-                self.emit(200, reading.confirm(req))
+                self.emit(200, reading.confirm(req, self.app.reads.current))
             elif path == "/api/owner/experiments/changes":
                 self.emit(200, reading.changes(req, self.app.reads.current))
             elif path == "/api/owner/pin":
-                self.emit(200, set_pin(req))
+                self.emit(200, set_pin(req, self.app.reads.current))
             elif path == "/api/submit":
                 ensure(isinstance(req, dict) and req.get("op") in ("edit", "delete", "restore", "run", "report"),
                        "FORBIDDEN", "不支持此操作")
@@ -600,22 +609,22 @@ class Handler(BaseHTTPRequestHandler):
                 if req["op"] == "report":
                     ensure("item" in req and "markdown" in req and "location" not in req,
                            "FORBIDDEN", "网页只支持修订报告正文")
-                self.emit(200, commit("submit", req, source="web.submit"))
+                self.emit(200, commit("submit", req, source="web.submit", reads=self.app.reads))
             elif path == "/api/owner/questions/list":
                 ensure(isinstance(req, dict), "INVALID_FIELD", "需要问题查询参数")
                 self.emit(200, dispatch("inbox", {"kind": "question"} | req, snapshot=self.app.reads.current))
             elif path in ("/api/owner/questions/add", "/api/owner/questions/remove", "/api/owner/questions/reply"):
-                self.emit(200, questions.change(path.rsplit("/", 1)[1], req))
+                self.emit(200, questions.change(path.rsplit("/", 1)[1], req, snapshot=self.app.reads.current))
             elif path == "/api/owner/autocheck/fallback":
                 with locked():
                     saved = autocheck.set_fallback(data_dir(), req, atomic)
                 self.emit(200, saved)
             elif path == "/api/owner/autocheck/history":
-                self.emit(200, review_log.history(data_dir(), req, load))
+                self.emit(200, review_log.history(data_dir(), req, self.app.reads.audit))
             elif path == "/api/owner/autocheck/history/limit":
                 raise Rejected("INVALID_FIELD", "审查记录已取消限额，请刷新页面")
             elif path in ("/api/owner/autocheck/stats", "/api/owner/autocheck/cases", "/api/owner/autocheck/feedback"):
-                self.emit(200, review_log.query(data_dir(), req, load, path.rsplit("/", 1)[1]))
+                self.emit(200, review_log.query(data_dir(), req, self.app.reads.audit, path.rsplit("/", 1)[1]))
             elif path == "/api/owner/autocheck/read":
                 ensure(req == {}, "INVALID_FIELD", "读取设置不需要参数")
                 self.emit(200, autocheck.settings(data_dir()))

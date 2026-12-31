@@ -154,13 +154,20 @@ def blob_path(storage, digest):
     return path
 
 
-def stored(storage, item):
+def stored(storage, item, snapshot=None):
     try:
         path = blob_path(storage, item["digest"])
-        if path.is_file() and path.stat().st_size <= IMAGE_LIMIT:
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode) and info.st_size <= IMAGE_LIMIT:
             data = path.read_bytes()
-            if len(data) == item.get("size", len(data)) and hashlib.sha256(data).hexdigest() == item["digest"]:
-                return data
+            if len(data) == item.get("size", len(data)):
+                known = getattr(snapshot, "snapshot_blob", None)
+                if known == (item["digest"], data):
+                    return data
+                if hashlib.sha256(data).hexdigest() == item["digest"]:
+                    if snapshot is not None:
+                        snapshot.snapshot_blob = (item["digest"], data)
+                    return data
     except OSError:
         pass
     if "name" in item:

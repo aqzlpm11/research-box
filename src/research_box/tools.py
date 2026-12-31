@@ -4,12 +4,12 @@ from . import VERSION, audio, autocheck, questions, report_files, rule_proposals
 from .admission import KINDS, NEXT, WRITABLE_STATES
 from .commands import commit
 from .history import load
-from .reader import inbox, read_document, show
+from .reader import inbox, read_document, show_record
 from .retrieval import list_records
 from .storage import FORMAT, data_dir, locked
 from .validation import (
     ATTACHMENT_TYPES, CLEARABLE, CREATIONS, DECISIONS, EDIT_FIELDS, LIMITS, LOCATION_GUIDE,
-    ROLES, SCHEMAS, START_HINT, SUBMIT_TYPES, ensure, parse_json
+    ROLES, SCHEMAS, START_HINT, SUBMIT_TYPES, ensure
 )
 
 
@@ -287,15 +287,15 @@ def dispatch(name, args, *, snapshot=None, reads=None):
             if name == "suggest":
                 return rule_proposals.suggest(data_dir(), args)
             return rule_proposals.read(data_dir(), {k: v for k, v in args.items() if k != "kind"})
+    if reads is not None:
+        snapshot = reads.current
     if name == "reply":
-        return questions.change("reply", args, by="agent")
+        return questions.change("reply", args, by="agent", snapshot=snapshot)
     if name in ("submit", "suggest"):
         if name == "suggest":
             args = {"op": "suggest"} | args
         return commit(name, args, source=f"mcp.{name}", reads=reads)
-    if name in ("list", "show") and reads is not None:
-        snapshot = reads.current
-    box = snapshot() if snapshot else load()[0]
+    box = snapshot() if snapshot else load(collect_previous=False)[0]
     if name == "describe":
         read_args(name, args, {})
         return describe(box)
@@ -306,7 +306,7 @@ def dispatch(name, args, *, snapshot=None, reads=None):
         query = read_args(name, args, dict(rev=None, markdown=False, include_archived=False))
         if args.keys() & {"image", "file", "item"}:
             return read_document(box, query)
-        return parse_json(show(box, query, legacy=False))
+        return show_record(box, query)
     if args.get("kind") in ("question", "comment"):
         return questions.inbox(box, vars(read_args("inbox", args, {})))
     return {"suggestions": inbox(box, read_args(name, args, dict(id=None, query="", status=None)))}

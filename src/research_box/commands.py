@@ -7,7 +7,7 @@ import re
 from . import autocheck, report_files, review_log
 from .admission import WRITABLE_STATES, require
 from .catalogue import deletion, value
-from .history import apply_attachment, apply_document, attach_source, document_target, load, record_revision, batch_receipt
+from .history import apply_attachment, apply_document, attach_source, document_target, load, record_revision, batch_receipt, remember_places
 from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
 from .reader import read_pins, reader
 from .relations import references
@@ -28,13 +28,14 @@ def check_project_refs(box, result, previous):
                        f"不能跨项目引用 @{ref}，请在当前项目登记或选择记录", ref=ref)
 
 
-def set_pin(req):
+def set_pin(req, snapshot=None):
     ensure(isinstance(req, dict) and set(req) == {"target", "pinned"} and
            isinstance(req["pinned"], bool) and isinstance(req["target"], str) and
            re.fullmatch(r"E[0-9]{3,}", req["target"]), "INVALID_FIELD", "请指定实验编号和置顶状态")
     key = req["target"]
     with locked():
-        row = load()[0].records.get(key)
+        box = snapshot() if snapshot else load(collect_previous=False)[0]
+        row = box.records.get(key)
         ensure(row and not row.get("deleted"), "UNKNOWN_REF", "找不到可置顶的实验")
         pins = read_pins()
         if (key in pins) != req["pinned"]:
@@ -139,9 +140,7 @@ def _prepare_files(box, result, event, previous_text):
 def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, reads):
     organizing = _organizing(req)
     batch = isinstance(attempt, _Batch)
-    pure = organizing or (batch and all(_organizing(item) for item in req["items"]))
-    edit_cache = reads if pure and source == "mcp.submit" else None
-    box, log, _ = edit_cache.fork() if edit_cache else load(collect_previous=False)
+    box, log, _ = reads.fork() if reads is not None else load(collect_previous=False)
     # No-op trash requests still need stable retries after a later restore.
     cache_path = data_dir() / ".noop-receipts.json"
     ensure(not cache_path.is_symlink(), "STORE_CONFLICT", "回执缓存不接受重定向")
@@ -160,14 +159,14 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
         prior, receipt = box.requests[key]
         ensure(json.dumps(req, sort_keys=True) == json.dumps(prior, sort_keys=True),
                "REQUEST_CONFLICT", "该请求号已用于不同内容")
-        return view_status(box, receipt)
+        return view_status(box, deepcopy(receipt))
     ensure(req["op"] != "edit_times", "INVALID_FIELD", "请用 edit 和 items 批量编辑")
     before = views(box)
     legacy = legacy_views(box)
     if not source:
         inspect(before, legacy=legacy)
     if batch:
-        return _edit_many(box, req, log, before, legacy, cache, edit_cache, attempt, reviewed is not None)
+        return _edit_many(box, req, log, before, legacy, cache, reads, attempt, reviewed is not None)
     event = dict(v=FORMAT, seq=box.sequence + 1, scoped=True,
                  at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                  channel=channel, request=req)
@@ -203,9 +202,9 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
             attempt.data.update(seq=event["seq"], written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
         result = dict(result, autocheck=event["autocheck"])
         autocheck.clear_retry(data_dir(), key, atomic)
-    if edit_cache is not None:
+    if reads is not None:
         box.requests[key] = (deepcopy(req), dict(result))
-    return _publish(box, before, page_conflict, source, result, edit_cache, log, raw)
+    return _publish(box, before, page_conflict, source, result, reads, log, raw)
 
 
 def _check_views(box, touched, before, legacy, source):
@@ -232,6 +231,11 @@ def _check_views(box, touched, before, legacy, source):
 def _stage(box, event, result):
     event["receipt"] = result
     attach_source(box, event, result)
+    if hasattr(box, "snapshot_bypasses"):
+        if event.get("autocheck", {}).get("outcome") in ("fallback", "overridden"):
+            box.snapshot_bypasses.append(event)
+        if result.get("id", "").startswith("A") and event["request"]["op"] in ("asset", "edit", "location"):
+            remember_places(box, result["id"], event["request"], event["at"], False)
     record_revision(box, result, event["seq"], event)
     event["checksum"] = checksum(box.checkpoint, event)
     box.checkpoint = event["checksum"]
@@ -244,7 +248,7 @@ def _store(log, events):
     return log, raw
 
 
-def _publish(box, before, page_conflict, source, result, edit_cache, log, raw):
+def _publish(box, before, page_conflict, source, result, reads, log, raw):
     try:
         if source:
             publish(box, before, None if page_conflict else reader(box), changed_only=True)
@@ -252,8 +256,8 @@ def _publish(box, before, page_conflict, source, result, edit_cache, log, raw):
             publish(box, before, reader(box))
     except (OSError, ValueError):
         return dict(result, view_status="stale")
-    if edit_cache is not None:
-        edit_cache.committed(box, log, raw)
+    if reads is not None:
+        reads.committed(box, log, raw)
     return dict(result, view_status="stale") if page_conflict else result
 
 

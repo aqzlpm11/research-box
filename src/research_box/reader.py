@@ -95,7 +95,7 @@ def public_attachment(entry, number, *, check=True):
     return result
 
 
-def read_attachment(section, args, details, metadata, download):
+def read_attachment(section, args, details, metadata, download, snapshot):
     items = attachments(section)
     ensure(1 <= args.item <= len(items), "UNKNOWN_REF", "此修订没有该附件")
     entry = items[args.item - 1]
@@ -108,7 +108,7 @@ def read_attachment(section, args, details, metadata, download):
         return details
     ensure(args.rev is not None, "INVALID_FIELD", "请先 show 查询附件清单，再带 rev 和 item 读取原件")
     file = entry["file"]
-    data = report_files.stored(data_dir(), file)
+    data = report_files.stored(data_dir(), file, snapshot if getattr(args, 'raw', False) else None)
     if download:
         return details["file"], data
     mime = attachment_mime(entry, data)
@@ -315,7 +315,7 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
     details = dict(id=args.id, rev=row["rev"], project=row["project"])
     if getattr(args, "item", None):
         if not any(i == args.item for i, _ in numbered_reports(section)):
-            return read_attachment(section, args, details, include_attachment, download)
+            return read_attachment(section, args, details, include_attachment, download, box)
         ensure(not download and (hasattr(args, "file") or not vars(args).keys() & {"raw", "offset"}), "INVALID_FIELD", "报告不支持普通附件取件参数")
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
@@ -362,16 +362,25 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
 
 
 def show(box, args, *, legacy=True):
+    result = show_record(box, args, legacy=legacy)
+    return result if isinstance(result, str) else dump(result)
+
+
+def show_record(box, args, *, legacy=False):
     include_archived = getattr(args, "include_archived", False)
     if getattr(args, "item", None):
-        return dump(read_document(box, args))
+        return read_document(box, args)
     box = at_revision(box, args)
     key = args.id.split("/")[0]
     row = box.records[key]
     focus = args.id if args.id != key else None
     if args.markdown:
         return markdown(row, focus)
-    links = index(box.records.values(), moved=box.moved)
+    links = getattr(box, "snapshot_relations", None)
+    if links is None:
+        links = index(box.records.values(), moved=box.moved)
+        if hasattr(box, "snapshot_log"):
+            box.snapshot_relations = links
     if focus:
         ids = {focus, *(m["previous_id"] for m in box.sections[focus].get("moves", []))}
         histories = [entry for ident in ids for entry in box.records[ident.split("/")[0]].get("history", [])
@@ -390,7 +399,7 @@ def show(box, args, *, legacy=True):
                  guide=next(g for g in box.sections[item["ref"]]["guides"] if g["rev"] == item["guide_rev"]))
             for item in record.get("inputs", []) if "guide_rev" in item and box.records[item["ref"]]["project"] == row["project"]
         ]
-        return dump(dict(record, relations=links[focus]))
+        return dict(record, relations=links[focus])
     record = dict(public_row(row, legacy, include_archived=include_archived), relations=links[key])
     if key[0] in "EA":
         record["markdown"] = record["sections"][0]["markdown"]
@@ -402,7 +411,7 @@ def show(box, args, *, legacy=True):
         record["archived_count"] = root.pop("archived_count")
     if key.startswith("E"):
         record["run_relations"] = {s["key"]: links[s["key"]] for s in record["sections"][1:]}
-    return dump(record)
+    return record
 
 
 def inbox(box, args):

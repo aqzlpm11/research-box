@@ -232,11 +232,11 @@ function orderedExperiments(experiments){
     return direction*(Number(a.id.slice(1))-Number(b.id.slice(1)));
   });
 }
+let lastDirectory;
 function experimentDirectory(experiments){
   if(!experiments.length)return '';
   return '<table class="compact" aria-label="实验目录">'+columnHeaders(['编号','实验'])+'<tbody>'+
-    orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="'+
-      (selected===r.id)+'">'+esc(r.title)+'</a>'+
+    orderedExperiments(experiments).map(r=> '<tr '+(online?.reading.dot(r)||'')+' data-record="'+r.id+'"><td class="mono">'+r.id+'</td><td><a href="'+esc(url(r.id))+'" aria-current="false">'+esc(r.title)+'</a>'+
       (online?.pinButton(r)||'')+
       ($('order').value==='date'?'<small class="summary" title="'+esc(r.display_date||'')+'">'+esc(dateLabel(r))+'</small>':'')+
       (summary(r)?'<small class="summary">'+esc(summary(r))+'</small>':'')+'</td></tr>').join('')+'</tbody></table>';
@@ -267,7 +267,14 @@ function showList(){
     directory=group('已删除的实验',q?searchDirectory(q,parents):experimentDirectory(parents))+
       group('单独删除的运行',searchDirectory(q,orderedExperiments(runs)));
   }else directory=q?searchDirectory(q,only?visible:matches):tab==='A'?assetDirectory(assets):experimentDirectory(visible);
-  $('list').innerHTML=directory||'<p class="muted empty">'+(only?(q?'没有匹配的未阅实验':'当前项目没有未阅实验'):q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
+  // Keep the directory DOM when navigating between otherwise identical rows.
+  const list=$('list');
+  if(!directory||directory!==lastDirectory)list.innerHTML=directory||'<p class="muted empty">'+(only?(q?'没有匹配的未阅实验':'当前项目没有未阅实验'):q?'当前类别没有匹配记录':'当前类别暂无记录')+'</p>';
+  lastDirectory=directory;
+  if(tab==='E'&&!q&&directory){
+    list.querySelector('a[aria-current="true"]')?.setAttribute('aria-current','false');
+    if(selected)list.querySelector('[data-record="'+CSS.escape(selected)+'"] a[aria-current]')?.setAttribute('aria-current','true');
+  }
 }
 function facts(entries){
   return entries.length?'<div class="detail-data"><table class="compact kv"><tbody>'+

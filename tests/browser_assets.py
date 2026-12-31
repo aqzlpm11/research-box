@@ -11,10 +11,9 @@ import uuid
 
 
 def check_order(case, cli, tmp):
-    from src.research_box import commands, service
+    from src.research_box import history
     from src.research_box.reader import reader
-    loaded = service.load()
-    box = loaded[0]
+    box = history.load(collect_previous=False)[0]
     sample = box.records.pop("E001")
     top, run = sample["sections"][:2]
     for index, (key, day) in enumerate([("E010", 1), ("E1000", 3), ("E002", 4), ("E999", 2),
@@ -26,7 +25,7 @@ def check_order(case, cli, tmp):
         box.records[key] = dict(sample, id=key, title="排序 "+key, sections=sections,
                                 updated_at=stamp, deleted=index>4, deleted_at=stamp if index>4 else None)
     shutil.copyfile(Path(__file__).with_name("order.browser.js"), Path(tmp)/"order.js")
-    with patch.object(service, "load", return_value=loaded), patch.object(commands, "load", return_value=loaded):
+    with patch.object(case.harness.server.app.reads, "current", return_value=box):
         cli("goto", f"http://127.0.0.1:{case.harness.port}/#records/E010")
         cli("run-code", "--filename=order.js")
     open_offline(cli, reader(box), "E010")

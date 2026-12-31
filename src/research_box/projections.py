@@ -159,7 +159,10 @@ def inspect_page(box, allow_missing=False, allow_stale=False, storage=None):
     if allow_missing and not path.exists():
         return
     try:
-        content = read(path)
+        raw = path.read_bytes()
+        if allow_stale and raw == getattr(box, "snapshot_page", None):
+            return
+        content = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeError) as exc:
         raise Rejected("STORE_CONFLICT", f"阅读页无法读取：{exc}") from None
     page, delimiter, seal = content.rpartition(PAGE_SEAL)
@@ -174,7 +177,10 @@ def publish(box, before, page, *, changed_only=False):
         if before.get(path) != content or (not changed_only and not path.exists()):
             atomic(path, content)
     if page is not None:
-        atomic(data_dir() / "index.html", page)
+        raw = page.encode("utf-8")
+        atomic(data_dir() / "index.html", raw)
+        if hasattr(box, "snapshot_bypasses"):
+            box.snapshot_page = raw
 
 
 def view_status(box, receipt):

@@ -156,7 +156,10 @@ def reply(box, entry, req, by, now):
     return dict(by=by, text=req["text"].strip(), created_at=now)
 
 
-def change(action, req, *, by="owner"):
+def change(action, req, *, by="owner", snapshot=None):
+    def facts():
+        return snapshot() if snapshot else load(collect_previous=False)[0]
+
     ensure(action in ("add", "remove", "reply") and (by == "owner" or action == "reply" and by == "agent"),
            "INVALID_FIELD", "评论操作无效")
     ensure(isinstance(req, dict), "INVALID_FIELD", "需要评论参数")
@@ -172,17 +175,17 @@ def change(action, req, *, by="owner"):
         now = datetime.now().astimezone().isoformat(timespec="microseconds")
         if action == "add":
             key = f"Q{max((int(k[1:]) for k in entries), default=0)+1:03d}"
-            event = dict(add=add(load()[0], req, key, now))
+            event = dict(add=add(facts(), req, key, now))
         elif action == "reply":
             key = req.get("id")
             ensure(isinstance(key, str), "INVALID_FIELD", "需要评论编号")
-            event = dict(id=key, reply=reply(load()[0], entries.get(key), req, by, now))
+            event = dict(id=key, reply=reply(facts(), entries.get(key), req, by, now))
         else:
             key = req.get("id")
             ensure(set(req) == {"request_id", "id"} and isinstance(key, str) and key in entries,
                    "UNKNOWN_REF", "评论不存在")
             if target := entries[key].get("target"):
-                box = load()[0]
+                box = facts()
                 ref = box.moved.get(target, target)
                 ensure(not deletion(box.records[ref.split("/")[0]], box.sections[ref]),
                        "INVALID_STATE", "记录已删除")

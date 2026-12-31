@@ -61,11 +61,11 @@ def html_mode(req):
         return req or saved
 
 
-def confirm(req):
+def confirm(req, snapshot=None):
     ensure(isinstance(req,dict) and set(req)=={"project","items"} and isinstance(req["items"],list)
            and req["items"],"INVALID_FIELD","请提交所见实验及版本")
     with locked():
-        box = load(collect_previous=False)[0]
+        box = snapshot() if snapshot else load(collect_previous=False)[0]
         ensure(isinstance(req["project"],str) and req["project"] in box.projects,"INVALID_FIELD","请指定当前项目")
         marks = preferences(box)
         results = []

@@ -4,7 +4,9 @@ async page => {
   const check=(ok,msg)=>{if(!ok)throw Error(msg);};
   const errors=[];
   page.on('pageerror',error=>errors.push(String(error)));
-  const report=page.locator('[data-item="3"]');
+  const report=page.locator('details[data-item="3"]');
+  // Aim at the disclosure, clear of the material actions on narrow screens.
+  const toggleReport=host=>host.locator(':scope > summary').click({position:{x:8,y:10}});
   const chart=kind=>report.locator('.chart[data-plugin="'+kind+'"]');
   async function pick(host) {
     const frame=host.locator('..');
@@ -24,7 +26,7 @@ async page => {
   check(!(await resources()).some(url=>url.includes('/api/file')),'collapsed report loaded files');
   check(!(await resources()).some(url=>url.endsWith('/echarts.min.js') || url.endsWith('charts/line.js')),
     'closed report loaded renderer');
-  await report.locator('summary').first().click();
+  await toggleReport(report);
   await chart('line').locator('canvas').waitFor({state:'attached'});
   const samples={
     pie:[{series:'样本数',index:1},'30'],
@@ -160,8 +162,8 @@ async page => {
   check(await point(scatter,{series:'大模型',index:0}),'reset');
   await page.setViewportSize({width:390,height:844});
   check(await point(line,obs),'line narrow');
-  const original=page.locator('[data-item="1"]').first();
-  await original.locator('summary').first().click();
+  const original=page.locator('details[data-item="1"]').first();
+  await toggleReport(original);
   const image=original.locator('.illustration');
   await image.scrollIntoViewIfNeeded();
   const icon=image.locator('..').locator('.question-icon');
@@ -179,17 +181,16 @@ async page => {
   await (await pick(image)).click();
   await dialog.locator('textarea').waitFor();
   await dialog.locator('.dialog-close').click();
-  await original.locator('summary').first().click();
+  await toggleReport(original);
   await matrix.screenshot({path:'matrix-mobile.png'});
   for (const [kind,[anchor]] of Object.entries(samples))
     check(await point(chart(kind),anchor),kind+' narrow');
   check(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),'page overflow');
   check((await resources()).every(url=>new URL(url).origin===new URL(page.url()).origin),'external request');
-  const summary=report.locator('summary').first();
   for(let i=0;i<2;i++){
-    await summary.click();
+    await toggleReport(report);
     await view.waitFor({state:'hidden'});
-    await summary.click();
+    await toggleReport(report);
     await view.waitFor();
     check(await report.locator('canvas').count()===7 && !await tip.isVisible(),'reopen');
   }

@@ -1,6 +1,7 @@
 """Refresh costs should follow changes, not the number of charts."""
 from concurrent.futures import ThreadPoolExecutor
 import gzip
+import json
 import hashlib
 import os
 from unittest.mock import patch
@@ -76,14 +77,116 @@ class Refresh(ServiceFixture):
         self.assertEqual(path.read_bytes(), b"manual")
         path.write_bytes(original)
         page = self.storage / "index.html"
-        page.write_bytes(b"manual")
+        # Same-size and same-mtime damage must not match a previously sealed page.
+        stamp = page.stat()
+        content = page.read_bytes()
+        manual = b"!" + content[1:]
+        page.write_bytes(manual)
+        os.utime(page, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         self.assertEqual(self.send(**req)["view_status"], "stale")
         self.assertEqual(self.send(**req)["view_status"], "stale")
-        self.assertEqual(page.read_bytes(), b"manual")
+        self.assertEqual(page.read_bytes(), manual)
         self.assertEqual(reads.current().sequence, initial.sequence + 1)
+
+    def test_service_reuses_current_facts_only(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# Before")
+        h = self.harness
+        reads = h.server.app.reads
+        first = reads.current()
+        headers = {"Cookie": h.cookie, "Origin": f"http://127.0.0.1:{h.port}"}
+
+        def post(name, **req):
+            status, _, result = h.json_request("POST", "/api/"+name, req, headers)
+            self.assertEqual(status, 200, result)
+            return result
+
+        with patch.object(history, "_replay", wraps=history._replay) as replay:
+            h.tool_ok("describe", {})
+            h.tool_ok("inbox", {})
+            post("owner/pin", target="E001", pinned=True)
+            post("owner/experiments/read", project=self.project, items=[dict(id="E001", rev=1)])
+            post("owner/autocheck/stats")
+            post("owner/autocheck/history")
+            post("submit", op="edit", target="E001", request_id="web", rev=1, changes=dict(markdown="# New"))
+            self.assertEqual(h.request("GET", "/api/data")[0], 200)
+            self.assertEqual(first.records["E001"]["title"], "Before")
+            self.assertEqual(h.tool_ok("show", dict(id="E001"))[0]["title"], "New")
+            self.assertEqual(replay.call_count, 0)
+            for _ in range(2):
+                post("owner/experiments/changes", project=self.project, id="E001", rev=2, read_rev=1)
+            self.assertEqual(replay.call_count, 1)
+            self.send("edit", target="E001", rev=2, changes=dict(title="Next"))
+            result = post("owner/experiments/changes", project=self.project, id="E001", rev=3, read_rev=1)
+            self.assertIn("Before", str(result))
+            self.assertIn("Next", str(result))
+            self.assertEqual(replay.call_count, 1)
+        self.assertEqual(h.tool_ok("show", dict(id="E001", rev=2))[0]["title"], "New")
+        self.assertEqual(reads.current().records, history.load()[0].records)
+
+    def test_relations_follow_verified_snapshot(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# Source")
+        self.send("experiment", project=self.project, markdown="# Destination")
+
+        def incoming():
+            return self.harness.tool_ok("show", dict(id="E002"))[0]["relations"]["incoming"]
+
+        self.assertFalse(incoming())
+        self.send("edit", target="E001", rev=1, changes=dict(markdown="# Source\n\n@E002"))
+        self.assertEqual(incoming()[0]["ref"], "E001")
+        self.send("edit", target="E001", rev=2, changes=dict(markdown="# Source"))
+        self.assertFalse(incoming())
+
+    def test_raw_chunks_recheck_original(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# Data")
+        source = self.workspace / "chunk.txt"
+        source.write_bytes(b"a" * 30000)
+        self.send("attach", target="E001", rev=1, type="document", name="chunk",
+                  location=str(source), save=True)
+        h = self.harness
+        query = dict(id="E001", rev=2, item=1, raw=True)
+        block = h.tool_ok("show", query)[0]
+        path = self.storage / "images" / hashlib.sha256(source.read_bytes()).hexdigest()
+        stamp = path.stat()
+        path.write_bytes(b"b" * 30000)
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertTrue(h.tool_call("show", dict(query, offset=block["next_offset"]))[1])
+        path.write_bytes(source.read_bytes())
+        self.assertEqual(h.tool_ok("show", query)[0], block)
+
+    def test_search_after_report_revision(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# Search")
+        self.send("report", target="E001", rev=1, title="Check", markdown="# Straße")
+        def search(term):
+            return self.harness.tool_ok("list", dict(project=self.project, query=term))[0]["records"]
+        self.assertEqual(search("STRASSE")[0]["match"]["show"]["item"], 1)
+        self.send("report", target="E001", rev=2, item=1, markdown="# Revised")
+        self.assertFalse(search("STRASSE"))
+        self.assertEqual(search("revised")[0]["match"]["show"]["rev"], 3)
+
+    def test_data_compression_checks_preferences(self):
+        self.open_project()
+        self.send("experiment", project=self.project, markdown="# Subject\n\n"+"abc "*1800)
+        h = self.harness
+
+        def data():
+            code, headers, raw = h.request("GET", "/api/data", headers={"Accept-Encoding":"gzip"}, binary=True)
+            self.assertEqual(code, 200)
+            self.assertEqual(dict(headers)["Content-Encoding"], "gzip")
+            return json.loads(gzip.decompress(raw))["records"][0]
+
+        self.assertFalse(data()["pinned"])
+        self.assertFalse(data()["pinned"])
+        headers = {"Cookie": h.cookie, "Origin": f"http://127.0.0.1:{h.port}"}
+        h.json_request("POST", "/api/owner/pin", dict(target="E001", pinned=True), headers)
+        self.assertTrue(data()["pinned"])
 
     def test_snapshot(self):
         fixtures.LineQuestions.prepare_run(self)
+        self.harness.server.app.reads = history.ReadCache()  # cold concurrent requests
         url = "/api/file?id=E001/R1&rev=3&item=1&file=" + fixtures.PATH
 
         def get(path):

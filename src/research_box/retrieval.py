@@ -103,11 +103,17 @@ def excerpt(text, start=0, length=0):
     return ("…" if left else "") + text[left:left + 118] + ("…" if left + 118 < len(text) else "")
 
 
-def first_match(row, section, query, include_archived=False):
+def first_match(row, section, query, include_archived=False, folds=None):
     for name, text, *attachment in search_fields(row, section, include_archived):
         if not text:
             continue
-        folded = text.casefold()
+        if folds is not None and name == "report.markdown":
+            if text not in folds:
+                lowered = text.casefold()
+                folds[text] = text if lowered == text else lowered
+            folded = folds[text]
+        else:
+            folded = text.casefold()
         start = folded.find(query)
         if start >= 0:
             if len(folded) != len(text):
@@ -179,6 +185,7 @@ def list_records(box, args):
         ref = box.moved.get(ref, ref)
         ensure(ref in box.sections and box.records[ref.split("/")[0]]["project"] == project,
                "UNKNOWN_REF", "当前项目中没有该输入", field="input")
+    folds = vars(box).setdefault("snapshot_folds", {}) if args.query and hasattr(box, "snapshot_log") else None
     q = args.query.strip().removeprefix("@").casefold()
     include_archived = getattr(args, "include_archived", False)
     rows = []
@@ -202,7 +209,7 @@ def list_records(box, args):
             if ref and (not actual_run(section) or not any(
                     box.moved.get(i.get("ref"), i.get("ref")) == ref for i in section.get("inputs", []))):
                 continue
-            match = first_match(row, section, q, include_archived) if q else None
+            match = first_match(row, section, q, include_archived, folds) if q else None
             if q and not match:
                 continue
             item = list_item(row, row["sections"][0] if aggregate else section)
