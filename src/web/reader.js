@@ -690,7 +690,16 @@ $('list').onclick=e=>{
   history.pushState({query:$('query').value},'',hit.hash);
   route();
 };
-$('order').onchange=showList;
+const orderKey='research-box.experiment-order';
+const orderSelect=$('order');
+try{
+  const saved=localStorage.getItem(orderKey);
+  if([...orderSelect.options].some(option=>option.value===saved))orderSelect.value=saved;
+}catch{} // Offline files and privacy settings may block browser storage.
+orderSelect.onchange=()=>{
+  try{localStorage.setItem(orderKey,orderSelect.value)}catch{}
+  showList();
+};
 $('asset-types').onclick=e=>{
   const button=e.target.closest('button[data-kind]');
   if(!button)return;

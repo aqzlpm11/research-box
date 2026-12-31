@@ -37,6 +37,16 @@ def main():
             try:
                 run("""
                 await page.getByText('仅看未阅 2').waitFor();
+                const order=page.locator('#order');
+                if(await order.inputValue()!=='recent')throw Error('initial order');
+                for(const [value,first] of [['id-asc','E001'],['id-desc','E002']]){
+                  await order.selectOption(value);
+                  await page.reload();
+                  const row=page.locator('#list tr[data-record]').first();
+                  if(await row.getAttribute('data-record')!==first||await order.inputValue()!==value)
+                    throw Error('lost experiment order '+value);
+                }
+                await order.selectOption('recent');
                 if(await page.locator('.read-tag').count())throw Error('first');
                 await page.getByText('标记已阅',{exact:true}).click();
                 await page.getByText('仅看未阅 1').waitFor();
