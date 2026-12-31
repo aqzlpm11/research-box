@@ -21,7 +21,7 @@ SEARCH_LABELS = {
 }
 
 
-def search_fields(row, section):
+def search_fields(row, section, include_archived=False):
     """Current visible values only. Keep field order consistent with the offline reader."""
     key = section["key"]
     kind = "R" if "/" in key else key[0]
@@ -57,11 +57,14 @@ def search_fields(row, section):
             yield "corrections." + name, entry[name]
     reports = dict(numbered_reports(section))
     for number, report in reports.items():
-        if "markdown" in report:
-            yield "report.markdown", report["markdown"], number, True
+        if "markdown" in report and (include_archived or not report.get("archived")):
+            yield "report.markdown", report["markdown"], number, True, bool(report.get("archived"))
     for number, entry in enumerate(attachments(section), 1):
+        archived = bool(entry.get("archived"))
+        if archived and not include_archived:
+            continue
         for name in ("name", "description", "location", "path"):
-            yield "attachments." + name, entry.get(name, ""), number, number in reports
+            yield "attachments." + name, entry.get(name, ""), number, number in reports, archived
 
 
 def excerpt(text, start=0, length=0):
@@ -71,8 +74,8 @@ def excerpt(text, start=0, length=0):
     return ("…" if left else "") + text[left:left + 118] + ("…" if left + 118 < len(text) else "")
 
 
-def first_match(row, section, query):
-    for name, text, *attachment in search_fields(row, section):
+def first_match(row, section, query, include_archived=False):
+    for name, text, *attachment in search_fields(row, section, include_archived):
         if not text:
             continue
         folded = text.casefold()
@@ -89,11 +92,15 @@ def first_match(row, section, query):
             show = dict(id=section["key"], rev=row["rev"])
             match = dict(field=name, snippet=excerpt(text, start, len(query)), show=show)
             if attachment:
-                number, report = attachment
+                number, report, archived = attachment
                 if report:
                     show["item"] = number
                 else:
                     match["item"] = number
+                if archived:
+                    match["archived"] = True
+                    if not report:
+                        show["include_archived"] = True
             return match
 
 
@@ -144,6 +151,7 @@ def list_records(box, args):
         ensure(ref in box.sections and box.records[ref.split("/")[0]]["project"] == project,
                "UNKNOWN_REF", "当前项目中没有该输入", field="input")
     q = args.query.strip().removeprefix("@").casefold()
+    include_archived = getattr(args, "include_archived", False)
     rows = []
     for row in box.records.values():
         if row["id"][0] not in ("E", "A") or (parent and row["id"] != parent):
@@ -165,7 +173,7 @@ def list_records(box, args):
             if ref and (not actual_run(section) or not any(
                     box.moved.get(i.get("ref"), i.get("ref")) == ref for i in section.get("inputs", []))):
                 continue
-            match = first_match(row, section, q) if q else None
+            match = first_match(row, section, q, include_archived) if q else None
             if q and not match:
                 continue
             item = list_item(row, row["sections"][0] if aggregate else section)

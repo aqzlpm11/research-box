@@ -142,9 +142,12 @@ def compare_section(result,key,old,new,a,b):
             add("new_report" if item in reports else "new_attachment","新增 · "+entry["name"],item=item)
             continue
         prior=old_items[item-1]
-        if prior!=entry:
+        if prior.get("archived") != entry.get("archived"):
+            label = "已归档" if entry.get("archived") else "已恢复"
+            add("archive", label+" · "+entry["name"], item=item)
+        if prior != entry and dict(prior, archived=False) != dict(entry, archived=False):
             def meta(value):
-                return {k:v for k,v in value.items() if k!="file"}
+                return {k:v for k,v in value.items() if k not in ("file","archived")}
             add("attachment","附件更新 · "+entry["name"],item=item,before=meta(prior),after=meta(entry),
                 original="attachment" if prior.get("file") else None)
         if item in reports:

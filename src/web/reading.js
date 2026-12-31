@@ -321,6 +321,10 @@ function node(tag,text,cls){
 }
 const display=value=>typeof value==='string'?value:JSON.stringify(value,null,2);
 function evidence(host,change,base){
+  if(change.kind==='archive'){
+    host.append(node('p',change.label||'归档状态已变化'),node('small','仅归档状态变化，正文和原件仍保留。'));
+    return;
+  }
   const {before,after,fields,original,key,item,path}=change;
   if(before!=null)host.append(node('small','上次已阅 · 第 '+base+' 版'),node('pre',display(before)));
   if(fields)host.append(node('pre',display(fields)));
@@ -382,6 +386,11 @@ function highlight(row,changes,bar,base){
     }
     if(kind==='new_run'||kind==='in')added++;
     else if(run)updated.add(key);
+    if(kind==='archive'){
+      const tag=point(summary||host,label,change,false,'inside',false);
+      tag.destination=host;
+      continue;
+    }
     if(kind==='new_report')reports++;
     if(kind==='markdown'||change.path)rbReader.hydrate(doc);
     if(kind==='markdown'){

@@ -82,6 +82,7 @@ def commit(channel, req, confirm=None, *, source=None, reads=None):
                set(req) == {"op", "project", "items", "request_id"}, "INVALID_FIELD", "旧动作仅支持原样重试")
     skip = False
     if "skip_autocheck" in req:
+        ensure(not _organizing(req), "INVALID_FIELD", "免审编辑不接受跳审参数")
         skip = req.pop("skip_autocheck")
         ensure(type(skip) is bool and channel == "submit" and source != "web.submit",
                "INVALID_FIELD", "skip_autocheck 仅接受 Agent 提交的布尔值")
@@ -136,12 +137,11 @@ def _prepare_files(box, result, event, previous_text):
 
 
 def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, reads):
-    time_only = _time_only(req)
+    organizing = _organizing(req)
     batch = isinstance(attempt, _Batch)
-    pure = time_only or (batch and all(isinstance(item.get("changes"), dict)
-                                      and item["changes"].keys() == {"occurred_at"} for item in req["items"]))
-    time_cache = reads if pure and source == "mcp.submit" else None
-    box, log, _ = time_cache.fork() if time_cache else load(collect_previous=False)
+    pure = organizing or (batch and all(_organizing(item) for item in req["items"]))
+    edit_cache = reads if pure and source == "mcp.submit" else None
+    box, log, _ = edit_cache.fork() if edit_cache else load(collect_previous=False)
     # No-op trash requests still need stable retries after a later restore.
     cache_path = data_dir() / ".noop-receipts.json"
     ensure(not cache_path.is_symlink(), "STORE_CONFLICT", "回执缓存不接受重定向")
@@ -167,7 +167,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
     if not source:
         inspect(before, legacy=legacy)
     if batch:
-        return _edit_many(box, req, log, before, legacy, cache, time_cache, attempt, reviewed is not None)
+        return _edit_many(box, req, log, before, legacy, cache, edit_cache, attempt, reviewed is not None)
     event = dict(v=FORMAT, seq=box.sequence + 1, scoped=True,
                  at=datetime.now().astimezone().isoformat(timespec="microseconds"),
                  channel=channel, request=req)
@@ -175,7 +175,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
         event["source"] = source
     if req.get("op") in ("suggest", "decide"):
         event["tool_only"] = True
-    review = (not time_only and source not in ("web.submit", "web.owner")
+    review = (not organizing and source not in ("web.submit", "web.owner")
               and req["op"] not in ("project", "suggest", "decide"))
     result, prior, blobs = _record_change(box, event, review)
     if result.get("changed") is False:
@@ -203,9 +203,9 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
             attempt.data.update(seq=event["seq"], written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
         result = dict(result, autocheck=event["autocheck"])
         autocheck.clear_retry(data_dir(), key, atomic)
-    if time_cache is not None:
+    if edit_cache is not None:
         box.requests[key] = (deepcopy(req), dict(result))
-    return _publish(box, before, page_conflict, source, result, time_cache, log, raw)
+    return _publish(box, before, page_conflict, source, result, edit_cache, log, raw)
 
 
 def _check_views(box, touched, before, legacy, source):
@@ -244,7 +244,7 @@ def _store(log, events):
     return log, raw
 
 
-def _publish(box, before, page_conflict, source, result, time_cache, log, raw):
+def _publish(box, before, page_conflict, source, result, edit_cache, log, raw):
     try:
         if source:
             publish(box, before, None if page_conflict else reader(box), changed_only=True)
@@ -252,14 +252,15 @@ def _publish(box, before, page_conflict, source, result, time_cache, log, raw):
             publish(box, before, reader(box))
     except (OSError, ValueError):
         return dict(result, view_status="stale")
-    if time_cache is not None:
-        time_cache.committed(box, log, raw)
+    if edit_cache is not None:
+        edit_cache.committed(box, log, raw)
     return dict(result, view_status="stale") if page_conflict else result
 
 
-def _time_only(req):
-    return (req["op"] == "edit" and isinstance(req.get("changes"), dict)
-            and req["changes"].keys() == {"occurred_at"})
+def _organizing(req):
+    changes = req.get("changes")
+    return (req.get("op", "edit") == "edit" and isinstance(changes, dict)
+            and changes.keys() <= {"occurred_at", "attachments"})
 
 
 def _record_change(box, event, review):
@@ -386,7 +387,7 @@ class _Batch:
     def review(self, box, prepared, second):
         issues = []
         for i, (edit, event, result, prior) in enumerate(prepared):
-            if _time_only(edit):
+            if _organizing(edit):
                 continue
             target = edit["target"]
             attempt = self.attempts.setdefault(i, review_log.Attempt())
@@ -437,8 +438,9 @@ def _batch_targets(box, req, batch):
             row = box.records.get(parent)
             ensure(row and row["project"] == project, "UNKNOWN_REF", "本项目找不到该编号")
             box.target(dict(op="edit", target=target, rev=item["rev"]), pattern)
+            if _organizing(item):
+                ensure(index not in batch.skips, "INVALID_FIELD", "免审编辑不接受跳审参数")
             if item["changes"].keys() == {"occurred_at"}:
-                ensure(index not in batch.skips, "INVALID_FIELD", "时间免审项不接受跳审参数")
                 date = item["changes"]["occurred_at"]
                 if date is not None:
                     check_date(short("occurred_at", date))
@@ -473,7 +475,7 @@ def _edit_many(box, req, log, before, legacy, noop, cache, batch, second):
         else:
             event["edit_batch"] = dict(project=req["project"], count=len(req["items"]))
         try:
-            result, prior, files = _record_change(box, event, not _time_only(edit))
+            result, prior, files = _record_change(box, event, not _organizing(edit))
         except Rejected as exc:
             _batch_error([_issue(i, target, exc)])
         prepared.append((edit, event, result, prior))

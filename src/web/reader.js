@@ -139,7 +139,7 @@ function summary(r,s=r.sections[0]){
   const text=(heading||first).trim();
   return text?'摘录 · '+text.slice(0,115)+(text.length>115?'…':''):'';
 }
-function* visibleFields(r,s){
+function* visibleFields(r,s,includeArchived=false){
   const run=s.key.includes('/');
   yield [s.key];
   for(const move of s.moves||[])yield [move.previous_id];
@@ -158,17 +158,20 @@ function* visibleFields(r,s){
     for(const text of [g.applies,g.verify,g.text,g.source])yield [text,{guide:g.rev}];
   }
   for(const c of s.corrections||[])for(const text of [c.statement,c.basis])yield [text];
-  for(const a of s.attachments||[])if(a.markdown)yield [a.markdown,{report:a.item}];
-  for(const [i,a] of (s.attachments||[]).entries()){
-    for(const text of [a.name,a.description,a.location,a.path])yield [text,{report:i+1}];
+  const materials=(s.attachments||[]).filter(a=>includeArchived||!a.archived);
+  for(const a of materials)if(a.markdown)yield [a.markdown,{report:a.item,archived:a.archived}];
+  for(const a of materials){
+    const target={report:a.item,archived:a.archived};
+    for(const text of [a.name,a.description,a.location,a.path])yield [text,target];
   }
 }
 function searchDirectory(q,scope=projectRows()){
   const hits=[];
+  const includeArchived=$('include-archived')?.checked===true;
   for(const r of scope){
     if(!names[r.id[0]]||(trash&&tab!==r.id[0]))continue;
     for(const s of r.sections){
-      for(const [text,options] of visibleFields(r,s)){
+      for(const [text,options] of visibleFields(r,s,includeArchived)){
         if(!text)continue;
         const pos=text.toLowerCase().indexOf(q);
         if(pos===-1)continue;
@@ -183,8 +186,9 @@ function searchDirectory(q,scope=projectRows()){
     (a.s.key.includes('/')?a.s:a.r).updated_at||'')||a.s.key.localeCompare(b.s.key));
   return hits.map(({r,s,options,snippet})=>{
     const run=s.key.includes('/');
-    return '<a class="hit" '+(online?.reading.dot(r)||'')+' data-record="'+s.key+'"'+(options?.report?' data-item="'+options.report+'"':'')+' href="'+esc(url(s.key,options))+'"><small>'+s.key+
-      (run?' · '+esc(r.title):'')+'</small><strong>'+esc(run?s.label.split(' ').slice(1).join(' '):r.title)+
+    const archived=options?.archived===true;
+    return '<a class="hit" '+(online?.reading.dot(r)||'')+(archived?' data-archived="true"':'')+' data-record="'+s.key+'"'+(options?.report?' data-item="'+options.report+'"':'')+' href="'+esc(url(s.key,options))+'"><small>'+s.key+
+      (run?' · '+esc(r.title):'')+(archived?' <em class="archive-badge">已归档</em>':'')+'</small><strong>'+esc(run?s.label.split(' ').slice(1).join(' '):r.title)+
       '</strong><span>摘录 · '+esc(snippet)+'</span></a>';
   }).join('');
 }
@@ -366,8 +370,9 @@ function hydrate(doc){
   const key=doc.dataset.pending;
   const record=byId[key.split('/')[0]];
   const section=record.sections.find(s=>s.key===key);
-  const item=Number(doc.parentElement.dataset.item);
-  const source=item?section.attachments[item-1]:section;
+  const item=Number(doc.closest('[data-item]')?.dataset.item);
+  const source=item?section.attachments.find(a=>a.item===item):section;
+  if(!source)return;
   doc.innerHTML=renderMarkdown(source.markdown,key,!item,
     {id:key,rev:record.rev,item:item||undefined,images:source.images,files:source.files});
   delete doc.dataset.pending;
@@ -419,7 +424,7 @@ function renderSection(s,focus,guideRev,from,historical){
   }
   if(s.attachments?.length){
     text+='<h3>附件 · '+s.attachments.length+' 份</h3>';
-    s.attachments.forEach((a,i)=>{
+    const material=a=>{
       const fields=[];
       const [status,controls]=attachmentView(a,s.key,record.rev);
       if(a.description)fields.push(['说明',renderMarkdown(a.description,run?s.key:from)]);
@@ -431,10 +436,17 @@ function renderSection(s,focus,guideRev,from,historical){
           '<article class="md">'+renderMarkdown(a.markdown,s.key,false,
             {id:s.key,rev:record.rev,item:a.item,images:a.images,files:a.files})+'</article>';
       }
-      text+='<details data-item="'+(i+1)+'" id="'+s.key+'-report-'+(i+1)+'" tabindex="-1"><summary>'+
+      return '<details data-item="'+a.item+'" id="'+s.key+'-report-'+a.item+'" tabindex="-1"><summary>'+
         esc(a.name)+' · '+esc(status)+'</summary>'+facts(fields)+
         article+'</details>'+controls;
-    });
+    };
+    const active=s.attachments.filter(a=>a.archived!==true);
+    const archived=s.attachments.filter(a=>a.archived===true);
+    text+=active.map(material).join('');
+    if(archived.length){
+      text+='<details class="archive-group" data-archive-group="'+esc(s.key)+'" id="'+esc(s.key)+'-archive" tabindex="-1"><summary>已归档（'+
+        archived.length+'）</summary>'+archived.map(material).join('')+'</details>';
+    }
   }
   if(meta.length)text+='<details><summary>详情</summary>'+facts(meta)+'</details>';
   if(!run)return (s.label?'<h2 class="divider">'+esc(s.label)+'</h2>':'')+text;
@@ -658,11 +670,18 @@ function route(){
   online?.questions?.reload();
   const material=focus&&params.has('report')?$(focus+'-report-'+params.get('report')):null;
   if(material){
-    hydrate(material.querySelector('article.md'));
+    for(let el=material.parentElement?.closest('details');el;el=el.parentElement?.closest('details'))el.open=true;
+    hydrate(material.querySelector(':scope > article.md'));
     material.open=true;
+    online?.questions?.schedule();
   }
   const prose=focus&&params.has('body')?$(focus+'-body'):null;
-  if(prose?.tagName==='DETAILS')prose.open=true;
+  if(prose){
+    for(let el=prose.parentElement?.closest('details');el;el=el.parentElement?.closest('details'))el.open=true;
+    hydrate(prose);
+    if(prose.tagName==='DETAILS')prose.open=true;
+    if(prose.matches?.('article.md'))online?.questions?.schedule();
+  }
   const destination=material||prose||(revision?$('guide-'+revision)?.querySelector('summary'):focus?.includes('/')?$(focus):null);
   if(destination){destination.scrollIntoView();destination.focus({preventScroll:true})}
   else{
@@ -683,6 +702,7 @@ $('query').oninput=()=>{
   showList();
   if(!selected&&!trash&&$('detail').querySelector('.empty'))detail();
 };
+$('include-archived').onchange=()=>showList();
 $('list').onclick=e=>{
   const hit=e.target.closest('.hit');
   if(!hit||!plainClick(e))return;

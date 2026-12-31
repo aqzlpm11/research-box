@@ -423,6 +423,35 @@ class AutoCheckTests(ServiceFixture):
                 future.result()
         self.totals(6, 1)
 
+    def test_archive_review_boundary(self):
+        self.send("experiment", project=self.project, markdown="# 实验")
+        self.send("report", target="E001", rev=1, title="原报告", markdown="可追溯")
+        self.send("experiment", project=self.project, markdown="# 对照")
+        self.start = self.count()
+        self.mode("required")
+        self.answer = DENY
+        change = dict(attachments=[dict(item=1, archived=True)], occurred_at="2025-10-10")
+        req = dict(op="edit", request_id="archive", target="E001", rev=2, changes=change)
+        self.submit("INVALID_FIELD", request=req, skip_autocheck=True)
+        self.submit("INVALID_FIELD", request=req, changes=dict(attachments=[dict(item=1, archived=1)]))
+        result = self.submit(request=req)
+        self.assertNotIn("autocheck", result)
+        self.assertEqual(result, self.stdio("submit", req)["structuredContent"])
+        self.assertEqual(self.stdio("show", dict(id="E001"))["structuredContent"]["archived_count"], 1)
+        restore = dict(attachments=[dict(item=1, archived=False)])
+        batch = dict(op="edit", request_id="recover", project=self.project,
+                     items=[dict(target="E001", rev=3, changes=restore)])
+        self.assertNotIn("autocheck", self.submit(request=batch))
+        self.totals(0, 2)
+        self.submit("AUTOCHECK_REJECTED", request=req, request_id="mixed", rev=4,
+                    changes=dict(change, markdown="# 新题"))
+        self.totals(1, 2)
+        edits = [dict(target="E001", rev=4, changes=change),
+                 dict(target="E002", rev=1, changes=dict(title="新对照"))]
+        self.submit("AUTOCHECK_REJECTED", request=batch, request_id="mixed-batch", items=edits)
+        self.totals(2, 2)
+        self.assertEqual(self.harness.tool_ok("show", dict(id="E001"))[0]["rev"], 4)
+
     def test_time_only_edit(self):
         env = self.send("asset", kind="环境", title="本机")
         self.send("experiment", project=self.project, markdown="# 实验")

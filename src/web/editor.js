@@ -365,13 +365,15 @@ function revisions(record, id = record.id, item = null) {
     content.replaceChildren();
     panel.error.textContent = '';
     const change = rbReader.record(versionId.split('/')[0])?.history?.find(x => x.rev === rev);
-    note.textContent = change ? [change.target, change.at, change.source, change.actor].join(' · ') : '';
+    const patches = (change?.attachments || []).map(a => (a.archived ? '归档' : '恢复') + '附件 ' + a.item);
+    note.textContent = change ? [change.target, change.at, change.source, change.actor, ...patches].join(' · ') : '';
     try {
       const params = new URLSearchParams({id:versionId, rev});
       if (item) params.set('item', item);
       const doc = await api('/api/document?' + params);
       if (selected !== select.selectedIndex) return;
-      if (item) note.textContent = doc.title + (doc.location ? ' · ' + doc.location : '');
+      if (item) note.textContent = [doc.title, doc.location, doc.archived ? '已归档' : '',
+        change?.target === versionId ? note.textContent : ''].filter(Boolean).join(' · ');
       if (doc.markdown) content.innerHTML = renderMarkdown(doc.markdown, versionId, false, doc);
       else content.textContent = doc.summary || '该修订仅登记了位置。';
     } catch (error) { if (selected === select.selectedIndex) panel.error.textContent = error.message; }

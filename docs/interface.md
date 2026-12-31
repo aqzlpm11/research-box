@@ -266,9 +266,17 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 {"op":"edit","project":"虚构听评","request_id":"cleanup-01","items":[{"target":"E001","rev":4,"changes":{"title":"长静音识别"}},{"target":"E001/R1","rev":4,"changes":{"occurred_at":null}},{"target":"E002","rev":2,"changes":{"markdown":"# 复测\n\n核对了 10 条样本。","occurred_at":"2026-12-02"}}]}
 ```
 
-只改时间的项免审，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+只改发生时间、材料归档状态或同时整理这两项时免审，不传跳审参数，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
 
-条目按序产生独立的普通编辑历史。上述示例中 E001 最终为第 6 版，E002 为第 3 版。回执含 count、revs 和按完整编号索引的 autocheck，纯时间项省略审查摘要。项目、署名和有序清单绑定同一请求号，不能改序。冲突、同值或错误整批退回，错误下标从 0 开始。各批分别保证原子性。旧账本无需迁移，旧程序可按普通编辑读取历史，整批重试和批前副本恢复须使用支持此动作的版本。
+报告和普通附件可原位归档。先用 `show(id="E001/R1",include_archived=true)` 查完整清单、真实 item 和最新 rev。用 `edit` 的 `changes.attachments` 局部修改，恢复填 `archived:false`，批量 `items` 同理。默认清单以 `archived_count` 提示收起的数量，搜索归档材料给 `list` 加 `include_archived:true`。按原修订和 item 仍可直接取证。归档不移动、不删除、不备份外部文件，Skill 只能走库主专用操作。
+
+```json
+{"op":"edit","request_id":"archive-01","target":"E001/R1","rev":12,"changes":{"attachments":[{"item":1,"archived":true},{"item":2,"archived":true}]}}
+```
+
+每项只能含正整数 item 与布尔值 archived，不能为空数组或重复序号。同一目标多份材料共用一次修订。未指定的材料保持原状，全无变化返回 DUPLICATE。修订归档报告、为归档附件补存文件时仍保持归档。重新登记命中已归档材料时可据错误中的 item 和 archived 恢复显示。恢复只改变显示状态。批次中任一项失败则全部未写入。已归档材料仍参与关系和历史，默认不参与检索。旧程序无法重放含归档编辑的账本。
+
+条目按序产生独立的普通编辑历史。上述示例中 E001 最终为第 6 版，E002 为第 3 版。回执含 count、revs 和按完整编号索引的 autocheck，免审项省略审查摘要。项目、署名和有序清单绑定同一请求号，不能改序。冲突、同值或错误整批退回，错误下标从 0 开始。各批分别保证原子性。旧账本无需迁移，旧程序只能读取其已支持的编辑字段，整批重试和批前副本恢复须使用支持此动作的版本。
 
 ### 5.4 库主与建议接口
 
@@ -348,7 +356,7 @@ WebUI 的项目目录显式指定类别，避免把所有运行铺到首页。�
 
 ### AutoCheck 写入检查（v0.0.12）
 
-只修改 E 或 R 的发生时间时，使用 `edit`，`changes` 仅传 `occurred_at`，清空传 `null`。此操作免模型审查，仍校验权限、时间格式、版本和请求号。只要同时提交其他字段，就按原策略检查。在 Markdown 中改日期也按正文修改处理。
+只修改 E 或 R 的发生时间时，使用 `edit`，`changes` 仅传 `occurred_at`，清空传 `null`。此操作免模型审查，仍校验权限、时间格式、版本和请求号。同时提交归档状态仍免审，混入其他业务字段按原策略检查。在 Markdown 中改日期也按正文修改处理。
 
 `describe.autocheck` 返回档位、策略修订和启用规则。配置见[本机设置](../README.md)。`submit` 的顶层可选字段 `skip_autocheck` 只接受布尔值，不属于 changes。自动检查在程序校验之后、落账之前进行，等待期间释放写锁。模型返回后重新核对权限、修订、策略和导入内容。
 

@@ -140,6 +140,8 @@ export function installQuestions() {
     const area=drawer.open?$('drawer-content'):$('detail');
     if (pickingNow && (!address(pickingNow) || !pickingNow.getClientRects().length)) picking(null);
     for (const doc of area.querySelectorAll('article.md')) {
+      const folded=doc.closest('details[data-item],details[data-archive-group]');
+      if (folded && !folded.open) continue;
       const addr=address(doc);
       if (!addr) continue;
       const items=active.filter(q=>currentTarget(q)===addr.target && q.item===addr.item);

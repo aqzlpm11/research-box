@@ -161,10 +161,19 @@ def page(details, args, source):
     return details
 
 
-def public_section(section, legacy=False, reading=False, manifest=None):
+def public_section(section, legacy=False, reading=False, manifest=None, include_archived=True):
     if manifest is None and (reading or section.get("figures")):
         manifest = partial(report_files.manifest, data_dir(), web=settings.ROOT / "src/web")
-    result = dict(section, attachments=[public_attachment(a, i) for i, a in enumerate(attachments(section), 1)])
+    full = list(enumerate(attachments(section), 1))
+    shown = full if include_archived else [(i, a) for i, a in full if not a.get("archived")]
+    entries = {i: public_attachment(a, i) for i, a in shown}
+    if reading:
+        for number, entry in entries.items():
+            entry["item"] = number  # Web navigation also needs a slot for owner-managed Skills.
+    result = dict(section, attachments=list(entries.values()))
+    archived_count = sum(bool(a.get("archived")) for _, a in full)
+    if archived_count:
+        result["archived_count"] = archived_count
     if result.pop("_input_revs", {}):
         result["inputs"] = registered_inputs(section)
     result.pop("figures", None)
@@ -174,10 +183,13 @@ def public_section(section, legacy=False, reading=False, manifest=None):
     if not legacy:
         result.pop("reports", None)
     elif "reports" in result:
-        result["reports"] = [{k: v for k, v in r.items() if k != "figures"} for r in section["reports"]]
+        result["reports"] = [{k: v for k, v in r.items() if k != "figures"} for r in section["reports"]
+                             if include_archived or not r.get("archived")]
     if section["key"].startswith("E"):
         for number, report in numbered_reports(section):
-            entry = result["attachments"][number - 1]
+            entry = entries.get(number)
+            if entry is None:
+                continue
             entry.update(title=report["title"], saved="markdown" in report)
             if reading and entry["saved"]:
                 entry.update(markdown=report["markdown"], images=manifest(report),
@@ -185,8 +197,9 @@ def public_section(section, legacy=False, reading=False, manifest=None):
     return result
 
 
-def public_row(row, legacy=False, reading=False, manifest=None):
-    result = dict(row, sections=[public_section(s, legacy, reading, manifest) for s in row["sections"] if not s.get("deleted")])
+def public_row(row, legacy=False, reading=False, manifest=None, include_archived=True):
+    result = dict(row, sections=[public_section(s, legacy, reading, manifest, include_archived)
+                                 for s in row["sections"] if not s.get("deleted")])
     if row["id"][0] in "EA":
         for section in result["sections"]:
             section["markdown"] = document(row, section)
@@ -303,6 +316,8 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
         entry = report_at(section, args.item)
         details.update(item=args.item, title=entry["title"], saved="markdown" in entry,
                        summary=entry.get("summary", ""))
+        if entry.get("archived"):
+            details["archived"] = True
         if entry.get("location"):
             details["location"] = entry["location"]
     else:
@@ -343,6 +358,7 @@ def read_document(box, args, *, raw=False, include_attachment=False, download=Fa
 
 
 def show(box, args, *, legacy=True):
+    include_archived = getattr(args, "include_archived", False)
     if getattr(args, "item", None):
         return dump(read_document(box, args))
     box = at_revision(box, args)
@@ -358,7 +374,7 @@ def show(box, args, *, legacy=True):
                      if entry["target"] == ident and "moved_to" not in entry]
         histories.sort(key=lambda h: box.revisions[h["target"].split("/")[0], h["rev"]])
         hidden = deletion(row, box.sections[focus])
-        record = dict(public_section(box.sections[focus], legacy), id=focus, experiment=key,
+        record = dict(public_section(box.sections[focus], legacy, include_archived=include_archived), id=focus, experiment=key,
                       project=row["project"], rev=row["rev"], deleted=bool(hidden),
                       deleted_at=hidden["deleted_at"] if hidden else None, title=box.sections[focus]["label"].partition(" ")[2],
                       history=histories)
@@ -371,12 +387,15 @@ def show(box, args, *, legacy=True):
             for item in record.get("inputs", []) if "guide_rev" in item and box.records[item["ref"]]["project"] == row["project"]
         ]
         return dump(dict(record, relations=links[focus]))
-    record = dict(public_row(row, legacy), relations=links[key])
+    record = dict(public_row(row, legacy, include_archived=include_archived), relations=links[key])
     if key[0] in "EA":
         record["markdown"] = record["sections"][0]["markdown"]
         record["images"] = record["sections"][0].get("images", [])
         record["files"] = record["sections"][0].get("files", [])
-    record["attachments"] = record["sections"][0].pop("attachments")
+    root = record["sections"][0]
+    record["attachments"] = root.pop("attachments")
+    if "archived_count" in root:
+        record["archived_count"] = root.pop("archived_count")
     if key.startswith("E"):
         record["run_relations"] = {s["key"]: links[s["key"]] for s in record["sections"][1:]}
     return dump(record)

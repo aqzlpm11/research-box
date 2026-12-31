@@ -83,7 +83,13 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 {"op":"edit","project":"虚构听评","request_id":"cleanup-01","items":[{"target":"E001","rev":4,"changes":{"title":"长静音识别"}},{"target":"E001/R1","rev":4,"changes":{"occurred_at":null}},{"target":"E002","rev":2,"changes":{"markdown":"# 复测\n\n核对了 10 条样本。","occurred_at":"2026-12-02"}}]}
 ```
 
-只改时间的项免审，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+只改发生时间、材料归档状态或同时整理这两项时免审，不传跳审参数，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+
+报告和普通附件可原位归档。先用 `show(id="E001/R1",include_archived=true)` 查完整清单、真实 item 和最新 rev。用 `edit` 的 `changes.attachments` 局部修改，恢复填 `archived:false`，批量 `items` 同理。默认清单以 `archived_count` 提示收起的数量，搜索归档材料给 `list` 加 `include_archived:true`。按原修订和 item 仍可直接取证。归档不移动、不删除、不备份外部文件，Skill 只能走库主专用操作。
+
+```json
+{"op":"edit","request_id":"archive-01","target":"E001/R1","rev":12,"changes":{"attachments":[{"item":1,"archived":true},{"item":2,"archived":true}]}}
+```
 
 通过 submit 提交。先读当前 markdown 和 rev，合并保留的内容后用 changes.markdown 替换全文。R 使用父 E 的 rev。新动作使用唯一 request_id，超时原样重发，修订冲突重读再合并。view_status=stale 表示已入账，用 show 查证。
 

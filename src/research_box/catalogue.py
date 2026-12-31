@@ -14,13 +14,56 @@ def numbered_reports(section):
         yield report.get("index", i) + 1, report
 
 
+def material_slots(section):
+    # Physical slots in the shared item order. An ordinary attachment may also have type=report.
+    slots = [("attachments", i) for i in range(len(section.get("attachments", [])))]
+    for i, (number, _) in enumerate(numbered_reports(section)):
+        slots.insert(number - 1, ("reports", i))
+    return slots
+
+
 def attachments(section):
-    # Keep old report receipts and Markdown byte-compatible during replay.
-    items = list(section.get("attachments", []))
-    for number, r in numbered_reports(section):
-        items.insert(number - 1, dict(type="report", name=r["title"],
-                                             description=r.get("summary", ""), location=r.get("location", "")))
+    if not section.get("reports"):
+        return list(section.get("attachments", []))
+    items = []
+    for key, index in material_slots(section):
+        entry = section[key][index]
+        if key == "reports":
+            r = entry
+            entry = dict(type="report", name=r["title"], description=r.get("summary", ""),
+                         location=r.get("location", ""))
+            if r.get("archived"):
+                entry["archived"] = True
+        items.append(entry)
     return items
+
+
+def archive_material(section, patches):
+    ensure(isinstance(patches, list) and patches, "INVALID_FIELD", "attachments 需要非空数组")
+    slots = material_slots(section)
+    seen, changed, replacements = set(), [], {}
+    for patch in patches:
+        ensure(isinstance(patch, dict) and set(patch) == {"item", "archived"}
+               and type(patch["archived"]) is bool, "INVALID_FIELD", "每项只需 item 与布尔值 archived")
+        number = patch["item"]
+        positive("item", number)
+        ensure(number <= len(slots) and number not in seen, "INVALID_FIELD", "附件序号越界或重复", item=number)
+        seen.add(number)
+        key, index = slots[number - 1]
+        old = section[key][index]
+        ensure(old.get("type") != "skill", "FORBIDDEN", "Skill 只允许库主通过专用操作管理", item=number)
+        if old.get("archived", False) == patch["archived"]:
+            continue
+        if key not in replacements:
+            replacements[key] = section[key].copy()
+        entry = replacements[key][index] = old.copy()
+        if patch["archived"]:
+            entry["archived"] = True
+        else:
+            entry.pop("archived")
+        changed.append(patch)
+    section.update(replacements)
+    return changed
 
 
 def report_at(section, item):
@@ -53,7 +96,7 @@ def change_report(section, req, who):
     for index, other in enumerate(items, 1):
         if index != number and other["type"] == "report" and not other.get("path"):
             ensure(norm(other["name"]) != norm(title) and (not location or other["location"] != location),
-                   "DUPLICATE", "同一处已有同名或同位置材料", id=req["target"], item=index)
+                   "DUPLICATE", "同一处已有同名或同位置材料", id=req["target"], item=index, archived=other.get("archived", False))
     if creating:
         report.update(summary="", format=2)
         if len(items) != len(reports):
@@ -94,7 +137,7 @@ def change_attachment(section, req):
         if matches:
             i, old = matches[0]
             ensure(len(matches) == 1 and "file" not in old and old["name"] == entry["name"]
-                   and i not in dict(numbered_reports(section)), "DUPLICATE", "该附件已登记", item=i)
+                   and i not in dict(numbered_reports(section)), "DUPLICATE", "该附件已登记", item=i, archived=old.get("archived", False))
             ensure("description" not in entry or entry["description"] == old.get("description"),
                    "INVALID_FIELD", "补存不能更改附件说明，请核对原条目", item=i)
             return i
@@ -103,7 +146,7 @@ def change_attachment(section, req):
             ensure(old != entry, "DUPLICATE", "Skill 未变化", item=i)
         else:
             ensure(any(old.get(k) != entry.get(k) for k in ("type", "location", "path")),
-                   "DUPLICATE", "该附件已登记", id=req["target"], item=i)
+                   "DUPLICATE", "该附件已登记", id=req["target"], item=i, archived=old.get("archived", False))
     if "item" in req:
         extra[number - 1] = entry
     else:
@@ -351,6 +394,9 @@ class Box(LegacyBox):
             ensure(not req.keys() & {"body", "method", "result"}, "INVALID_FIELD", "请改用 markdown")
         rev = row["rev"] + 1
         receipt = dict(id=target, rev=rev)
+        if op == "edit" and "attachments" in req["changes"]:
+            ensure(row["project"], "INVALID_STATE", "请库主先为资产确认项目")
+            ensure(not req["changes"].keys() & {"parent", "parent_rev"}, "INVALID_FIELD", "请单独移动运行")
         if op in ("delete", "restore"):
             deleted = op == "delete"
             receipt["deleted"] = deleted
@@ -387,7 +433,13 @@ class Box(LegacyBox):
             receipt.update(id=new_id, rev=dest["rev"], previous_id=target, previous_parent_rev=rev)
         elif op == "edit":
             old_title, old_section = row["title"], section.copy()
-            self.edit(row, section, req["changes"], at, who)
+            changes = dict(req["changes"])
+            if "attachments" in changes:
+                changed = archive_material(section, changes.pop("attachments"))
+                if changed:
+                    receipt["attachments"] = changed
+            if changes:
+                self.edit(row, section, changes, at, who)
             ensure(old_title != row["title"] or old_section != section or req["changes"].keys() & {"images", "files"},
                    "DUPLICATE", "记录没有变化", id=target)
         elif op == "location":

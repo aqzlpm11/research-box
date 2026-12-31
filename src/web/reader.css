@@ -392,3 +392,12 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 #detail:not(.hide-changes) details:has(>summary[data-read-change=new]){border-left:3px solid #269565}
 .read-tag:focus{outline:2px solid #1872da}
 .reading-evidence pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#search-options{margin:5px 2px;font-size:12px;color:var(--muted)}
+#search-options label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+#search-options input{width:auto;margin:0}
+.archive-group{margin-top:14px;border-left-color:#c7c1b3;border-left-style:dashed}
+.archive-group>summary{font-weight:600;color:var(--muted)}
+.archive-group[open]>summary{margin-bottom:6px}
+.archive-group details{margin:6px 0}
+.archive-badge{display:inline-block;background:#ece7db;color:#665c47;border-radius:9px;padding:0 7px;font-size:11px;line-height:1.7;font-style:normal;vertical-align:middle}
+summary [data-archive-action]{margin-left:10px;font-size:12px;padding:1px 6px;color:var(--muted)}

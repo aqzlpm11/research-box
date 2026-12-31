@@ -17,9 +17,9 @@ SUBMIT_TYPES = ("document", "report", "image", "audio", "script", "other")
 ATTACHMENT_TYPES = (*SUBMIT_TYPES, "skill")
 SKILL_ACTIONS = ("attach_skill", "update_skill", "withdraw_skill")
 EDIT_FIELDS = {
-    "E": ("markdown", "images", "files", "body", "title", "purpose", "handoff", "occurred_at"),
-    "R": ("parent", "parent_rev", "markdown", "images", "files", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
-    "A": ("markdown", "images", "files", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
+    "E": ("attachments", "markdown", "images", "files", "body", "title", "purpose", "handoff", "occurred_at"),
+    "R": ("attachments", "parent", "parent_rev", "markdown", "images", "files", "body", "title", "occurred_at", "actor", "state", "inputs", "method", "result"),
+    "A": ("attachments", "markdown", "images", "files", "body", "title", "kind", "purpose", "version", "origin", "source", "location", "locations"),
 }
 CLEARABLE = ("purpose", "handoff", "method", "result", "version", "occurred_at", "source", "origin", "body")
 SCHEMAS = {

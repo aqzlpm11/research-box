@@ -231,6 +231,41 @@ function assignAsset(record) {
   panel.actions.append(button('取消', () => panel.el.close()), confirm);
 }
 
+function archiveAction(record, section, entry) {
+  if (!record.project || entry.type === 'skill' || !Number.isInteger(entry.item)) return;
+  const host = $(section.key + '-report-' + entry.item);
+  if (!host) return;
+  const archived = entry.archived === true;
+  const label = archived ? '恢复' : '归档';
+  const request_id = crypto.randomUUID();
+  const action = button(label, async () => {
+    if (action.disabled) return;
+    action.disabled = true;
+    action.textContent = archived ? '正在恢复…' : '正在归档…';
+    let submitted = false;
+    try {
+      const result = await api('/api/submit', {
+        op: 'edit', target: section.key, rev: record.rev,
+        changes: {attachments: [{item: entry.item, archived: !archived}]},
+        request_id,
+      });
+      submitted = true;
+      await refresh();
+      if (result.view_status === 'stale') notice('已入账，副本待刷新');
+    } catch (error) {
+      notice(error.message);
+      if (!submitted && action.isConnected) {
+        action.disabled = false;
+        action.textContent = label;
+      } else if (submitted) action.textContent = '已提交，请刷新页面';
+    }
+  });
+  action.dataset.archiveAction = archived ? 'restore' : 'archive';
+  action.dataset.item = String(entry.item);
+  action.setAttribute('aria-label', label + '材料：' + (entry.name || ''));
+  host.querySelector('summary').append(action);
+}
+
 function detail(record) {
   if (rbReader.starter) return;
   const correct = target => ownerForm('correct', target, record.rev, [
@@ -264,7 +299,7 @@ function detail(record) {
     actions.append(button('挂载 Skill', () => editSkill()));
     record.sections[0].attachments.forEach((skill, i) => {
       if (skill.type !== 'skill') return;
-      const item = i + 1;
+      const item = skill.item ?? i + 1;
       const controls = bar();
       controls.append(button('修改 Skill', () => editSkill(skill, item)),
         button('撤下 Skill', () => ownerForm('withdraw_skill', record.id, record.rev, [], {item})));
@@ -306,6 +341,9 @@ function detail(record) {
         button('追加更正', () => correct(section.key)),
         button('移入回收站', () => moveRecord(record, 'delete', record.rev, section.key)));
     }
+  }
+  for (const section of record.sections) {
+    for (const entry of section.attachments || []) archiveAction(record, section, entry);
   }
 }
 

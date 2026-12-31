@@ -306,6 +306,8 @@ def record_revision(box, result, seq, event, old_view=None):
             row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
                 op=req["op"], at=at, source=event.get("source", event["channel"]),
                 actor=req.get("actor", "未署名"), fields=list(user_request(event).get("changes", {}))))
+            if "attachments" in result:
+                row["history"][-1]["attachments"] = result["attachments"]
         if "previous_id" in result:
             old = result["previous_id"]
             source = box.records[old.split("/")[0]]

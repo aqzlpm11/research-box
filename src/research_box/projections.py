@@ -69,13 +69,13 @@ def markdown(row, focus=None, *, legacy=None):
             lines.extend(("", "### 更正 · " + correction["at"], "",
                           "- 更正：" + correction["statement"], "- 依据：" + correction["basis"]))
         for r in s.get("reports", []):
-            lines.extend(("", "### " + r["title"], "", *(["- 摘要：" + r["summary"]] if r.get("summary") else []),
+            lines.extend(("", "### " + ("[已归档] " if r.get("archived") else "") + r["title"], "", *(["- 摘要：" + r["summary"]] if r.get("summary") else []),
                           *(["- 位置：" + (literal(r["location"]) if r.get("format") == FORMAT
                                        else r["location"])] if r.get("location") else []), "- 经手：" + r["who"]))
             if "markdown" in r:
                 lines.extend(("", r["markdown"].replace("\r\n", "\n").replace("\r", "\n")))
         for item in s.get("attachments", []):
-            lines.extend(("", "### " + literal(item["name"]) + " · " + item["type"], ""))
+            lines.extend(("", "### " + ("[已归档] " if item.get("archived") else "") + literal(item["name"]) + " · " + item["type"], ""))
             if "file" in item:
                 lines.append("- 已保存原件，请回工作台查看或下载")
             for key, label in (("description", "说明"), ("location", "位置"), ("path", "子目录")):

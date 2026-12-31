@@ -41,7 +41,8 @@ FILE_HINT = AUDIO_HINT + "新图优先 .chart.json，见 describe.plugins.chart�
 EDIT_HINT = ("单条用 target、rev、changes。批量先确认 describe.actions.submit.edit.items，"
              "同项目用 project 和有序 items，每项仅 target、rev、changes，同父共用批前 rev。"
              "用 list 查标题、occurred_at 和版本。title 只换标题，修改正文先 show，再传含标题的完整 markdown。"
-             "可叠加元数据。纯时间免审，其余逐项审查。整包 128 KiB，不能移动。"
+             "可叠加元数据。changes.attachments 按真实 item 局部归档或恢复材料，每项只需 item 和布尔 archived。"
+             "纯时间或归档免审，其余逐项审查。整包 128 KiB，不能移动。"
              "冲突重读后换号，超时原号原样重试，stale 已入账。仅 can_skip=true 的项可在该项加跳审参数。")
 
 
@@ -69,6 +70,11 @@ def describe(box):
     actions["submit"]["edit"]["parent"] = ("移动 R 到同项目另一 E，changes 同传 parent 和目标 parent_rev，顶层 rev 用当前 E 的版本。"
                                            "按回执 id 继续。show 的 moves 保留历史，撤销时用最新双版本移回原 E。")
     actions["submit"]["edit"]["locations"] = "完整列表，换主位置把该项移到首行。按地址保留历史，name、description 可用 null 清空。"
+    actions["submit"]["edit"]["attachments"] = ("changes.attachments 按当前修订的真实 item 局部更新归档状态。"
+        "数组非空，每项恰好包含正整数 item 与布尔 archived：true 归档，false 原位恢复，禁止反转操作。"
+        "序号不得重复，未列材料原样保留；拒绝空值、越界、额外字段和非布尔值，不能添加、替换、重排或移除材料。"
+        "适用于 E、R 的报告和普通附件及 A 的普通附件；Skill 须走库主专用操作，直接拒绝。"
+        "只改归档或同时整理 occurred_at 免审，不传跳审参数；混入其他编辑照常审查。用 show(id,include_archived=true) 查完整清单，list 同名开关包含归档材料。")
     return dict(version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 audio=dict(formats=audio.MIME, max_bytes=16*1024*1024,
                            markdown="![低音 440 Hz](audio/440.wav)", files={"audio/440.wav":"<获准的本机绝对路径>"},
@@ -83,8 +89,9 @@ def describe(box):
                                  "听音返回 audio 块，不支持时原参数加 raw=true，逐块解码 base64，"
                                  "按 next_offset 续读至 has_more=false。仅取得字节不能声称听过，不上传。"),
                 plugins={name: module.INFO for name, module in report_files.installed(settings.ROOT / "src/web").items()}, questions='受托时用 inbox(kind="comment", project="项目名", needs_reply=true)，按 id 读讨论，按原 rev 核对后用 reply 回复。',
-                show="先读 id 查看 attachments。普通文件带 rev 和 item 取图或分页读文本，raw=true 按字节取原件，按 next_offset 续读。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。",
-                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted"],
+                show="先读 id 查看 attachments，默认只列未归档材料，存在归档时给出 archived_count；加 include_archived=true 看完整清单，归档项标 archived:true，item 始终为真实序号。普通文件带 rev 和 item 取图或分页读文本，raw=true 按字节取原件，按 next_offset 续读。带 item 读报告，带 rev 和 image 相对图名按需读一张原图。指定 id、rev、item 可直接读取该版归档材料，无需再传 include_archived。",
+                listing=dict(scope="多项目时须传 project 或指定 parent。实验、运行和资产均按项目隔离。", parameters=["project", "kind", "parent", "input", "query", "offset", "limit", "deleted", "include_archived"],
+                             include_archived="默认排除已归档报告正文、标题和所有归档附件元数据对命中及摘要的贡献；true 时纳入并保留实际编号、修订与原始 item，命中已归档项标 archived:true。",
                              input="按单个 A 或完整 R 编号筛实际输入，隐含 R。命中后用 match.show 原样读取。",
                              kinds=["E", "R", "A"], parent="完整实验编号，隐含 kind=R",
                              examples=[dict(query="吞掉句首"), dict(parent="E001")]),
@@ -110,6 +117,14 @@ POSITIVE = {"type": "integer", "minimum": 1}
 
 def schema(properties, required=()):
     return dict(type="object", properties=properties, required=list(required), additionalProperties=False)
+
+
+ATTACHMENT_ARCHIVE = dict(
+    type="array", minItems=1,
+    description=("按真实序号局部更新归档状态，每项恰好 item 与布尔 archived（true 归档，false 原位恢复），"
+                 "非空且序号不重复，未列材料保留；不能添加、替换、重排或移除材料，Skill 拒绝。"),
+    items=schema(dict(item=POSITIVE, archived=dict(type="boolean", description="true 归档；false 原位恢复")),
+                 ["item", "archived"]))
 
 
 def location_schema(editing=False):
@@ -138,8 +153,10 @@ def action_schema(channel):
     changes["locations"] = location_schema(editing=True)
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
+    changes["attachments"] = ATTACHMENT_ARCHIVE
     exclusive = {"required": ["location", "locations"]}
-    incompatible = {"anyOf": [exclusive, {"required": ["title", "markdown"]}]}
+    incompatible = {"anyOf": [exclusive, {"required": ["title", "markdown"]},
+                              {"required": ["attachments", "parent"]}]}
     typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": incompatible}
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
@@ -206,14 +223,15 @@ def suggestion_schema():
 
 TOOLS = {
     "describe": ("查看接口、字段、枚举、开放项目与 plugins 支持的可视化插件和格式。示例 {}", schema({})),
-    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。',
+    "list": ('按项目定位 E/R/A。多项目时必填 project 或 parent。list(query="吞掉句首") 直接返回运行，list(parent="E001") 按登记顺序列运行。按 input 筛实际使用，命中后用 match.show 读取。默认不命中已归档报告正文、标题和归档附件元数据，也不让其进入摘要；加 include_archived=true 可查归档材料，命中带 archived:true 并保留真实编号、修订和 item。',
              schema(dict(project=TEXT, kind=dict(type="string", enum=["E", "R", "A"], description="E 按实验汇总，R 只查运行"),
                          input=dict(type="string", pattern=r"^(A[0-9]{3,}|E[0-9]{3,}/R[1-9][0-9]*)$", description="单个实际输入，隐含 R"),
                          parent=dict(type="string", pattern=r"^E[0-9]{3,}$", description="所属实验编号，隐含 R"),
                          query=dict(type="string", description="编号或原文片段，不区分大小写"),
-                         deleted=dict(type="boolean"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
-    "show": ((FILE_HINT + '读原文和图片清单，可带 project 校验归属。item 指定报告或附件。普通文件用 id、rev、item 读图片或 UTF-8 文本（每次 4096 字符），raw=true 分块取 Base64（每次 24 KiB 原始字节）。按 next_offset 续读。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}'),
+                         deleted=dict(type="boolean"), include_archived=dict(type="boolean", description="包含已归档报告及附件参与命中和摘要，默认 false"), offset={"type": "integer", "minimum": 0}, limit=dict(POSITIVE, maximum=200, default=50)))),
+    "show": ((FILE_HINT + '读原文和图片清单，可带 project 校验归属。默认 attachments 只列未归档材料，存在归档时给 archived_count；include_archived=true 返回完整清单，归档项带 archived:true，主记录和嵌套 R 一致，item 固定为真实序号。item 指定报告或附件，直接读取归档材料无需 include_archived。普通文件用 id、rev、item 读图片或 UTF-8 文本（每次 4096 字符），raw=true 分块取 Base64（每次 24 KiB 原始字节）。按 next_offset 续读。带 rev 和 image 读图，file 指定插件数据文件，按点、类别、桶或矩阵行分页，offset 从 0 开始。示例 {"id":"E001/R1"}'),
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, plot=dict(type="integer", minimum=0,description="组合图的子图下标，须带 rev 和 file"), file=dict(type="string",description="随文图表或音频的相对路径。.chart.json 带 rev，plot 可选。"+AUDIO_HINT), raw=dict(type="boolean",description="附件或随文音频按字节分块"),
+                         include_archived=dict(type="boolean", description="包含已归档材料并标出 archived:true；默认只看当前项"),
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.chart.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
                '批量用 edit 的 project 和 items，先查 describe.actions.submit.edit.items。只改标题用 changes.title。'
@@ -280,9 +298,9 @@ def dispatch(name, args, *, snapshot=None, reads=None):
         return describe(box)
     if name == "list":
         return list_records(box, read_args(name, args, dict(project=None, kind=None, query="", offset=0,
-                                                              limit=50, deleted=False)))
+                                                              limit=50, deleted=False, include_archived=False)))
     if name == "show":
-        query = read_args(name, args, dict(rev=None, markdown=False))
+        query = read_args(name, args, dict(rev=None, markdown=False, include_archived=False))
         if args.keys() & {"image", "file", "item"}:
             return read_document(box, query)
         return parse_json(show(box, query, legacy=False))
