@@ -14,6 +14,7 @@ from .validation import Rejected, ensure
 
 PIN_FILE = "pinned-experiments.local.json"
 LOG = "history.jsonl"
+READ_MARKS = "experiment-read.local.json"
 SAMPLES_DISMISSED = ".starter-samples-dismissed"
 FOLDERS = ("projects", "assets", "skills")
 FORMAT = 2
@@ -26,6 +27,35 @@ def dump(value):
 
 def read(path):
     return path.read_text(encoding="utf-8-sig")
+
+
+@contextmanager
+def snapshot_access(path):
+    """Windows cannot replace an open destination. Serialize only byte reads
+    and the final rename across processes, never replay or model calls."""
+    if os.name != "nt" or path.name not in (LOG, READ_MARKS):
+        yield
+        return
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateMutexW
+    create.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    create.restype = ctypes.c_void_p
+    key = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+    handle = ctypes.c_void_p(create(None, False, "Local\\ResearchBox-" + key))
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # WAIT_OBJECT_0 or WAIT_ABANDONED (previous owner exited).
+        if kernel.WaitForSingleObject(handle, 3000) not in (0, 128):
+            raise OSError("等待文件快照超时")
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 @lru_cache(maxsize=8)
@@ -88,7 +118,8 @@ def atomic(path, content):
             f.write(content if isinstance(content, bytes) else content.encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
-        tmp.replace(path)
+        with snapshot_access(path):
+            tmp.replace(path)
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)

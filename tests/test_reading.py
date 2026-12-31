@@ -1,8 +1,10 @@
 """Manual owner checkpoints in a disposable library."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 import rb
-from src.research_box import history
+from src.research_box import history, reading, storage
 from .service_fixture import ServiceFixture
 
 FILE = "experiment-read.local.json"
@@ -27,6 +29,55 @@ class Reading(ServiceFixture):
 
     def changes(self,rev,base=1,status=200):
         return self.post("changes",dict(project=self.project,id="E001",rev=rev,read_rev=base),status)
+
+    def test_diff_during_writer_lock(self):
+        self.mark()
+        self.send("edit", target="E001", rev=1, changes=dict(markdown="# 第二版"))
+        with ThreadPoolExecutor(2) as pool, rb.locked():
+            mark = pool.submit(self.post, "read", dict(
+                project=self.project, items=[dict(id="E001", rev=2)]), 409)
+            write = pool.submit(self.harness.tool_call, "submit", dict(
+                op="experiment", project=self.project, request_id="other", markdown="# 其他"))
+            self.assertTrue(self.changes(2)["changes"])
+            self.assertEqual(mark.result()["error"]["code"], "STORE_CONFLICT")
+            self.assertEqual(write.result()[0]["error"]["code"], "STORE_CONFLICT")
+            self.assertTrue(self.changes(2)["changes"])
+        self.assertEqual(rb.read(self.file),'{"E001":1}')
+
+    def test_checkpoint_race(self):
+        self.mark()
+        self.send("edit", target="E001", rev=1, changes=dict(markdown="# 第二版"))
+        req = dict(project=self.project,id="E001",rev=2,read_rev=1)
+        cache = history.ReadCache()
+        def during_snapshot():
+            box = cache.current()
+            if box.records["E001"]["rev"] == 2:
+                self.send("edit", target="E001", rev=2, changes=dict(markdown="# 第三版"))
+                self.mark(3)
+            return box
+        with self.assertRaises(rb.Rejected) as error:
+            reading.changes(req, during_snapshot)
+        self.assertEqual(error.exception.error["code"], "REV_CONFLICT")
+        self.assertEqual(rb.read(self.file),'{"E001":3}')
+        self.file.write_text('{"E001":99}')
+        self.assertEqual(self.changes(3,1,409)["error"]["code"],"STORE_CONFLICT")
+        self.assertEqual(self.file.read_text(),'{"E001":99}')
+
+    def test_snapshot_allows_atomic_replace(self):
+        self.mark()
+        for path in (self.file, self.storage / rb.LOG):
+            before = path.read_bytes()
+            started = Event()
+            def replace():
+                started.set()
+                rb.atomic(path, before + b"\n")
+            with ThreadPoolExecutor(1) as pool:
+                with storage.snapshot_access(path), path.open("rb") as handle:
+                    writer = pool.submit(replace)
+                    self.assertTrue(started.wait(1))
+                    self.assertEqual(handle.read(), before)
+                writer.result(timeout=4)
+            self.assertEqual(path.read_bytes(), before + b"\n")
 
     def test_preferences(self):
         def snapshot():

@@ -75,8 +75,8 @@ class StdioUpgrade(ServiceFixture):
             f.write("""
 from pathlib import Path
 original_dispatch = dispatch
-def dispatch(name, args):
-    receipt = original_dispatch(name, args)
+def dispatch(name, args, **kwargs):
+    receipt = original_dispatch(name, args, **kwargs)
     if name == "submit":
         with Path("attempts").open("a") as attempts:
             attempts.write("x")

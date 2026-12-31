@@ -328,7 +328,16 @@ class LineQuestions(ServiceFixture):
         self.send("asset", project=self.project, kind="模型", title="产物", origin=self.run_id, location="lab:/model")
         req = dict(op="edit", request_id="move", target=self.run_id, rev=3,
                    changes=dict(parent="E002", parent_rev=2))
-        result = self.tool("submit", **req)
+        before = rb.load()[0]
+        with patch("src.research_box.history.projection", side_effect=AssertionError("recovery only")):
+            result = self.tool("submit", **req)
+        recovered = rb.load()[0]
+        quick = rb.load(collect_previous=False)[0]
+        self.assertEqual(quick.previous_views, {})
+        self.assertEqual(quick.records, recovered.records)
+        self.assertEqual(quick.requests, recovered.requests)
+        for key in ("E001", "E002"):
+            self.assertEqual(recovered.previous_views[key][0], rb.markdown(before.records[key]))
         new = "E002/R2"
         self.assertEqual((result["id"], result["rev"], result["previous_parent_rev"]), (new, 3, 4))
         self.assertEqual(self.stdio("submit", **req), result)

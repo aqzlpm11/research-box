@@ -281,6 +281,176 @@ class AutoCheckTests(ServiceFixture):
             self.reject("INVALID_FIELD", op="run", target="E001", rev=2, title="无环境")
         self.totals(0, 2)
 
+    def prepare_batch(self):
+        env = self.environment()
+        for title in ("原始", "另一个", "未整理"):
+            self.send("experiment", project=self.project, markdown="# "+title+"\n\n保留此文")
+        self.send("run", target="E001", rev=1, markdown="# 基线复测", inputs=[env])
+        example = self.harness.tool_ok("describe", {})[0]["actions"]["submit"]["edit"]["items"]["example"]
+        example["project"] = self.project
+        for item, rev in zip(example["items"], [2, 2, 1, 1]):
+            item["rev"] = rev
+        self.start = self.count()
+        return example
+
+    def test_batch_review(self):
+        req = self.prepare_batch()
+        for key, rev, goal in [("E001", 2, 12), ("E002", 1, 8), ("E003", 1, 4)]:
+            for i in range(rev, goal):
+                self.send("edit", target=key, rev=i, changes=dict(occurred_at=f"2025-01-{i:02d}"))
+        for item, rev in zip(req["items"], (12, 12, 8, 4)):
+            item["rev"] = rev
+        self.start = self.count()
+        self.mode("required")
+        with (patch.object(commands, "publish", wraps=commands.publish) as publish,
+              patch.object(commands, "_store", wraps=commands._store) as store):
+            result = self.submit(request=req)
+            self.assertEqual((store.call_count, publish.call_count), (1, 1))
+        self.assertEqual(result["revs"], {"E001":14,"E002":9,"E003":5})
+        self.assertEqual(list(result["autocheck"]), ["E001","E001/R1","E003"])
+        context = json.loads(self.calls[0]["messages"][-1]["content"])
+        self.assertNotIn("保留此文", str(context))
+        self.assertEqual(context["before"]["title"], "原始")
+        self.assertEqual(context["after"]["title"], req["items"][0]["changes"]["title"])
+        self.assertEqual(result, self.stdio("submit", req)["structuredContent"])
+        self.assertEqual(result, self.submit(request=req))
+        self.totals(3, 4)
+        for rev, changed in ((13, False), (14, True)):
+            run = self.harness.tool_ok("show", dict(id="E001/R1", rev=rev))[0]
+            self.assertEqual("10 条" in run["markdown"], changed)
+        self.assertTrue(all(x["written"] for x in self.post("owner/autocheck/history", {})["items"]))
+
+    def test_batch_override(self):
+        req = self.prepare_batch()
+        self.mode()
+        self.answer = lambda call: DENY if "10 条" in str(call) else ALLOW
+        issue, = self.submit("AUTOCHECK_REJECTED", request=req)["error"]["issues"]
+        self.assertEqual((issue["index"], issue["target"]), (1,"E001/R1"))
+        self.assertTrue(issue["autocheck"]["can_skip"])
+        self.totals(3, 0)
+        path = "owner/autocheck/history"
+        self.assertFalse(any(x["written"] for x in self.post(path, {})["items"]))
+        denied = req["items"][1]
+        denied["skip_autocheck"] = True
+        self.submit("INVALID_FIELD", request=req)
+        denied["override_reason"] = "已注明样本范围"
+        moved = [denied, req["items"][0], *req["items"][2:]]
+        self.submit("AUTOCHECK_REJECTED", request=dict(req, items=moved))
+        self.submit("AUTOCHECK_REJECTED", request=dict(denied, op="edit", request_id=req["request_id"]))
+        self.totals(7, 0)
+        result = self.stdio("submit", req)["structuredContent"]
+        self.assertEqual(result["autocheck"]["E001/R1"]["outcome"], "overridden")
+        self.assertEqual(result["autocheck"]["E001"]["outcome"], "passed")
+        self.totals(9, 4)
+        paired, = [x for x in self.post(path, {})["items"] if x.get("paired")]
+        self.assertEqual(self.post(path, dict(id=paired["id"]))["override_reason"], denied["override_reason"])
+        stats = self.post("owner/autocheck/stats", dict(days=7, project=self.project, op="edit"))
+        rule, = [r for r in stats["versions"] if r["rule"] == "AC03"]
+        self.assertEqual((rule["participated"], rule["triggered"], rule["overridden"]), (9, 3, 1))
+        self.assertNotIn(denied["override_reason"], rb.read(self.base / rb.LOG))
+
+    def test_batch_file_and_unrelated_write(self):
+        req = self.prepare_batch()
+        image = self.workspace / "sample.png"
+        self.fixture_image(image, "blue")
+        req["items"][1]["changes"] = dict(markdown="# 基线复测\n![图](sample.png)",
+                                         images={"sample.png":str(image)})
+        self.mode("required")
+        with ThreadPoolExecutor() as pool:
+            for i in range(2):
+                self.hold.set()
+                self.release.clear()
+                future = pool.submit(service.App().tool, "submit", req)
+                try:
+                    for _ in range(300):
+                        if not self.hold.is_set():
+                            break
+                        self.release.wait(.01)
+                    self.assertFalse(self.hold.is_set())
+                    if not i:
+                        self.fixture_image(image, "red")
+                    else:
+                        self.send("experiment", project=self.project, markdown="# 无关修改")
+                finally:
+                    self.release.set()
+                if not i:
+                    with self.assertRaises(rb.Rejected) as failure:
+                        future.result()
+                    self.assertEqual(failure.exception.error["code"], "AUTOCHECK_CONTEXT_CHANGED")
+                    self.totals(3, 0)
+                else:
+                    self.assertEqual(future.result()["count"], 4)
+        self.totals(7, 5)
+        self.assertEqual(rb.load()[0].records["E004"]["title"], "无关修改")
+
+    def test_batch_required_failure(self):
+        req = self.prepare_batch()
+        self.mode("required")
+        self.answer = DENY
+        issues = self.submit("AUTOCHECK_REJECTED", request=req)["error"]["issues"]
+        self.assertEqual(len(issues), 3)
+        self.assertTrue(all(not i["autocheck"]["can_skip"] for i in issues))
+        self.totals(3, 0)
+        self.status = 429
+        self.submit("AUTOCHECK_UNAVAILABLE", request=req)
+        self.totals(6, 0)
+        self.post("owner/autocheck/fallback", dict(enabled=True))
+        result = self.submit(request=req)
+        self.assertTrue(all(x["outcome"] == "fallback" for x in result["autocheck"].values()))
+        self.totals(9, 4)
+
+    def test_batch_races(self):
+        req = self.prepare_batch()
+        self.mode("required")
+        for i, code in enumerate(("AUTOCHECK_CONTEXT_CHANGED", "REV_CONFLICT")):
+            self.hold.set()
+            self.release.clear()
+            with ThreadPoolExecutor() as pool:
+                future = pool.submit(self.submit, code, request=req)
+                try:
+                    for _ in range(200):
+                        if not self.hold.is_set():
+                            break
+                        self.release.wait(.01)
+                    self.assertFalse(self.hold.is_set())
+                    if not i:
+                        self.mode("advisory")
+                    else:
+                        self.post("submit", dict(op="edit", request_id="parallel", target="E002", rev=1,
+                                                 changes=dict(occurred_at="2026-03-01")))
+                finally:
+                    self.release.set()
+                future.result()
+        self.totals(6, 1)
+
+    def test_time_only_edit(self):
+        env = self.send("asset", kind="环境", title="本机")
+        self.send("experiment", project=self.project, markdown="# 实验")
+        self.send("run", target="E001", rev=1, markdown="# 运行",
+                  inputs=[dict(role="环境", ref=env["id"])])
+        self.mode("required")
+        self.answer = DENY
+        rev = 2
+        for target in ("E001", "E001/R1"):
+            for stamp in ("2026-01-02", None):
+                req = dict(op="edit", request_id=f"time-{rev}", target=target, rev=rev,
+                           changes=dict(occurred_at=stamp))
+                result = self.submit(request=req)
+                self.assertNotIn("autocheck", result)
+                self.assertEqual(result, self.submit(request=req))
+                rev += 1
+                self.assertEqual(result["rev"], rev)
+        self.submit("REV_CONFLICT", request=req, request_id="stale-time")
+        self.submit("INVALID_FIELD", request=req, request_id="bad-time", rev=rev,
+                    changes=dict(occurred_at="2026-02-30"))
+        self.totals(0, 7)
+        for i, fields in enumerate((dict(markdown="# 2026-01-02"),
+                                    dict(occurred_at="2026-01-02", markdown="# 新正文"),
+                                    dict(occurred_at="2026-01-02", state="完成"))):
+            self.submit("AUTOCHECK_REJECTED", request=req, request_id=f"mixed-{i}",
+                        rev=rev, changes=fields)
+        self.totals(3, 7)
+
     def test_t02_allow_replay(self):
         self.mode()
         receipt = self.submit()

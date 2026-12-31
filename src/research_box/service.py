@@ -58,7 +58,7 @@ class App:
         self.lock = Lock()
 
     def tool(self, name, args):
-        return dispatch(name, args)
+        return dispatch(name, args, reads=self.reads)
 
     def preview(self, raw):
         ensure(isinstance(raw, dict) and "actor" not in raw and "request_id" not in raw,
@@ -195,6 +195,8 @@ def parse_message(raw, path):
             if message["method"] != "tools/call" or params["name"] != "submit":
                 raise error
             request = params["arguments"]
+        if request["op"] == "edit" and "items" in request:
+            error = Rejected("INVALID_FIELD", "批量 edit 请求超过 128 KiB，请自行分批")
         if request["op"] != "report" or not isinstance(request["markdown"], str):
             raise error
         text = request.pop("markdown")

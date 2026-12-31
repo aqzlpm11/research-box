@@ -99,13 +99,36 @@ DOCUMENT_FIELDS = {"title", "purpose", "handoff", "body", "method", "result"}
 CREATIONS = {"experiment", "asset", "run"}
 
 
-def document_title(source):
-    lines = [line for line in outside_code(source) if line.strip()]
-    for line in lines:
+def heading(source):
+    for index, line in outside_code(source, numbered=True):
         match = re.match(r"^ {0,3}#\s+(.+?)\s*$", line)
         if match:
-            return re.sub(r"\s+#+$", "", match[1]).strip() or match[1]
+            return index, match.start(1), re.sub(r"\s+#+$", "", match[1]).strip() or match[1]
+    return None
+
+
+def document_title(source):
+    found = heading(source)
+    if found:
+        return found[2]
+    lines = [line for line in outside_code(source) if line.strip()]
     return (lines or source.strip().splitlines())[0].strip()
+
+
+def rename_document(source, title):
+    short("title", title)
+    found = heading(source)
+    if found:
+        index, start, old = found
+        parts = re.split(r"(\r\n|\r|\n)", source)
+        line = parts[2 * index]
+        parts[2 * index] = line[:start] + title + line[start + len(old):]
+        updated = "".join(parts)
+    else:
+        newline = re.search(r"\r\n|\r|\n", source)
+        updated = "# " + title + (newline[0] if newline else "\n") * 2 + source
+    ensure(document_title(updated) == title, "INVALID_FIELD", "标题无法原样保存，请使用单行标题")
+    return updated
 
 
 def document_fields(fields):
@@ -146,19 +169,21 @@ def positive(name, value):
     ensure(type(value) is int and value > 0, "INVALID_FIELD", f"{name} 必须是正整数", field=name)
 
 
-def outside_code(text):
+def outside_code(text, numbered=False):
     fence = None
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for index, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")):
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}[ \t]*", line):
                 fence = None
         elif match := re.match(r"^ {0,3}(\x60{3,}|~{3,})", line):
             fence = match[1]
         elif not line.startswith(("    ", "\t")):
-            yield line
+            yield (index, line) if numbered else line
 
 
 def mentions(text):
+    if "@" not in text:
+        return
     plain = "\n".join(outside_code(text))
     yield from REF.findall(re.sub(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)", "", plain, flags=re.S))
 

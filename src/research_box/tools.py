@@ -22,6 +22,8 @@ def action_metadata(channel):
             actions["rules"] = dict(required=branch["required"], optional=[], kind="rules")
             continue
         op = branch["properties"]["op"]["const"]
+        if op == "edit":
+            branch = branch["oneOf"][0]
         # The suggest tool supplies op when omitted. describe documents the full event.
         required = ["op", *(key for key in branch["required"] if key != "op")]
         optional = [key for key in branch["properties"] if key not in required]
@@ -36,8 +38,22 @@ AUDIO_HINT = ("音频见 describe.audio，正文 ![说明](audio/440.wav) 用 fi
 FILE_HINT = AUDIO_HINT + "新图优先 .chart.json，见 describe.plugins.chart。plots 每项 type 加原字段，可选 sharex。show 带 rev 和 file 看概览，加 plot 从零取子图。HTML 可能自动运行。特殊展示见 describe.plugins.html，正文用 ![图名](figs/name.html)，通过 files 提交，自带 echarts，禁止外链。file 带 rev 分页读取源码。"
 
 
+EDIT_HINT = ("单条用 target、rev、changes。批量先确认 describe.actions.submit.edit.items，"
+             "同项目用 project 和有序 items，每项仅 target、rev、changes，同父共用批前 rev。"
+             "用 list 查标题、occurred_at 和版本。title 只换标题，修改正文先 show，再传含标题的完整 markdown。"
+             "可叠加元数据。纯时间免审，其余逐项审查。整包 128 KiB，不能移动。"
+             "冲突重读后换号，超时原号原样重试，stale 已入账。仅 can_skip=true 的项可在该项加跳审参数。")
+
+
 def describe(box):
     actions = {channel: action_metadata(channel) for channel in ("submit", "suggest")}
+    actions["submit"]["edit"]["items"] = dict(usage=EDIT_HINT, required=["target", "rev", "changes"],
+        example=dict(op="edit", project="虚构听评", request_id="cleanup-01", items=[
+            dict(target="E001", rev=12, changes=dict(title="长静音对句首识别的影响")),
+            dict(target="E001/R1", rev=12, changes=dict(markdown="# 基线复测\n\n本轮只抽听了 10 条样本。")),
+            dict(target="E002", rev=8, changes=dict(occurred_at="2026-12-02")),
+            dict(target="E003", rev=4, changes=dict(markdown="# 降噪复测\n\n样本已整理，结果待核对。",
+                                                 occurred_at="2026-12-03"))]))
     for op in ("experiment", "run", "asset", "update", "edit", "report"):
         actions["submit"][op]["files"] = FILE_HINT + "新标准图格式为 图名.chart.json，键为相对名，值为本机绝对路径。edit 使用 changes.files。"
         actions["submit"][op]["images"] = "新增或替换的相对图名到本机源文件绝对路径的映射。edit 使用 changes.images。"
@@ -123,7 +139,8 @@ def action_schema(channel):
     for field in CLEARABLE:
         changes[field] = {"type": ["string", "null"]}
     exclusive = {"required": ["location", "locations"]}
-    typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": exclusive}
+    incompatible = {"anyOf": [exclusive, {"required": ["title", "markdown"]}]}
+    typed["changes"] = {**schema(changes), "dependentRequired": {"parent": ["parent_rev"], "parent_rev": ["parent"]}, "minProperties": 1, "not": incompatible}
     combined = {}
     for op, (need, may) in SCHEMAS[channel].items():
         props = {name: typed.get(name, TEXT) for name in (*need.split(), *may.split(), "request_id", "actor")}
@@ -159,6 +176,18 @@ def action_schema(channel):
         if op == "location":
             branches[-1]["description"] = "按完整地址追加或更新简称和说明。"
         combined.update(props)
+        if op == "edit":
+            single = branches[-1]
+            local = {k: v for k, v in changes.items() if k not in ("parent", "parent_rev")}
+            entry = {k: props[k] for k in ("target", "rev", "skip_autocheck", "override_reason")}
+            entry["changes"] = {**schema(local), "minProperties": 1, "not": incompatible}
+            item = schema(entry, ["target", "rev", "changes"])
+            item.update(dependentRequired={"override_reason": ["skip_autocheck"]})
+            many = dict(op=props["op"], project=TEXT, request_id=TEXT, actor=TEXT,
+                        items=dict(type="array", minItems=1, items=item, description=EDIT_HINT))
+            branches[-1] = dict(type="object", properties=props | many, description=EDIT_HINT,
+                                oneOf=[single, schema(many, ["op", "project", "request_id", "items"])])
+            combined.update(many)
     if len(branches) > 1:
         combined["op"] = {"type": "string", "enum": list(SCHEMAS[channel])}
         return dict(type="object", properties=combined, oneOf=branches)
@@ -187,6 +216,7 @@ TOOLS = {
              schema(dict(id=TEXT, project=TEXT, rev=POSITIVE, item=POSITIVE, image=TEXT, plot=dict(type="integer", minimum=0,description="组合图的子图下标，须带 rev 和 file"), file=dict(type="string",description="随文图表或音频的相对路径。.chart.json 带 rev，plot 可选。"+AUDIO_HINT), raw=dict(type="boolean",description="附件或随文音频按字节分块"),
                          offset=dict(type="integer", minimum=0), limit=dict(POSITIVE, maximum=1000)), ["id"])),
     "submit": ('E 写研究，R 记运行，A 管资产。' + FILE_HINT + '可视化先查 describe.plugins，按 图名.chart.json 引用，趋势 line、类别 bar、双变量 scatter、矩阵 heatmap、等宽频数 histogram、五数 boxplot、互斥类别构成 pie。用 files 交数据，正文写来源和判断。用 markdown 写文档，编辑用 changes.markdown 替换全文。移动运行用 edit 的 changes.parent 和 parent_rev，按回执新编号继续。'
+               '批量用 edit 的 project 和 items，先查 describe.actions.submit.edit.items。只改标题用 changes.title。'
                '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样加 skip_autocheck=true，明确拒绝须同时提供 override_reason，检查故障可省略。请确认成功回执，无法登记时报告阻塞。'
                'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
@@ -228,7 +258,7 @@ def read_args(name, args, defaults):
     return SimpleNamespace(**(defaults | args))
 
 
-def dispatch(name, args, *, snapshot=None):
+def dispatch(name, args, *, snapshot=None, reads=None):
     ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
     ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
     if name in ("suggest", "inbox") and args.get("kind") == "rules":
@@ -241,7 +271,9 @@ def dispatch(name, args, *, snapshot=None):
     if name in ("submit", "suggest"):
         if name == "suggest":
             args = {"op": "suggest"} | args
-        return commit(name, args, source=f"mcp.{name}")
+        return commit(name, args, source=f"mcp.{name}", reads=reads)
+    if name in ("list", "show") and reads is not None:
+        snapshot = reads.current
     box = snapshot() if snapshot else load()[0]
     if name == "describe":
         read_args(name, args, {})

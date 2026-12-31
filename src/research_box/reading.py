@@ -3,11 +3,10 @@ import re
 from types import SimpleNamespace
 
 from .catalogue import attachments, document, numbered_reports, registered_inputs
-from .history import at_revision, load
-from .storage import atomic, data_dir, dump, locked, read
+from .history import ReadCache, at_revision, load
+from .storage import READ_MARKS as FILE, atomic, data_dir, dump, locked, snapshot_access
 from .validation import Rejected, ensure, parse_json
 
-FILE = "experiment-read.local.json"
 ERROR = "已阅记录异常，请核对数据目录中的 " + FILE + " 和账本版本。原件已保留。"
 
 
@@ -23,17 +22,25 @@ def local_json(name, default, error):
         info = path.lstat()
         if info.st_nlink!=1 or getattr(info,"st_file_attributes",0)&0x400 or not path.is_file():
             raise ValueError
-        return parse_json(read(path))
+        with snapshot_access(path):
+            raw = path.read_bytes()
+        return parse_json(raw.decode("utf-8-sig"))
     except FileNotFoundError:
         return default
     except (OSError,ValueError,RecursionError,RuntimeError):
         raise Rejected("STORE_CONFLICT",error) from None
 
 
-def preferences(box):
+def read_marks():
     marks = local_json(FILE, {}, ERROR)
-    ensure(isinstance(marks,dict) and all(valid(key,rev) and (key,rev) in box.revisions
-                                          for key,rev in marks.items()), "STORE_CONFLICT", ERROR)
+    ensure(isinstance(marks,dict) and all(valid(key,rev) for key,rev in marks.items()), "STORE_CONFLICT", ERROR)
+    return marks
+
+
+def preferences(box, marks=None):
+    if marks is None:
+        marks = read_marks()
+    ensure(all(pair in box.revisions for pair in marks.items()), "STORE_CONFLICT", ERROR)
     return marks
 
 
@@ -58,7 +65,7 @@ def confirm(req):
     ensure(isinstance(req,dict) and set(req)=={"project","items"} and isinstance(req["items"],list)
            and req["items"],"INVALID_FIELD","请提交所见实验及版本")
     with locked():
-        box = load()[0]
+        box = load(collect_previous=False)[0]
         ensure(isinstance(req["project"],str) and req["project"] in box.projects,"INVALID_FIELD","请指定当前项目")
         marks = preferences(box)
         results = []
@@ -151,12 +158,21 @@ def changes(req, snapshot=None):
     ensure(isinstance(req,dict) and set(req)=={"project","id","rev","read_rev"} and valid(req["id"],req["rev"])
            and valid(req["id"],req["read_rev"]),"INVALID_FIELD","请提供当前实验和已阅版本")
     key,base=req["id"],req["read_rev"]
-    with locked():
-        box=snapshot() if snapshot else load()[0]
-        row=box.records.get(key)
-        ensure(row and row["project"]==req["project"],"INVALID_FIELD","实验与项目不匹配")
-        ensure(not row.get("deleted") and row["rev"]==req["rev"] and preferences(box).get(key)==base
-               and base<row["rev"],"REV_CONFLICT","实验或已阅位置有变化，请刷新后查看")
+    snapshot = snapshot or ReadCache().current
+    conflict = "实验或已阅位置有变化，请刷新后查看"
+    # Both files are replaced atomically. Monotonic marks bracketing the ledger
+    # snapshot avoid validating a newer acknowledgement against an older ledger.
+    for _ in range(3):
+        marks = read_marks()
+        box = snapshot()
+        if marks == read_marks():
+            break
+    else:
+        raise Rejected("REV_CONFLICT", conflict)
+    row=box.records.get(key)
+    ensure(row and row["project"]==req["project"],"INVALID_FIELD","实验与项目不匹配")
+    ensure(not row.get("deleted") and row["rev"]==req["rev"] and preferences(box,marks).get(key)==base
+           and base<row["rev"],"REV_CONFLICT",conflict)
     old=at_revision(box,SimpleNamespace(id=key,rev=base)).records[key]
     result=[]
     previous={s["key"]:s for s in old["sections"] if not s.get("deleted")}

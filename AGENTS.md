@@ -37,6 +37,14 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 ## 编辑与恢复
 
+批量编辑先确认 `describe.actions.submit.edit.items` 存在。用 `list` 查同项目 E/R/A 的编号、标题、版本和实际登记的 `occurred_at`，不把 `display_date` 当登记值。只换标题传 `changes.title`，服务端保留正文。改正文先 `show` 读全文，合并后传带标题的 `changes.markdown`，不可再传 title。同一目标只列一次，同父 E/R 都填批前版本。移动 R 单独提交。整包不超过 128 KiB。
+
+```json
+{"op":"edit","project":"虚构听评","request_id":"cleanup-01","items":[{"target":"E001","rev":4,"changes":{"title":"长静音识别"}},{"target":"E001/R1","rev":4,"changes":{"occurred_at":null}},{"target":"E002","rev":2,"changes":{"markdown":"# 复测\n\n核对了 10 条样本。","occurred_at":"2026-12-02"}}]}
+```
+
+只改时间的项免审，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+
 - 补录历史运行可填 `occurred_at`，补录不改 E 的文档。编辑用 `changes` 只传变化的字段。编号、系统时间和历史版本不可改写。
 - 运行放错实验时，先 `show` 当前 R 和目标 E。用 `edit` 带当前 R 的 `rev`，在 `changes` 填 `parent`（同项目目标 E 编号）和 `parent_rev`（目标 E 的 rev）。后续用回执的新编号。撤销时查 `moves`，重读两边最新版本后移回，保留历史。
 - 删除或恢复 E、A、R 前先 `show` 核对对象和最新 rev，再提交 `delete` 或 `restore`。单次运行用完整编号（如 `E001/R2`）及父实验 rev，不能用 E001 代替。删除不停止任务，不操作实体文件。用 `list(project="虚构听评", kind="R", deleted=true)` 查已删除运行，查实验或资产时分别用 E 或 A。父实验已删除时先恢复父实验。详见[编辑与删除](docs/edit-and-delete.md)。

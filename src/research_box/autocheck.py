@@ -568,6 +568,11 @@ def material(req, project, section, prior, document):
     data = dict(op=op, target=req.get("target"), project=project, changes=fields)
     if op in ("experiment", "run", "asset", "update", "edit", "handoff") and not set(changes) <= {"images", "files"}:
         data["after"] = snapshot(section)
+        if op == "edit" and "title" in changes and "title" in prior:
+            data["after"]["title"] = changes["title"]
+            data["after"].pop("markdown", None)
+            if "body" not in changes:
+                data["after"].pop("body_text", None)
         data["before"] = {k: v for k, v in prior.items()
                           if k not in ("markdown", "body_text") and data["after"].get(k) != v}
     return data

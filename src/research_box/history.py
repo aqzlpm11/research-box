@@ -1,4 +1,5 @@
 """Read-only ledger replay and revision lookup."""
+from copy import deepcopy
 import re
 from threading import Lock
 
@@ -7,7 +8,7 @@ from .admission import require
 from .catalogue import Box, attachments, report_at
 from .projections import inspect_page, legacy_view, projection
 from .relations import references
-from .storage import FOLDERS, FORMAT, LOG, check_legacy, checksum, data_dir, read
+from .storage import FOLDERS, FORMAT, LOG, check_legacy, checksum, data_dir, read, snapshot_access
 from .validation import Rejected, ensure, parse_json, short
 
 
@@ -62,15 +63,15 @@ def remember_places(box, key, req, at, changed):
     box.legacy_places[key] = current
 
 
-def load(until=None, *, storage=None, on_bypass=None):
-    """Replay admitted actions. Checksums detect accidental edits, not identity."""
+def load(until=None, *, storage=None, on_bypass=None, collect_previous=True):
+    """Replay all facts. Only recovery needs the previous Markdown projections."""
     log = _read_log(storage)
-    box = _replay(log, until, on_bypass=on_bypass)
+    box = _replay(log, until, on_bypass=on_bypass, collect_previous=collect_previous)
     return box, log, box.checkpoint
 
 
 class ReadCache:
-    """One verified web snapshot per server. Never pass it to a writer or preview."""
+    """One verified read snapshot per server. Writers only mutate private copies."""
     def __init__(self):
         self.lock = Lock()
         self.box = None
@@ -86,11 +87,26 @@ class ReadCache:
                     log = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
                 except UnicodeError as exc:
                     raise Rejected("STORE_CONFLICT", f"无法读取 {LOG}：{exc}") from None
-                box = _replay(log, readonly=True)
+                box = _replay(log, collect_previous=False)
                 box.snapshot_log = log
                 self.box = box
                 self.raw = raw
             return self.box
+
+    def fork(self):
+        """Called under the store lock. No mutable state escapes to the writer."""
+        current = self.current()
+        box = deepcopy(current)
+        log = vars(box).pop("snapshot_log")
+        vars(box).pop("snapshot_links", None)
+        return box, log, box.checkpoint
+
+    def committed(self, box, log, raw):
+        # Ownership transfers after the atomic write. current() always rechecks
+        # the complete file before returning this snapshot.
+        box.snapshot_log = log
+        with self.lock:
+            self.box, self.raw = box, raw
 
 
 def _read_log(storage, *, binary=False):
@@ -101,7 +117,8 @@ def _read_log(storage, *, binary=False):
     try:
         require(not log_path.is_symlink() and log_path.resolve() == log_path, "账本不接受重定向")
         if log_path.exists():
-            log = log_path.read_bytes() if binary else read(log_path)
+            with snapshot_access(log_path):
+                log = log_path.read_bytes() if binary else read(log_path)
         else:
             for name in FOLDERS:
                 folder = base / name
@@ -115,11 +132,84 @@ def _read_log(storage, *, binary=False):
     return log
 
 
-def _replay(log, until=None, *, on_bypass=None, readonly=False):
+def batch_receipt(request, revs, decisions):
+    result = dict(ok=True, request_id=request["request_id"], count=len(request["items"]), revs=revs)
+    if decisions:
+        result["autocheck"] = decisions
+    return result
+
+
+def user_request(event):
+    req = event["request"]
+    if "title_edit" not in event:
+        return req
+    changes = dict(req["changes"])
+    changes.pop("markdown")
+    changes["title"] = event["title_edit"]
+    return dict(req, changes=changes)
+
+
+class _EditBatch:
+    """Rebuild the external request from contiguous, individually replayable edits."""
+    def __init__(self, event):
+        self.legacy = "time_batch" in event
+        self.prefix = "time" if self.legacy else "edit"
+        meta = event[self.prefix + "_batch"]
+        require(set(meta) == {"project", "count"} and type(meta["count"]) is int
+                and meta["count"] > 0, "编辑批次头异常")
+        self.count = meta["count"]
+        req = event["request"]
+        self.request = dict(op="edit_times" if self.legacy else "edit", project=meta["project"],
+                            request_id=req["request_id"], items=[])
+        if "actor" in req:
+            self.request["actor"] = req["actor"]
+        self.targets = set()
+        self.initial = {}
+        self.revs = {}
+        self.decisions = {}
+
+    def add(self, event, row):
+        req = user_request(event)
+        part = self.prefix + ("_part" if self.targets else "_batch")
+        fields = {"v", "seq", "scoped", "at", "channel", "request", "source", "receipt", part}
+        if not self.legacy:
+            fields.update({"document", "autocheck", "title_edit"})
+        require(part in event and set(event) <= fields
+                and event["v"] == 2 and event["scoped"] is True and event["channel"] == "submit"
+                and event["source"] == "mcp.submit"
+                and (not self.targets or event[part] == self.request["request_id"])
+                and req.get("actor") == self.request.get("actor")
+                and req["op"] == "edit" and not req["changes"].keys() & {"parent", "parent_rev", "project"}
+                and row and row["project"] == self.request["project"]
+                and req["target"] not in self.targets, "编辑批次条目异常")
+        self.targets.add(req["target"])
+        rev = self.initial.setdefault(row["id"], row["rev"])
+        item = dict(target=req["target"], rev=rev)
+        if self.legacy:
+            require(set(req) == {"op", "request_id", "target", "rev", "changes"}
+                    and set(req["changes"]) == {"occurred_at"}, "旧时间批次异常")
+            item["occurred_at"] = req["changes"]["occurred_at"]
+        else:
+            item["changes"] = req["changes"]
+        if "autocheck" in event:
+            self.decisions[req["target"]] = event["autocheck"]
+        self.request["items"].append(item)
+
+    def finished(self, box, row):
+        self.revs[row["id"]] = row["rev"]
+        if len(self.targets) == self.count:
+            key = ("mcp.submit", self.request["request_id"])
+            box.requests[key] = self.request, batch_receipt(self.request, self.revs, self.decisions)
+            return True
+        return False
+
+
+def _replay(log, until=None, *, on_bypass=None, collect_previous=True):
     box = Box()
     box.scoped = False
     previous = ""
     format_seen = 1
+    batch = None
     for i, line in enumerate(log.removesuffix("\n").split("\n") if log else (), 1):
         if until is not None and i > until:
             break
@@ -135,8 +225,16 @@ def _replay(log, until=None, *, on_bypass=None, readonly=False):
                 box.scoped = True
             target = req.get("target", "").split("/")[0]
             old = box.records.get(target)
-            old_view = (projection(old), legacy_view(box, old)) if old and not readonly else None
-            if not readonly and req["op"] == "edit" and "parent" in req["changes"]:
+            if "time_batch" in event or "edit_batch" in event:
+                require(batch is None, "编辑批次交错")
+                batch = _EditBatch(event)
+            require(batch is not None or not {"time_part", "edit_part"} & event.keys(), "编辑批次缺少开头")
+            # Only the pre-batch projection could have been on disk at publication.
+            first = not batch or target not in batch.initial
+            if batch:
+                batch.add(event, old)
+            old_view = (projection(old), legacy_view(box, old)) if old and collect_previous and first else None
+            if collect_previous and req["op"] == "edit" and "parent" in req["changes"]:
                 box.previous_views[target] = old_view
                 old_view = (projection(box.records[req["changes"]["parent"]]),)
             if ver == 1:
@@ -169,17 +267,21 @@ def _replay(log, until=None, *, on_bypass=None, readonly=False):
                     apply_attachment(box, result, event)
                 require(result == event["receipt"], "回执不匹配")
                 receipt = dict(result, autocheck=event["autocheck"]) if "autocheck" in event else result
-                box.requests[key] = (req, receipt)
+                box.requests[key] = (user_request(event), receipt)
                 if on_bypass and receipt.get("autocheck", {}).get("outcome") in ("fallback", "overridden"):
                     on_bypass(event)
                 attach_source(box, event, result)
                 if result.get("id", "").startswith("A") and req["op"] in ("asset", "edit", "location"):
                     remember_places(box, result["id"], req, at, changed)
             record_revision(box, result, i, event, old_view)
+            if batch and batch.finished(box, old):
+                batch = None
             previous = digest
             box.checkpoint = digest
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Rejected("STORE_CONFLICT", f"{LOG} 第 {i} 条异常：{exc}") from None
+    if batch and (until is None or box.sequence != until):
+        raise Rejected("STORE_CONFLICT", "编辑批次未完整入账，请核对账本")
     if not box.scoped:
         scope_assets(box.records.values(), box.projects)
         box.scoped = True
@@ -203,7 +305,7 @@ def record_revision(box, result, seq, event, old_view=None):
         if req["op"] in ("edit", "delete", "restore"):
             row.setdefault("history", []).append(dict(rev=result["rev"], target=result["id"],
                 op=req["op"], at=at, source=event.get("source", event["channel"]),
-                actor=req.get("actor", "未署名"), fields=list(req.get("changes", {}))))
+                actor=req.get("actor", "未署名"), fields=list(user_request(event).get("changes", {}))))
         if "previous_id" in result:
             old = result["previous_id"]
             source = box.records[old.split("/")[0]]
@@ -271,7 +373,7 @@ def at_revision(box, args):
         if not hasattr(current, "snapshot_log"):
             box, _, _ = load(until=seq)
         elif current.records[key]["rev"] != args.rev:
-            box = _replay(current.snapshot_log, seq, readonly=True)
+            box = _replay(current.snapshot_log, seq, collect_previous=False)
         # A legacy asset can be assigned by a later reference or owner decision.
         if box is not current:
             for asset, row in box.records.items():
