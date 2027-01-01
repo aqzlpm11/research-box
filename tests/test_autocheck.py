@@ -793,9 +793,13 @@ class AutoCheckTests(ServiceFixture):
             self.assertTrue(facts[0]["player"])
             self.assertEqual(facts[2],dict(path="sample.png",type="image"))
         self.assertEqual(len(self.calls),2)
-        (self.base/"images"/key).write_bytes(b"bad")
+        stored = self.base/"images"/key
+        original = stored.read_bytes()
+        stored.write_bytes(b"bad")
         self.send("edit",target="E001",rev=2,changes=dict(markdown=doc+"\n缺失"))
         self.assertFalse(json.loads(self.calls[-1]["messages"][1]["content"])["media"][0]["player"])
+        # Without FFmpeg the next WAV import shares the exact same content address.
+        stored.write_bytes(original)
         self.send("run",target="E001",rev=3,inputs=[env],occurred_at="未知",markdown="# 测试\n![甲](a.wav) ![乙](b.wav)",
                   files={"a.wav":str(first),"b.wav":str(first)})
         self.send("edit",target="E001/R1",rev=4,changes=dict(files={"b.wav":str(other)}))
@@ -1245,7 +1249,9 @@ class AutoCheckTests(ServiceFixture):
         file = self.base/review_log.FILE
         rb.atomic(file,rb.dump(dict(limit=200,items=rows)))
         snapshot = file.read_bytes()
-        first = self.post(path,{})
+        # Only the first owner read imports the entire 9 MiB legacy snapshot.
+        with patch.object(self.harness,"timeout",30):
+            first = self.post(path,{})
         self.assertEqual(first["migrated"],1005)
         self.assertGreater(first["detail_bytes"],8*1024*1024)
         self.submit("AUTOCHECK_REJECTED",request_id="last",markdown="# 最后一项")

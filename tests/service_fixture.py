@@ -55,11 +55,13 @@ def _check(condition, message):
 class Harness:
     """一个隔离临时库上的 HTTP 客户端。"""
 
+    timeout = 5
+
     def __init__(self, server):
         self.server = server
 
     def request(self, method, path, body=None, headers=None, *, binary=False):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
         try:
             payload = None
             req_headers = {"Connection": "close"}
