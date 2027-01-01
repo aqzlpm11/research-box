@@ -166,7 +166,7 @@ E 的阅读顺序是研究问题、验证方法和当前发现。可用目的写
 
 ### 5.1 接入方式
 
-人通过 WebUI 操作，外部 Agent 通过 MCP 调用。只维护一套业务动作，不为人保留 CLI 产品入口。下表的动作名对应服务能力，WebUI 用按钮和表单调用。MCP 发布前七个工具，`submit` 用 `op` 选择第 5.3 节的动作。工具描述中自带参数结构和一条最小示例。提交校验见第 7 节。
+人通过 WebUI 操作，外部 Agent 通过 MCP 调用。只维护一套业务动作，不为人保留 CLI 产品入口。下表的动作名对应服务能力，WebUI 用按钮和表单调用。MCP 发布前八个工具，`submit` 用 `op` 选择第 5.3 节的动作。工具描述中自带参数结构和一条最小示例。提交校验见第 7 节。
 
 MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `service.py --stdio`，HTTP 使用本机服务的 `/mcp`。两种传输共享工具、请求防重和账本。点左上角 Research Box → 连接 Agent → 完整连接指南打开 `/connect`，可复制话术或下载两种方式的 DSH 配置。Agent 可读取 `/connect.md`。连接文档只代入回环地址和端口。stdio 使用通用的 python 命令，脚本位置由使用者在本机解析。安装和重载由 Harness 完成，通过 `describe` 校验连接。
 
@@ -179,6 +179,7 @@ MCP 同时支持本机 stdio 和 Streamable HTTP。stdio 由 Harness 运行 `ser
 | `suggest` | 外部 Agent | 提交工具改进建议 S 或规则提案 RP，不接受审批状态或权限声明 |
 | `inbox` | WebUI、外部 Agent | 按编号、关键词或状态查建议，便于查重。默认待审和暂缓。指定 kind 可查评论 |
 | `reply` | WebUI、外部 Agent | 只在指定 Q 追加纯文本回复 |
+| `evaluate` | WebUI、外部 Agent | 显式运行合成用例，可对比候选规则，可能计费 |
 | `owner.*` | 库主 WebUI | 项目、说明、历史更正、工具改进建议的决定。MCP 不发布这些动作 |
 
 **项目范围（v0.0.9）**　实验和资产各自归属一个项目，R 继承 E。只有一个开放项目时 `asset` 可省略 `project`。多项目时 `list` 需指定 `project` 或 `parent`，传空字符串仅列待归属资产。按编号读取时可传 `project`，不匹配返回 `UNKNOWN_REF`。标题和位置版本组合在项目内去重，跨项目输入、来源、报告或正文引用会被拒绝。历史混用记录保留原文，关系导航仅展示同项目的记录。旧资产归属规则见[升级说明](../README.md#项目隔离)。
@@ -374,6 +375,127 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
 HTTP 与 stdio 可在同一库接续提交。网页与 MCP 不能共用跳过资格。库主确认操作还受原预览 180 秒的有效期限制，过期后需重新预览。审核建议不会改变规则，库主须在左上角 Research Box → AutoCheck 规则中另行保存策略。旧巡检及 Dream 保持停用。参见[完整请求及回执示例](autocheck.md)。
+
+### AutoCheck 规则测试用例（v0.0.52）
+
+规则测试用例与规则审批分开。测试集不单独打包，每条规则使用引用它的已批准正式用例集合。用例编号 `TC001` 起，修订号 `rev` 从 1 递增，提案编号 `TP001` 起，评测编号 `EV001` 起，均由服务分配。新增、修订、移除和审批只走库主 Web 入口，MCP 只能查看、提议和评测，普通 `submit` 不写测试库。可用能力、三个预期取值与输入示例、版本和费用提示以 `describe.autocheck.tests` 为准。
+
+用例只收可供本库 Agent 阅读、可交给所配置审查模型的虚构或脱敏材料，创建与审批入口会明确提示这一范围。不可使用真实路径、URL、凭据、脚本、伪造系统字段或未知键。`E`、`A` 编号只在当前样例内有效。库主私有审查记录、原始对话、模型配置、真实文件和未开放项目数据不因测试开放。正式清单只公开当前未移除的用例完整内容，旧版和已移除用例凭编号查询。
+
+#### 查看与查询
+
+MCP `inbox(kind="tests", rule_id?, id?, rev?)` 与库主 Web `POST /api/owner/autocheck/tests/read` 读取同一份测试数据，Web 请求体省略 `kind`。不传 `id` 时返回策略版本、列表和计数。`rule_id` 用于过滤，库主管理入口不传 `rule_id` 时查看全部。
+
+| 字段 | 内容 |
+|---|---|
+| `policy_rev` | 当前策略修订 |
+| `rules` | 仅启用规则，每项含 `id、text、enabled、scope?`。省略 `scope` 表示全部范围 |
+| `scope_options` | 九个中文范围选项，供候选规则重置范围使用 |
+| `cases` | 当前未移除的正式用例，含 `id、rev、name、sample、expect、basis` |
+| `proposals` | 提案含 `id、policy_rev、status、case`，`status` 取 `待审、已批准、已拒绝`，`case_id、rev、evaluation_id` 可选 |
+| `evaluations` | 评测摘要含 `id、at、rule_id?、current、policy_rev、calls` |
+| `scores` | 按规则编号给最新正式成绩，每项为 `{id, correct, total}` |
+| `pending` | 待处理数量 |
+
+传 `id` 直接返回 `TC`、`TP` 或 `EV` 对象。`TC` 可带 `rev` 读取旧版，旧版和已移除用例不出现在默认 `cases` 清单。`EV` 只读，按同一编号查看不会重新运行。`current` 仅表示基线和样例仍有效，最新正式成绩以 `scores` 为准。
+
+#### 样例与四字段
+
+提案和临时试跑使用同一个四字段 `case`。`name` 为用例名称，`sample` 为样例动作与材料，`expect` 按规则编号给预期，`basis` 写编辑依据。页面用中文编辑预期，保存值为 `reject`、`allow` 或 `not_applicable`。
+
+| `sample` 字段 | 约定 |
+|---|---|
+| `op` | `experiment、run、asset、edit、update、report` |
+| `target` | 样例内目标 `E001`、`E001/R1` 或 `A001`。新建样例可省略，`run` 填所属 `E001` |
+| `before` | 可选前态，支持文本字段、输入、状态、类型、媒体等 |
+| `changes` | 变更字段，与前态同形，按动作接受对应字段 |
+| `assets` | 可选样例内资产表，如 `{"A001":{"title":"基线模型","kind":"模型","version":"v1"}}` |
+
+文本字段支持 `markdown、title、body、state、purpose、method、result、handoff、kind、version、summary`。`inputs` 为 `[{role, ref?, detail?}]`。`before.markdown` 可与 `changes.title` 并存，只改输入时不必填正文。
+
+媒体只按下列三种形态模拟，`path` 只填 Markdown 引用的相对名，不传真实文件。媒体是模拟材料，不代表服务读取或听过文件。
+
+```json
+{"path":"audio/440.wav","type":"audio","player":true,"source":1}
+{"path":"audio/clip.wav","type":"audio","player":false}
+{"path":"image/frame.png","type":"image"}
+```
+
+`expect` 至少包含一个规则编号，值为 `reject`、`allow` 或 `not_applicable`。临时用例仅随评测快照保存，不进入正式集，正式用例有独立编号、修订和历史。
+
+#### 提案与库主决定
+
+MCP `suggest(kind="tests", request_id, policy_rev, case, case_id?, rev?, evaluation_id?)` 只生成待审提案，不修改正式集。新建议案略 `case_id` 与 `rev`，修订案两者同传并指向当前正式用例及其修订。`evaluation_id` 可选，引用已有评测。MCP `suggest(kind="rules")` 也可再带 `evaluation_id`，规则提案详情返回该编号，只作可核实对比，不增加结论或批准，也不自动阻止保存。
+
+库主通过 `POST /api/owner/autocheck/tests/decide` 处理，请求含 `request_id、policy_rev、action`，返回 `{id, status, ...}`。
+
+| `action` | 同时提供 | 效果 |
+|---|---|---|
+| `save` 直接新增 | 最终四字段 `case` | 新建正式 `TC` |
+| `save` 审批新增提案 | `id` 为 `TP`，最终 `case` | 批准该提案并新建正式 `TC` |
+| `save` 审批修订提案 | `id` 为 `TP`，`case_id` 为 `TC`，`rev` 为当前修订，最终 `case` | 用最终稿更新正式用例并增加修订 |
+| `save` 直接修订 | `case_id` 为 `TC`，`rev` 为当前修订，最终 `case` | 直接更新正式用例并增加修订 |
+| `reject` | `id` 为 `TP` | 拒绝提案，正式集不变 |
+| `remove` | `case_id` 为 `TC`，`rev` 为当前修订 | 移出当前正式集，旧版仍可查 |
+
+策略或用例修订过期时返回 HTTP 409，先重读再决定。过时提案只可拒绝或另起新稿，不强制覆盖。审批界面明确展示最终入库内容，修订逐项展示输入、期望和依据的差异并允许修改。新版获准前，已有正式版继续生效。
+
+#### 评测与对照
+
+MCP `evaluate` 与库主 Web `POST /api/owner/autocheck/tests/evaluate` 使用相同请求字段。下面是最小对照示例，假设 `AC08` 已启用且策略修订为 7。
+
+```json
+{
+  "request_id": "try-title-01",
+  "policy_rev": 7,
+  "rule_id": "AC08",
+  "candidate": {"text": "仅在实验标题变化时提醒。"},
+  "temporary": [{
+    "name": "运行只补输入，实验标题规则不参与",
+    "sample": {
+      "op": "edit",
+      "target": "E001/R1",
+      "before": {"markdown": "# 基线复测", "inputs": [{"role": "环境", "ref": "A001"}]},
+      "changes": {"inputs": [{"role": "环境", "ref": "A001"}, {"role": "模型", "ref": "A002"}]}
+    },
+    "expect": {"AC08": "not_applicable"},
+    "basis": "修改对象是运行，实验标题未变。"
+  }]
+}
+```
+
+只给 `rule_id` 时运行该规则全部正式用例并只汇总对应断言，其他关联断言仍可在行内查看。其他情况必须显式选择 `case_ids`、`temporary` 或二者，`all=true` 独占表示全部正式用例。`candidate` 必须带 `rule_id`，只能改 `text` 或 `scope`，省略字段沿用当前规则，重置范围要传全部九项 `scope_options`。新增规则试跑用 `rule_id="NEW"`、`candidate.text` 和 `temporary`，`expect` 含 `NEW`，没有旧基线。
+
+评测会调用审查模型并可能产生模型费用。运行前向用户展示样例数和至多调用次数并确认费用与上限。每侧每例至多调用一次，临时与正式分别计数。模型和连接沿用库主配置，调用方不能换模型或绕过关停，没有隐式模型调用。服务不自动重试模型请求或后台运行。同一请求号和相同内容超时重试返回原回执并去重，不重复计费，新开运行用新 `request_id`。未收到回执先按原号原内容核实，不循环空试。
+
+评测只读当前候选用例和规则，不写正式账本、策略、正式审查记录、规则统计、强写资格、通过复用或未阅状态。模型只收各侧要评的材料与规则，不接收另一侧结果、预期、依据或答案，两侧分别调用，输出按纯文本处理。基线和候选输入完全相同时只调用一次并标记 `shared`。无适用规则时不调用模型。
+
+评测返回稳定编号，主要字段如下。
+
+| 字段 | 内容 |
+|---|---|
+| `id、at、policy_rev、rule_id?、model、logic、current、calls` | 评测编号、时间、策略修订、适用规则、模型别名、逻辑版本、是否仍有效和调用数 |
+| `rules` | 基线规则列表 |
+| `candidate?` | 候选规则的最终 `{id, text, scope?}` |
+| `groups.formal、groups.temporary` | 正式与临时分组，组内含 `cases、calls、baseline、candidate、rows` |
+| 每行 `case、shared、baseline、candidate、assertions` | 完整用例、是否共用结果、两侧结果和断言对照。正式行保留 `TC` 编号与修订 |
+| 每条断言 `rule_id、expected、before、after、change、counted` | 规则号、预期、前后判断、变化分类和是否计入 |
+| 每侧 `scopes、applied、issues、error?、elapsed_ms、usage` | 变更范围、实际应用规则、问题、可选错误、耗时和用量。`issues` 每项含 `rule_id、field、reason、suggestion`，`usage` 可含 `total_tokens、prompt_tokens、completion_tokens` |
+| 统计 `correct、total、errors、false_positive、false_negative、scope_mismatch` | 正确数、有效分母、执行错误、误判、漏判和范围偏差 |
+
+`before` 与 `after` 取 `reject、allow、not_applicable、error、unavailable` 或 `null`。`change` 取 `改善、退化、其他变化、不变、错误、单侧`。只有两侧都有确定判断的相同断言才参与比较并令 `counted=true`，改善指由错到对，退化指由对到错，单侧不可评单独说明。新规则没有旧基线时只展示试跑，空基线不算改善。
+
+`total` 是有效分母，执行错误不计正确率，也不能当作跳过或通过。预期放过却命中记为 `false_positive` 误判，预期命中却放过记为 `false_negative` 漏判，适用性不同记为 `scope_mismatch` 范围偏差。网络异常、非法输出、未发送规则号、超时和非确定判断只记执行错误，不算正确。
+
+临时和正式分组统计，不能用临时答案覆盖正式编号。子集试跑、临时、陈旧或含错误的评测均明确标识，不覆盖正式成绩。规则提案引用 `evaluation_id` 只作可核实对比，评测不能代替审批，也不自动阻止保存。
+
+#### Web 预览
+
+`POST /api/owner/autocheck/tests/preview` 接收 `sample`，返回含 `context、scopes、applied` 的对象。它用于按动作展示必要字段并核对送审上下文、实际范围和参与规则，不保存用例或评测结果，不调用模型。
+
+#### 存储与升级
+
+正式用例及历史修订、提案和评测快照保存在当前数据目录的 `autocheck-tests.local.json`，不进入正式账本。建议随整个数据目录一起备份。文件缺失按空集处理，损坏时给出提示，不覆盖现场，也不阻断正常审查或写入。旧库升级无需补造样例，已有规则和历史统计不变。
 
 示例请求走 suggest。
 

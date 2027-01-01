@@ -61,6 +61,39 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
+## AutoCheck 规则测试
+
+先查 `describe.autocheck` 和 `inbox(kind="tests", rule_id="AC08")`，按实际策略版本取值。列表可按规则查看启用规则、当前未移除的正式用例、提案、评测和正式成绩。用 `id` 查 `TC`、`TP` 或 `EV` 详情，`TC` 可带 `rev` 回看旧版，旧版和已移除用例不出现在默认清单。`current` 只表示基线和用例仍有效，最新正式成绩以 `scores` 为准，查看已有 `EV` 不会重跑。
+
+临时样例用 `evaluate` 显式运行，只用于试跑或对比，随评测快照保存但不进入正式集，不覆盖正式编号，也不计入正式成绩。正式用例有稳定编号和修订，待审提案不改变正式集。新增或修订用例用 `suggest(kind="tests", request_id, policy_rev, case)`，修订另带当前 `case_id` 和 `rev`。只有库主能在在线工作台保存、批准、拒绝或移除，Agent 不得代批。可将已完成的评测编号作为 `evaluation_id` 附在用例或规则提案中，它只供核实，不替代审批。
+
+运行评测前先向用户说明可能产生模型费用、样例数和最多调用次数，确认后再提交。只给 `rule_id` 时运行该规则全部正式用例并只汇总该规则断言。否则显式传 `case_ids`、`temporary` 或两者，`all=true` 独占表示全部正式用例。`candidate` 必须带 `rule_id`，省略的 `text` 或 `scope` 沿用当前规则，重置范围传全部九项 `scope_options`。试跑新规则用 `rule_id="NEW"`、`candidate.text` 和预期含 `NEW` 的 `temporary`，没有旧基线。评测不改正式记录，不自动循环或后台重试。同号同文超时重试不重复计费，同号异文冲突，有意复测用新请求号。
+
+样例只写公开合成或获准脱敏的虚构材料，禁止真实路径、URL、凭据、脚本、伪造字段和未知键。支持文本字段、输入、媒体模拟和样例内资产目录，不读取真实文件。
+
+以下为完整的临时试跑参数，假设 `AC08` 已启用。先确认费用再调用 `evaluate`。
+
+```json
+{
+  "request_id": "try-title-01",
+  "policy_rev": 7,
+  "rule_id": "AC08",
+  "temporary": [{
+    "name": "运行只补输入，实验标题规则不参与",
+    "sample": {
+      "op": "edit",
+      "target": "E001/R1",
+      "before": {"markdown": "# 基线复测", "inputs": [{"role": "环境", "ref": "A001"}]},
+      "changes": {"inputs": [{"role": "环境", "ref": "A001"}, {"role": "模型", "ref": "A002"}]}
+    },
+    "expect": {"AC08": "not_applicable"},
+    "basis": "修改对象是运行，实验标题未变。"
+  }]
+}
+```
+
+试跑完成后，将上面的四字段对象原样作为 `case`，用新请求号调用 `suggest(kind="tests", request_id="case-title-01", policy_rev=7, case, evaluation_id="EV001")`，假设评测回执为 `EV001`，即可生成待审提案。
+
 新建或补录 R 必填顶层 `occurred_at`（实际开始时刻、日期或「未知」），并在 `inputs` 中引用至少一个本项目的环境资产，例如 `[{"role":"环境","ref":"A003"}]`。先查找环境，尚未登记时先建环境 A。实际启动或尝试失败后再登记 R。计划和排队任务按需写入 E。旧待执行仅作历史计划，转为实际状态时须显式提交完整实际输入。模型、数据、测试集等其他输入可选。替换 `inputs` 时提交完整列表，保留环境。旧运行仍可查阅和修订。
 
 用 `list(project="口语识别", input="A005", query="长静音")` 按实际输入查 R。将 `match.show` 原样传给 `show` 读取命中版本。写入前另查当前编号和最新 rev。

@@ -1,4 +1,5 @@
 import { proposals } from './rule-proposals.js';
+import { createRuleTestEntry, loadTestSummary, openRuleTests } from './rule-tests.js';
 import { reviewHistory, statistics } from './review-log.js';
 import { $, api, button, bar, dialog, control, choice } from './controls.js';
 
@@ -320,6 +321,20 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
   const feedback = document.createElement('small');
   feedback.setAttribute('role','status');
   let saving=false, conflict=false;
+  const testEntries = new Map();
+  let testToken = 0;
+  function applyTestSummary(data) {
+    for (const entry of testEntries.values()) entry.update(data);
+  }
+  async function refreshTests() {
+    const token = ++testToken;
+    try {
+      const data = await loadTestSummary();
+      if (token === testToken) applyTestSummary(data);
+    } catch (error) {
+      if (token === testToken) for (const entry of testEntries.values()) entry.error(error.message);
+    }
+  }
   function policyChanged(rows) {
     return mode.value !== (policy.config_error?'off':policy.mode) || model.value !== policy.model ||
       rows.length !== policy.rules.length || rows.some((row,i) => {
@@ -459,6 +474,15 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
       else if (rule.scope) read.scope = [...scopes];
       return read;
     };
+    if (rule.id) {
+      const entry = createRuleTestEntry(rule.id, () => openRuleTests({
+        ruleId: rule.id,
+        getDraft: () => row.readRule(),
+        onSummaryChange: data => { testToken++; applyTestSummary(data); },
+      }));
+      cell.append(entry.el);
+      testEntries.set(rule.id, entry);
+    }
     if (!rule.id) {
       recount();
       text.focus();
@@ -486,14 +510,17 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     mode.onchange();
     selectModel();
     fallback.checked=saved.fallback_enabled;
+    testEntries.clear();
     list.replaceChildren();
     saved.rules.forEach(add);
     stats.refresh();
     $('policy-mode')?.refresh?.(saved);
     recount();
+    refreshTests();
   }
   proposals(form,()=>saving||conflict||policyChanged(rules())||fallback.checked!==policy.fallback_enabled,
     async()=>{const saved=await readPolicy();displayPolicy(saved);return saved;},openProposals);
+  refreshTests();
   async function compare() {
     const current = await readPolicy();
     const comparison = document.createElement('pre');

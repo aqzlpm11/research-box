@@ -1,5 +1,6 @@
 import {api, bar, button} from './controls.js';
 import {textEdits} from './reading.js';
+import {openRuleTests} from './rule-tests.js';
 
 const post=(action,body)=>api('/api/owner/autocheck/proposals/'+action,body);
 const read=body=>post('read',body);
@@ -189,6 +190,16 @@ export function proposals(form,dirty,reload,open){
       const key=add(body,'small','','rule-key');
       add(key,'del','删除');
       add(key,'ins','新增');
+      if(item.evaluation_id){
+        body.append(button('查看评测 '+item.evaluation_id,()=>{
+          const alternatives=item.changes.map((change,i)=>({
+            ruleId:change.id||'NEW',
+            candidate:{text:pending?rows[i].text.value:(item.results[i]?.text||change.text)}
+          }));
+          openRuleTests({ruleId:alternatives[0].ruleId,evaluationId:item.evaluation_id,
+            expectedCandidates:alternatives,referenceLabel:'规则提案 '+id+' 的当前文字'});
+        }));
+      }
       if(pending)toolbar.append(button('全选可用项',()=>{
         for(const row of rows)row.check.checked=!row.check.disabled;
         recount();
@@ -219,6 +230,11 @@ export function proposals(form,dirty,reload,open){
         text.oninput=refresh;
         const edit=button('修改文字',()=>{text.hidden=false;refresh();text.focus();});
         block.append(edit);
+        if(!change.blocked)block.append(button('试跑此建议',()=>{
+          const currentText=text.hidden?change.text:text.value;
+          const candidate=Object.assign({text:currentText},change.scope?{scope:change.scope}:{});
+          openRuleTests({ruleId:change.id||'NEW',candidate,candidateOrigin:'来自待审规则提案 '+id});
+        }));
         rows.push({check,text,edit,change,refresh});
         check.onchange=recount;
       }

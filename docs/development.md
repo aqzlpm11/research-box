@@ -17,6 +17,7 @@
 | E、R、A 字段、状态与引用 | `validation.py`、`catalogue.py`、`relations.py` | 规则在服务端定义。界面提示和 MCP 说明与它对齐 |
 | 提交、重试、审查 | `commands.py`、`autocheck.py` | 正式记录统一经过 commit。重放已成功请求不再调用模型 |
 | 规则提案 | `rule_proposals.py`、`rule-proposals.js` | 提案独立保存。库主审批和手动保存共用策略校验。锁内先核对中断决定，再改策略 |
+| 规则测试用例与评测 | `rule_tests.py`、`rule-tests.js` | 正式用例版本、提案、库主决定和评测快照保存在本机数据目录的 `autocheck-tests.local.json`。评测复用审查的范围、上下文和模型路径，不写正式账本、策略、审查记录或统计。`tools.py`、`service.py` 保持薄入口，`autocheck.js`、`rule-proposals.js` 和 `rule-tests.js` 只做对应界面接入，不覆盖未保存的规则草稿。管理动作仅走库主路由，MCP 与 Web 共用核心服务 |
 | 审查记录 | `review_log.py`、`review_store.py`、`review-log.js` | SQLite 连接、建表、迁移和增量汇总归 review_store，审查语义、核账和筛选归 review_log。仅库主可见。诊断失败不影响入账，放行用已校验事件补齐 |
 | 文件、旧账本、生成副本 | `storage.py`、`history.py`、`projections.py`、`report_files.py` | 已入账事实优先。历史读取不访问导入源，副本冲突不覆盖 |
 | 库主已阅 | `reading.py`、`reading.js` | 本机偏好锁内单调合并，只比较已阅与当前版本，沿用 Markdown 分块 |
@@ -48,6 +49,6 @@
 
 ## 本机验证
 
-在仓库根目录使用临时用户目录运行 `python -X utf8 -B -m unittest discover`。其中 `tests/test_architecture.py` 用 AST 检查反向依赖。前端运行 `node --test tests/test_markdown.js tests/test_line.js`，语法检查范围见 CI。改音频时运行 `python -B -m tests.browser_audio`，本机有 FFmpeg 时同时生成压缩格式样本。改图表时另用已安装的 Playwright CLI 和 Chrome 运行 `python -B -m tests.browser_charts`。改运行输入或资产抽屉时运行 `python -B -m tests.browser_assets`。改策略保存或审查记录时运行 `python -B -m tests.browser_autocheck`。浏览器测试使用临时库，不需要启动日常服务。
+在仓库根目录使用临时用户目录运行 `python -X utf8 -B -m unittest discover`。其中 `tests/test_architecture.py` 用 AST 检查反向依赖。前端运行 `node --test tests/test_markdown.js tests/test_line.js`，语法检查范围见 CI。改规则用例时设置专用测试浏览器目录 `RB_TEST_CHROME_PROFILE` 并运行 `python -B -m tests.browser_rule_tests`。改音频时运行 `python -B -m tests.browser_audio`，本机有 FFmpeg 时同时生成压缩格式样本。改图表时另用已安装的 Playwright CLI 和 Chrome 运行 `python -B -m tests.browser_charts`。改运行输入或资产抽屉时运行 `python -B -m tests.browser_assets`。改策略保存或审查记录时运行 `python -B -m tests.browser_autocheck`。浏览器测试使用临时库，不需要启动日常服务。
 
 在线工作台通过 `web.js` 装配，控件从 `controls.js` 导入。新增普通模块须在服务白名单登记。图表类型通过后端名单自动发现。离线页只内嵌阅读器和固定依赖，改模板时保留原始快照数据声明及签章检查。

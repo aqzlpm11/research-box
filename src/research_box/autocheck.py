@@ -628,7 +628,11 @@ def media_facts(base, figures, blobs):
     return facts
 
 
-def material(req, project, section, prior, document, scopes, base, blobs, figures):
+def applicable(policy, scopes):
+    return [r for r in policy["rules"] if r["enabled"] and scopes.intersection(r.get("scope",SCOPES))]
+
+
+def material(req, project, section, prior, document, scopes, base, blobs, figures, *, simulated=None):
     op = req["op"]
     changes = req.get("changes", req)
     fields = {k: v for k, v in changes.items()
@@ -660,11 +664,11 @@ def material(req, project, section, prior, document, scopes, base, blobs, figure
         data["changes"] = {"inputs":section["inputs"]}
         data["before"] = {"inputs":prior.get("inputs",[])}
     if figures and op in ("experiment","asset","run","edit","update","report"):
-        data["media"] = media_facts(base, figures, blobs)
+        data["media"] = simulated if simulated is not None else media_facts(base, figures, blobs)
         data["媒体说明"] = ("按相对路径对应正文位置。player=true 表示有独立播放器入口，不代表已试听。"
                         "同一 source 仅表示同一音源，可提示核实，不能据此断定拼接。")
         if fields.keys() & {"files","images"} and "markdown" not in fields:
-            doc = report_at(section, req["item"]) if op=="report" else section
+            doc = report_at(section, req["item"]) if op=="report" and simulated is None else section
             data["原文背景"] = doc.get("markdown","")
     return data
 
@@ -770,7 +774,7 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
     after = snapshot(section)
     after["title"] = section["label"].partition(" ")[2] if "/" in name else top["title"]
     scopes = changed_scopes(req,section,prior,after)
-    rules = [r for r in policy["rules"] if r["enabled"] and scopes.intersection(r.get("scope",SCOPES))]
+    rules = applicable(policy, scopes)
     if not rules and reviewed is None:
         return summary
     config = models(base).get(policy["model"])

@@ -28,6 +28,10 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 要提议具体通用规则，先读 `describe.autocheck` 和 `inbox(kind="rules", query="AC03")`。用 `suggest(kind="rules", request_id="rule-01", policy_rev=7, reason="避免误判抽样", changes=[{"id":"AC03","text":"仅在样本结论被推及全量时提醒。"}])`，替换为实际版本和启用编号，新增时省略 id。只写脱敏理由和通用文字。用 `inbox(kind="rules", id="RP001")` 查处理结果。提交仅待审，不自动重提，不代表科研记录获准。
 
+规则测试用例用 `inbox(kind="tests", rule_id="AC08")` 查看启用规则、正式用例、提案、评测和正式成绩，用 `id` 查 `TC`、`TP` 或 `EV` 详情，`TC` 可带 `rev` 回看旧版。临时试跑或对比用 `evaluate`，先向用户说明可能产生的模型费用、样例数和最多调用次数，确认后再运行。新规则试跑用 `rule_id="NEW"`、`candidate.text` 和预期含 `NEW` 的 `temporary`。临时用例随评测快照保存，不进正式集，不计正式成绩，不覆盖正式编号。
+
+提用例建议用 `suggest(kind="tests", request_id, policy_rev, case)`，修订另带当前 `case_id` 和 `rev`，可在用例或规则提案中附已完成的 `evaluation_id` 供核实。新动作使用新请求号，超时用原号和原内容重试，有意复测也换新号。保存、批准、拒绝和移除只由库主在在线工作台操作。样例只写公开合成或获准脱敏的虚构材料，禁止真实路径、URL、凭据、脚本和未知键。
+
 ## 做实验
 
 4. **开始前**，由一个 Agent 负责提交，其他协作者将事实交给它。先查重并重读 E。实际启动或尝试失败后再登记 R。计划和排队任务按需写入 E。旧待执行仅作历史计划，转为实际状态时须显式提交完整实际输入。

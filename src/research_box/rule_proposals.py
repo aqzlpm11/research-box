@@ -3,7 +3,7 @@ from datetime import datetime
 import hashlib
 import re
 
-from . import autocheck as ac
+from . import autocheck as ac, rule_tests
 from .storage import atomic
 from .validation import Rejected, ensure, parse_json, positive, short
 
@@ -76,7 +76,7 @@ def suggest(base, req):
         if row["request"]["request_id"] == token:
             ensure(digest(req) == digest(row["request"]), "REQUEST_CONFLICT", "请求号已用于不同提案")
             return row["receipt"]
-    ensure(set(req) == {"kind", "request_id", "policy_rev", "reason", "changes"} and req["kind"] == "rules"
+    ensure(set(req) - {"evaluation_id"} == {"kind", "request_id", "policy_rev", "reason", "changes"} and req["kind"] == "rules"
            and valid(req["reason"]) and isinstance(req["changes"], list) and 1 <= len(req["changes"]) <= 100,
            "INVALID_FIELD", "请提交规则提案、1–2000 字理由和 1–100 项变更")
     policy = ac.policy_at(base)
@@ -96,6 +96,12 @@ def suggest(base, req):
         error = issue(change, originals[-1], policy)
         ensure(not error and text not in texts, "INVALID_FIELD", f"第 {i} 项：{error or '重复文字'}")
         texts.add(text)
+    if "evaluation_id" in req:
+        result = rule_tests.get(rule_tests.load(base)["evaluations"], req["evaluation_id"])["result"]
+        candidate = result.get("candidate", {})
+        ensure(result["policy_rev"] == req["policy_rev"] and any(
+            c.get("id", "NEW") == candidate.get("id") and c["text"].strip() == candidate.get("text")
+            for c in req["changes"]), "INVALID_FIELD", "评测与候选规则不一致")
     key = f"RP{len(rows)+1:03d}"
     receipt = dict(ok=True, id=key, status=PENDING, count=len(originals), policy_rev=req["policy_rev"],
                    message="已提交，等待库主审批，规则尚未改变")
@@ -119,6 +125,8 @@ def summary(row):
 
 def detail(row, owner, base):
     result = summary(row)
+    if "evaluation_id" in row["request"]:
+        result["evaluation_id"] = row["request"]["evaluation_id"]
     result["changes"] = [dict(c, index=i) for i, c in enumerate(row["request"]["changes"], 1)]
     if decision := row.get("decision"):
         result.update(at_decided=decision["at"], applied_rev=decision.get("applied_rev"),

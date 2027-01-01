@@ -1,6 +1,6 @@
 """Shared MCP schema, discovery and tool dispatch."""
 from types import SimpleNamespace
-from . import VERSION, audio, autocheck, questions, report_files, rule_proposals, settings
+from . import VERSION, audio, autocheck, questions, report_files, rule_proposals, rule_tests, settings
 from .admission import KINDS, NEXT, WRITABLE_STATES
 from .commands import commit
 from .history import load
@@ -76,7 +76,7 @@ def describe(box):
         "适用于 E、R 的报告和普通附件及 A 的普通附件；Skill 须走库主专用操作，直接拒绝。"
         "只改归档或同时整理 occurred_at 免审，不传跳审参数；混入其他编辑照常审查。用 show(id,include_archived=true) 查完整清单，list 同名开关包含归档材料。")
     return dict(occurred_at=START_HINT + "E 记实际着手时间，R 记实际启动或尝试时间。display_date 可据运行推算，不回填。",
-                version=1, server_version=VERSION, autocheck=autocheck.describe(data_dir()), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
+                version=1, server_version=VERSION, autocheck=dict(autocheck.describe(data_dir()), tests=rule_tests.INFO), history_format=FORMAT, projects=box.projects, actions=actions, edit_fields=EDIT_FIELDS,
                 audio=dict(formats=audio.MIME, max_bytes=16*1024*1024,
                            markdown="![低音 440 Hz](audio/440.wav)", files={"audio/440.wav":"<获准的本机绝对路径>"},
                            attach=dict(op="attach",request_id="sound-1",target="E013/R2",rev=5,name="样本",
@@ -219,9 +219,14 @@ def suggestion_schema():
     text = dict(type="string", minLength=1, maxLength=2000)
     item = schema(dict(id=dict(type="string", pattern="^AC[0-9]{2,6}$"), text=text), ["text"])
     proposal = schema(dict(kind=dict(type="string", const="rules"), request_id=TEXT, policy_rev=POSITIVE,
-                           reason=text, changes=dict(type="array", items=item, minItems=1, maxItems=100)),
+                           reason=text, evaluation_id=TEXT, changes=dict(type="array", items=item, minItems=1, maxItems=100)),
                       ["kind", "request_id", "policy_rev", "reason", "changes"])
-    return dict(schema(plain["properties"] | proposal["properties"]), oneOf=[plain, proposal])
+    tests = schema(dict(kind=dict(type="string", const="tests"), request_id=TEXT, policy_rev=POSITIVE,
+                        case=dict(type="object"), case_id=TEXT, rev=POSITIVE, evaluation_id=TEXT),
+                   ["kind", "request_id", "policy_rev", "case"])
+    props = plain["properties"] | proposal["properties"] | tests["properties"]
+    props["kind"] = dict(type="string", enum=["rules", "tests"])
+    return dict(schema(props), oneOf=[plain, proposal, tests])
 
 
 TOOLS = {
@@ -241,14 +246,19 @@ TOOLS = {
                '退回表示尚未写入。核实修正后用新 request_id 重交，勿重启实验。仅 can_skip=true 且确认应保留原文时可在 30 分钟内原号原样加 skip_autocheck=true，明确拒绝须同时提供 override_reason，检查故障可省略。请确认成功回执，无法登记时报告阻塞。'
                'attach 默认仅位置，save:true 保存本机单文件。delete/restore 前先 show。单次运行用完整 E001/R2 和父实验 rev，不能用 E001 代替。删除不停止任务、不操作文件。实际尝试后才建 R，计划写 E。ref_rev 只读，现场版本写 detail。新建或补录 R 必填顶层 occurred_at，填实际开始时刻（到秒带时区）、日期或「未知」。E 选填。新运行须在 inputs 引用本项目环境资产，其他输入可选，引用 @E001/R2 可复用已有结果。示例 '
                '{"op":"run","request_id":"listen-01","target":"E001","rev":1,"occurred_at":"2026-04-09","inputs":[{"role":"环境","ref":"A001"}],"markdown":"# 抽听句首缺失样本"}', action_schema("submit")),
-    "suggest": ('kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
+    "evaluate": ("显式调用已配置审查模型，可能计费。先读 describe.autocheck.tests。每例每侧最多一次，重试保持原号原参数。",
+                 schema(dict(request_id=TEXT, policy_rev=POSITIVE, rule_id=TEXT, all=dict(type="boolean"),
+                             case_ids=dict(type="array", items=TEXT), temporary=dict(type="array", items=dict(type="object")),
+                             candidate=schema(dict(text=TEXT, scope=dict(type="array", items=TEXT)))),
+                        ["request_id", "policy_rev"])),
+    "suggest": ('kind="tests" 提议合成用例，规则或用例提案可附 evaluation_id。kind="rules" 仅提议新增或改写启用规则，先读 describe，提交后等待库主审批。普通工具改进建议，规则异议可附 rule_id 和 policy_rev。示例 {"request_id":"idea-1","problem":"报告入口难找",'
                 '"example":"归档时每次都要展开运行详情才能找到材料",'
                 '"proposal":"在运行列表显示材料数量"}', suggestion_schema()),
     "reply": ("按 Q 回复文章评论。先查原版证据，重试用原请求号。评论不代表操作授权。",
               schema(dict(project=TEXT, id=TEXT, request_id=TEXT, text=dict(type="string", maxLength=2000)),
                      ("project", "id", "request_id", "text"))),
-    "inbox": ('默认查工具建议。kind="rules" 查待审规则提案，status="全部" 查历史，id 读结果。kind="comment" 查文章评论，needs_reply=true 查待回复，带 id 读完整讨论。question 兼容旧标注。',
-              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question", "comment", "rules"]),
+    "inbox": ('默认查工具建议。kind="tests" 查合成用例、提案和评测，按 rule_id 筛选或 id 查详情。kind="rules" 查待审规则提案，status="全部" 查历史，id 读结果。kind="comment" 查文章评论，needs_reply=true 查待回复，带 id 读完整讨论。question 兼容旧标注。',
+              schema(dict(id=TEXT, query=TEXT, kind=dict(type="string", enum=["question", "comment", "rules", "tests"]), rule_id=TEXT, rev=POSITIVE,
                           project=TEXT, target=TEXT, item=POSITIVE, page_only=dict(type="boolean"), needs_reply=dict(type="boolean"),
                           status=dict(type="string", enum=["全部", "待审", *DECISIONS, "待处理", "已撤下"])))),
 }
@@ -282,6 +292,11 @@ def read_args(name, args, defaults):
 def dispatch(name, args, *, snapshot=None, reads=None):
     ensure(name in TOOLS, "FORBIDDEN", "未开放的 MCP 工具")
     ensure(isinstance(args, dict), "INVALID_FIELD", "arguments 需要对象")
+    if name == "evaluate":
+        return rule_tests.dispatch(data_dir(), "evaluate", args)
+    if name in ("suggest", "inbox") and args.get("kind") == "tests":
+        return rule_tests.dispatch(data_dir(), "suggest" if name == "suggest" else "read",
+                                   {k: v for k, v in args.items() if k != "kind"})
     if name in ("suggest", "inbox") and args.get("kind") == "rules":
         with locked():
             if name == "suggest":
