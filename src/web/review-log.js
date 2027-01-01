@@ -3,6 +3,12 @@ import {api,button,dialog} from './controls.js';
 const load = body => api('/api/owner/autocheck/history',body);
 const operations = {experiment:'登记实验',run:'登记运行',asset:'登记资产',edit:'编辑',update:'更新',
   report:'报告',attach:'附件',location:'位置',delete:'删除',restore:'恢复',handoff:'交接'};
+const reused=row=>row.verdict==='reused';
+
+function historyScopes(value){
+  if(!value)return '未限定或未记录';
+  return Object.entries(value).map(([id,list])=>id+' · '+list.join('、')).join(' / ');
+}
 
 function add(parent,tag,text) {
   const el=document.createElement(tag);
@@ -12,6 +18,7 @@ function add(parent,tag,text) {
 }
 function result(host,row) {
   const [type,icon,label]=row.paired?['forced','↗','拒绝后强行写入']:forced(row)?['forced','↗','强行写入']:
+    reused(row)?['reused','↻','复用通过']:
     row.written && row.outcome==='fallback'?['fallback','⚠','故障放行']:
     row.verdict==='reject'?['reject','×','拒绝']:
     row.verdict==='allow'?['allow','✓','通过']:
@@ -29,9 +36,10 @@ function forced(row) {
 const shortTime=value=>value?.slice(0,19).replace('T',' ')||'未记录';
 function duration(row) {
   const ms=row.elapsed_ms;
-  return row.ledger?'未记录':ms==null?'未调用':ms<1000?ms+' ms':ms/1000+' s';
+  return reused(row)?'本次未调用':row.ledger?'未记录':ms==null?'未调用':ms<1000?ms+' ms':ms/1000+' s';
 }
 function tokens(row,key) {
+  if(reused(row))return '未调用';
   if(row.ledger)return '未记录';
   return row.elapsed_ms==null?'未调用':row.usage?.[key]?.toLocaleString('en-US')??'未提供';
 }
@@ -74,7 +82,7 @@ function detail(host,row,modes,override) {
   if(batchFailure)batchReasons(host,row,issues,override);
   const reason=row.reason==='该项通过，整批未写入'?'整批未写入，旧记录未保存批次号和具体失败原因':row.reason;
   const reasons=[...new Set([!batchFailure&&reason,row.error].filter(value=>value && value!=='模型拒绝'))];
-  for(const reason of reasons)line(host,row.written?'检查故障':'未写入原因',reason);
+  for(const reason of reasons)line(host,row.written?(reused(row)?'复用说明':'检查故障'):'未写入原因',reason);
   if(!batchFailure&&!issues.length&&!reasons.length&&!row.written)line(host,row.verdict==='reject'?'拒绝原因':'未写入原因','未记录');
   for(const issue of issues){
     const section=add(host,'section','');
@@ -91,6 +99,7 @@ function detail(host,row,modes,override) {
     line(host,'Agent 强行写入理由',last.override_reason||(last.legacy?'旧版未记录':'未保存理由'));
     add(host,'p',override?'模型调用 1 次，强行写入沿用原请求。':'沿用前次请求，本次未调用模型。');
   }
+  if(reused(row))add(host,'p','复用已有审查通过结果，本次未调用模型，不产生新的用量或模型响应。');
   const call=add(host,'details','');
   add(call,'summary','调用详情');
   const fields=add(call,'dl','');
@@ -110,11 +119,12 @@ function detail(host,row,modes,override) {
   field('模型别名',row.alias);
   field('检查模式',modes[row.mode]);
   field('策略版本',row.policy_rev?.toString());
+  field('历史范围',historyScopes(row.scopes));
   field('耗时',duration(row));
   field('输入 Token',tokens(row,'prompt_tokens'));
   field('输出 Token',tokens(row,'completion_tokens'));
   field('合计 Token',tokens(row,'total_tokens'));
-  if(row.ledger||row.compact||forced(row))return;
+  if(reused(row)||row.ledger||row.compact||forced(row))return;
   function block(title,text){
     const section=add(host,'details','');
     add(section,'summary',title);
@@ -169,7 +179,8 @@ function appendRow(area,row,modes,mark){
   const meta=add(summary,'span','');
   meta.className='review-meta';
   add(meta,'span',shortTime(row.at));
-  if(forced(row)&&!row.paired)add(meta,'span',row.ledger?'调用未记录':'模型未调用');
+  if(reused(row))add(meta,'span','本次未调用');
+  else if(forced(row)&&!row.paired)add(meta,'span',row.ledger?'调用未记录':'模型未调用');
   else{
     add(meta,'span',duration(row));
     add(meta,'span',tokens(row,'total_tokens')+' Token');
@@ -272,7 +283,7 @@ export function statistics(table,list,modes){
       const result=await request('stats',f.params());
       if(token!==generation)return;
       data=result;f.update(data);
-      note.textContent='按已保存文字归组 · 最早可统计日 '+(data.earliest||'—')+'。参与表示随有效审查送出。'+(data.warning||'');
+      note.textContent='按已保存文字归组，仅调整范围仍合并统计。最早可统计日 '+(data.earliest||'—')+'。参与表示随有效审查送出。'+(data.warning||'');
       history.replaceChildren();
       const ids=[...new Set([...data.versions.map(r=>r.rule),...Object.keys(data.unpaired)])];
       if(ids.length){

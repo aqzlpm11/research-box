@@ -241,6 +241,8 @@ function modelForm(pane, models, onSaved) {
 }
 
 function policyForm(panel, panes, selectPage, policy, openProposals) {
+  const scopes = policy.scope_options;
+  const scopeKey = value => (value ?? scopes).join(',');
   const form = document.createElement('form');
   panel.error.before(form);
   const status = document.createElement('p');
@@ -299,7 +301,7 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     selectPage(2);
   });
   const disclosure = document.createElement('small');
-  disclosure.textContent = '审查时会向所选模型发送启用规则和待审内容。删除规则在保存策略后生效。';
+  disclosure.textContent = '只发送适用于本次变更的启用规则和待审内容。多选任一匹配即审查，其他含状态、来源等。删除规则在保存策略后生效。';
   options.append(button('添加模型', () => { selectPage(1); expand(); }));
   form.append(disclosure);
   const table = document.createElement('table');
@@ -322,7 +324,8 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     return mode.value !== (policy.config_error?'off':policy.mode) || model.value !== policy.model ||
       rows.length !== policy.rules.length || rows.some((row,i) => {
         const saved = policy.rules[i];
-        return row.id !== saved.id || row.enabled !== saved.enabled || row.text !== saved.text;
+        return row.id !== saved.id || row.enabled !== saved.enabled || row.text !== saved.text ||
+          scopeKey(row.scope) !== scopeKey(saved.scope);
       });
   }
   function unavailable() {
@@ -339,6 +342,7 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
         (policy.fallback_enabled?' 当前故障时放行。':' 当前故障时拦截。');
     }
     save.disabled = saving || conflict || !changed;
+    feedback.className = '';
     feedback.textContent = saving?'保存中…':message || (changed?'有未保存的修改':'已保存');
   }
   form.addEventListener('input',()=>recount());
@@ -373,6 +377,62 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     text.onfocus = () => text.classList.add('expanded');
     const cell=row.insertCell();
     cell.append(text);
+    const picked = rule.scope ?? scopes;
+    const scopeBox = document.createElement('div');
+    scopeBox.className = 'rule-scope';
+    scopeBox.setAttribute('role', 'group');
+    scopeBox.setAttribute('aria-label', label + ' · 适用范围');
+    const all = document.createElement('input');
+    all.type = 'checkbox';
+    all.setAttribute('aria-label', label + ' · 适用范围 · 全部');
+    const allLabel = document.createElement('label');
+    allLabel.className = 'rule-scope-all';
+    allLabel.append(all, ' 全部');
+    const more = document.createElement('details');
+    more.className = 'rule-scope-more';
+    const summary = document.createElement('summary');
+    const summaryAction = document.createElement('span');
+    summaryAction.textContent = '适用范围';
+    const summaryValue = document.createElement('span');
+    summaryValue.className = 'rule-scope-summary';
+    summary.append(summaryAction, summaryValue);
+    const choices = document.createElement('fieldset');
+    choices.className = 'rule-scope-options';
+    const legend = document.createElement('legend');
+    legend.textContent = '适用范围（可多选）';
+    choices.append(legend);
+    const boxes = new Map();
+    for (const scope of scopes) {
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = scope;
+      box.checked = picked.includes(scope);
+      box.setAttribute('aria-label', label + ' · 适用范围 · ' + scope);
+      const option = document.createElement('label');
+      option.append(box, scope === '其他' ? '其他（状态等）' : scope);
+      choices.append(option);
+      boxes.set(scope, box);
+    }
+    function syncScope() {
+      const chosen = scopes.filter(scope => boxes.get(scope).checked);
+      all.checked = chosen.length === scopes.length;
+      all.indeterminate = chosen.length > 0 && chosen.length < scopes.length;
+      summaryValue.textContent = chosen.length === 0 ? ' · 未选择' :
+        chosen.length === scopes.length ? ' · 全部' : ' · ' + chosen.join('、');
+    }
+    all.addEventListener('change', () => {
+      for (const box of boxes.values()) box.checked = all.checked;
+      syncScope();
+      recount();
+    });
+    for (const box of boxes.values()) box.addEventListener('change', () => {
+      syncScope();
+      recount();
+    });
+    syncScope();
+    more.append(summary, allLabel, choices);
+    scopeBox.append(more);
+    cell.append(scopeBox);
     row.savedText=rule.text;
     row.stats=document.createElement('div');
     row.stats.className='rule-stats';
@@ -383,6 +443,8 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
       if (!rule.id) {row.remove();recount();return;}
       const pending = row.classList.toggle('pending-delete');
       enabled.disabled = text.disabled = pending;
+      all.disabled = pending;
+      for (const box of boxes.values()) box.disabled = pending;
       id.textContent = pending ? label+' · 待删除' : label;
       recount();
       remove.textContent = pending ? '撤销' : '删除';
@@ -390,7 +452,13 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     });
     remove.setAttribute('aria-label', label + ' · 删除');
     row.insertCell().append(remove);
-    row.readRule = () => ({id: rule.id, enabled: enabled.checked, text: text.value});
+    row.readRule = () => {
+      const chosen = scopes.filter(scope => boxes.get(scope).checked);
+      const read = {id: rule.id, enabled: enabled.checked, text: text.value};
+      if (chosen.length < scopes.length) read.scope = chosen;
+      else if (rule.scope) read.scope = [...scopes];
+      return read;
+    };
     if (!rule.id) {
       recount();
       text.focus();
@@ -431,7 +499,8 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     const comparison = document.createElement('pre');
     comparison.textContent = '已保存的策略 ' + current.policy_rev + ' · ' + modes[current.mode] +
       ' · ' + current.model + (current.fallback_enabled?' · 故障放行':' · 故障拦截')+'\n' + current.rules.map(r =>
-        r.id + (r.enabled ? ' ' : '（停用）') + r.text).join('\n');
+        r.id + (r.enabled ? ' ' : '（停用）') + r.text +
+        (r.scope ? ' 〔范围：'+r.scope.join('、')+'〕' : '')).join('\n');
     conflict=true;
     panel.error.append(comparison,button('保留草稿，按此版本继续编辑',()=>{
       Object.assign(policy,current);
@@ -448,6 +517,17 @@ function policyForm(panel, panes, selectPage, policy, openProposals) {
     if (save.disabled) return;
     const empty=[...list.querySelectorAll('textarea:enabled')].find(el=>!el.value.trim());
     if (empty) { empty.focus(); feedback.textContent='请填写规则内容'; return; }
+    const emptyScope=[...list.rows].filter(row=>!row.classList.contains('pending-delete')).find(row=>{
+      const scope=row.readRule().scope;
+      return Array.isArray(scope)&&!scope.length;
+    });
+    if (emptyScope) {
+      emptyScope.querySelector('.rule-scope-more').open=true;
+      emptyScope.querySelector('.rule-scope-options input')?.focus();
+      feedback.className='form-error';
+      feedback.textContent='请为 '+(emptyScope.readRule().id||'新规则')+' 选择适用范围，至少选择一项，或设为“全部”';
+      return;
+    }
     const rows=rules();
     const changes={policy_rev:policy.policy_rev, fallback_enabled:fallback.checked};
     if (!unavailable() || policyChanged(rows))

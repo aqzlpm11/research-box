@@ -1,6 +1,7 @@
 """End-to-end admission tests. Only temporary libraries and loopback fake models."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -293,6 +294,147 @@ class AutoCheckTests(ServiceFixture):
         self.start = self.count()
         return example
 
+    def scoped(self, *scopes, mode="required"):
+        current = self.post("owner/autocheck/read", {})
+        rules = [dict(rule, scope=scope) for rule, scope in zip(current["rules"], scopes)]
+        return self.post("owner/autocheck/save", dict(policy_rev=current["policy_rev"], mode=mode, model="fake", rules=rules))
+
+    def test_scope_compatibility(self):
+        p = self.scoped(["资产标题"],["资产正文"],["实验正文"])
+        path = "owner/autocheck/save"
+        old = dict(policy_rev=p["policy_rev"], mode="required", model="fake",
+                   rules=[{k:v for k,v in r.items() if k!="scope"} for r in p["rules"]])
+        for invalid in ([],None,"全部",["未知"],["报告","报告"]):
+            with self.assertRaises(rb.Rejected):
+                ac.validate(dict(old,rules=[dict(old["rules"][0],scope=invalid)]),p)
+        saved = self.post(path,old)
+        self.assertEqual(saved["rules"],p["rules"])
+        self.post(path,old,409)
+        self.harness.tool_ok("suggest",self.propose(policy_rev=saved["policy_rev"]))
+        self.post("owner/autocheck/proposals/decide",dict(id="RP001",policy_rev=saved["policy_rev"],
+                                                        accept=[dict(index=1,text="仅限定范围")]))
+        self.assertEqual(ac.policy_at(self.base)["rules"][2]["scope"],["实验正文"])
+        self.send("asset",project=self.project,kind="环境",markdown="# 临时")
+        self.send("edit",target="A001",rev=1,changes=dict(markdown="# 临时\n内容"))
+        self.send("edit",target="A001",rev=2,changes=dict(title="改名"))
+        self.assertEqual([json.loads(c["messages"][1]["content"])["本次变更"] for c in self.calls],
+                         [["资产标题","其他"],["资产正文"],["资产标题"]])
+        self.send("experiment",project=self.project,markdown="# 标题")
+        (self.base/ac.MODELS).write_text("bad")
+        self.send("run",target="E001",rev=1,inputs=[dict(role="环境",ref="A001")],title="一次",occurred_at="未知")
+        self.reject("INVALID_FIELD",op="edit",target="E001/R1",rev=2,changes=dict(inputs=[]))
+        self.assertEqual(len(self.calls),3)
+
+    def test_rule_scopes(self):
+        env = self.environment()
+        policy = self.scoped(["实验标题"],["实验正文","运行正文","报告"],["运行标题"],["运行输入"],["其他"])
+        self.assertEqual(self.harness.tool_ok("describe", {})[0]["autocheck"]["rules"],policy["rules"])
+        self.send("experiment",project=self.project,markdown="# 问题")
+        self.send("edit",target="E001",rev=1,changes=dict(markdown="# 问题\n正文"))
+        self.send("edit",target="E001",rev=2,changes=dict(title="修改"))
+        self.send("edit",target="E001",rev=3,changes=dict(markdown="# 修改二\n说明"))
+        self.send("run",target="E001",rev=4,markdown="# 运行",occurred_at="未知",inputs=[env],state="进行中")
+        self.send("update",target="E001/R1",rev=5,markdown="# 运行\n比较",inputs=[env])
+        self.send("edit",target="E001/R1",rev=6,changes=dict(inputs=[dict(env,detail="临时")]))
+        self.send("report",target="E001/R1",rev=7,title="报告",markdown="报告正文")
+        ids = [[r["id"] for r in json.loads(c["messages"][0]["content"].split(ac.PROMPT)[1])] for c in self.calls]
+        self.assertEqual(ids,[["AC01"],["AC02"],["AC01"],["AC01","AC02"],["AC03","AC04","AC05"],
+                              ["AC02"],["AC04"],["AC02"]])
+        self.answer = DENY
+        self.submit("AUTOCHECK_UNAVAILABLE",dict(op="edit",target="E001",rev=8,changes=dict(title="改名"),request_id="x"))
+        self.totals(9,9)
+        row = self.post("owner/autocheck/history",{})["items"][1]
+        self.assertEqual(self.post("owner/autocheck/history",dict(id=row["id"]))["scopes"],{"AC02":policy["rules"][1]["scope"]})
+
+    def test_batch_reuse_boundaries(self):
+        req = self.prepare_batch()
+        image = self.workspace/"sample.png"
+        self.fixture_image(image,"blue")
+        req["items"][1]["changes"] = dict(markdown="# 基线复测\n![图](sample.png)",images={"sample.png":str(image)})
+        req["items"][3]["changes"] = dict(title="待修")
+        self.mode("required")
+        self.answer = lambda call: DENY if "待修" in str(call) else ALLOW
+        def blocked(n):
+            self.submit("AUTOCHECK_REJECTED",req,request_id="batch-"+str(n))
+            self.assertEqual(len(self.calls),n)
+        blocked(3)
+        path = self.base/ac.PASSES
+        original = rb.read(path)
+        for private in ("待修","基线复测","fictitious-test-only","sample.png","E001","batch-3"):
+            self.assertNotIn(private,original)
+        blocked(4)
+        self.assertEqual(rb.read(path),original)
+        self.fixture_image(image,"green")
+        blocked(6)
+        self.post("submit",dict(op="edit",request_id="dependency",target="A001",rev=1,changes=dict(title="环境2")))
+        blocked(8)
+        self.mode("required")
+        blocked(11)
+        self.connect(timeout=4)
+        blocked(14)
+        rb.atomic(path,"bad")
+        blocked(17)
+        with patch.object(ac,"TTL",0):
+            blocked(20)
+        self.assertEqual(self.count()-self.start,1)
+        self.submit(request=dict(req["items"][0],op="edit",request_id="single"))
+        self.assertEqual(len(self.calls),21)
+
+    def test_batch_reused_dependency_race(self):
+        req = self.prepare_batch()
+        self.mode("required")
+        req["items"][3]["changes"] = dict(title="待修")
+        self.answer = lambda call: DENY if "待修" in str(call) else ALLOW
+        self.submit("AUTOCHECK_REJECTED",req)
+        self.totals(3,0)
+        self.answer = ALLOW
+        self.hold.set()
+        self.release.clear()
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(self.submit,"AUTOCHECK_CONTEXT_CHANGED",request=req,request_id="repeat")
+            try:
+                for _ in range(300):
+                    if not self.hold.is_set():
+                        break
+                    self.release.wait(.01)
+                self.assertFalse(self.hold.is_set())
+                self.post("submit",dict(op="edit",request_id="race",target="A001",rev=1,changes=dict(title="环境2")))
+            finally:
+                self.release.set()
+            future.result()
+        self.totals(4,1)
+
+    def test_batch_scope_and_reuse(self):
+        env = self.environment()
+        self.submit()
+        for n in range(1,23):
+            self.send("run",target="E001",rev=n,inputs=[env],occurred_at="未知",title=f"运行{n}")
+        self.start = self.count()
+        self.scoped(["实验正文"],["实验标题"],["运行正文","报告"])
+        items = [dict(target=f"E001/R{i}",rev=23,changes=dict(inputs=[dict(env,detail="补充")])) for i in range(1,23)]
+        req = dict(op="edit",request_id="inputs",project=self.project,items=items)
+        self.submit(request=req)
+        self.totals(0,22)
+        self.assertEqual(self.post("owner/autocheck/history",{})["attempts"],0)
+        self.scoped(["实验正文"],["实验标题"],["运行输入"])
+        for i,item in enumerate(items):
+            item.update(rev=45,changes=dict(inputs=[dict(env,detail="待修正" if i==3 else "更新")]))
+        self.answer = lambda call: DENY if "待修正" in str(call) else ALLOW
+        self.submit("AUTOCHECK_REJECTED",req,request_id="blocked")
+        self.totals(22,22)
+        items[3]["changes"]["inputs"][0]["detail"]="已修正"
+        retry = dict(req,request_id="fixed",items=items[::-1])
+        result = self.stdio("submit",retry)["structuredContent"]
+        self.assertEqual(sum(d["outcome"]=="reused" for d in result["autocheck"].values()),21)
+        self.assertEqual(self.submit(request=retry),result)
+        self.totals(23,44)
+        rows = self.post("owner/autocheck/history",{})["items"]
+        reused = [r for r in rows if r["verdict"]=="reused"]
+        self.assertEqual(len(reused),21)
+        self.assertTrue(all(r["written"] and r["usage"]=={} and r["elapsed_ms"] is None for r in reused))
+        rule, = self.post("owner/autocheck/stats",{})["versions"]
+        self.assertEqual((rule["participated"],rule["triggered"]),(23,1))
+
     def test_batch_review(self):
         req = self.prepare_batch()
         for key, rev, goal in [("E001", 2, 12), ("E002", 1, 8), ("E003", 1, 4)]:
@@ -367,11 +509,11 @@ class AutoCheckTests(ServiceFixture):
         moved = [denied, req["items"][0], *req["items"][2:]]
         self.submit("AUTOCHECK_REJECTED", request=dict(req, items=moved))
         self.submit("AUTOCHECK_REJECTED", request=dict(denied, op="edit", request_id=req["request_id"]))
-        self.totals(7, 0)
+        self.totals(5, 0)
         result = self.stdio("submit", req)["structuredContent"]
         self.assertEqual(result["autocheck"]["E001/R1"]["outcome"], "overridden")
-        self.assertEqual(result["autocheck"]["E001"]["outcome"], "passed")
-        self.totals(9, 4)
+        self.assertEqual(result["autocheck"]["E001"]["outcome"], "reused")
+        self.totals(5, 4)
         paired, = [x for x in self.post(path, {})["items"] if x.get("paired")]
         self.assertEqual(self.post(path, dict(id=paired["id"]))["override_reason"], denied["override_reason"])
         self.assertNotEqual(paired["batch"]["id"], initial)
@@ -380,7 +522,7 @@ class AutoCheckTests(ServiceFixture):
         self.assertNotIn(initial, rb.read(self.base / rb.LOG))
         stats = self.post("owner/autocheck/stats", dict(days=7, project=self.project, op="edit"))
         rule, = [r for r in stats["versions"] if r["rule"] == "AC03"]
-        self.assertEqual((rule["participated"], rule["triggered"], rule["overridden"]), (9, 3, 1))
+        self.assertEqual((rule["participated"], rule["triggered"], rule["overridden"]), (5, 3, 1))
         self.assertNotIn(denied["override_reason"], rb.read(self.base / rb.LOG))
 
     def test_batch_file_and_unrelated_write(self):
@@ -623,6 +765,49 @@ class AutoCheckTests(ServiceFixture):
         self.assertFalse((self.base / "images").exists())
         self.assertNotIn(str(path), rb.dump(self.calls))
         self.assertFalse(rb.load()[0].sections["E001"].get("reports"))
+
+    def test_media_background(self):
+        from examples.audio.generate import generate
+        from hashlib import sha256
+        generate(self.workspace)
+        first, other = (self.workspace / f"{hz}.wav" for hz in (440,660))
+        ext = "flac" if shutil.which("ffmpeg") else "wav"
+        ref = self.workspace / ("source."+ext)
+        if ext=="flac":
+            subprocess.run(["ffmpeg","-loglevel","error","-i",str(first),str(ref)],check=True)
+        else:
+            ref.write_bytes(first.read_bytes())
+        image = self.workspace / "sample.png"
+        self.fixture_image(image,"blue")
+        env = self.environment()
+        self.scoped(["实验正文","运行正文","报告"])
+        doc = f"# 比较\n![甲](a.{ext}) ![乙](b.{ext}) ![图](sample.png)"
+        files = {f"a.{ext}":str(ref), f"b.{ext}":str(ref)}
+        self.send("experiment", project=self.project,markdown=doc,files=files,images={"sample.png":str(image)})
+        key = sha256(ref.read_bytes()).hexdigest()
+        ref.unlink()
+        self.send("edit",target="E001",rev=1,changes=dict(markdown=doc+"\n沿用"))
+        for call in self.calls:
+            facts = json.loads(call["messages"][1]["content"])["media"]
+            self.assertEqual(facts[0]["source"],facts[1]["source"])
+            self.assertTrue(facts[0]["player"])
+            self.assertEqual(facts[2],dict(path="sample.png",type="image"))
+        self.assertEqual(len(self.calls),2)
+        (self.base/"images"/key).write_bytes(b"bad")
+        self.send("edit",target="E001",rev=2,changes=dict(markdown=doc+"\n缺失"))
+        self.assertFalse(json.loads(self.calls[-1]["messages"][1]["content"])["media"][0]["player"])
+        self.send("run",target="E001",rev=3,inputs=[env],occurred_at="未知",markdown="# 测试\n![甲](a.wav) ![乙](b.wav)",
+                  files={"a.wav":str(first),"b.wav":str(first)})
+        self.send("edit",target="E001/R1",rev=4,changes=dict(files={"b.wav":str(other)}))
+        ctx = json.loads(self.calls[-1]["messages"][1]["content"])
+        self.assertNotEqual(ctx["media"][0]["source"],ctx["media"][1]["source"])
+        self.assertEqual(len(ctx["changes"]["files"]),1)
+        self.send("report",target="E001/R1",rev=5,title="报告",markdown="![甲](a.wav)",files={"a.wav":str(first)})
+        self.send("report",target="E001/R1",rev=6,item=1,markdown="沿用 ![甲](a.wav)")
+        self.assertTrue(json.loads(self.calls[-1]["messages"][1]["content"])["media"][0]["player"])
+        for private in (str(self.workspace), key, "UklGR"):
+            self.assertNotIn(private,rb.dump(self.calls))
+        self.totals(7,8)
 
     def test_audio_review(self):
         from examples.audio.generate import generate

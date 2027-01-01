@@ -9,8 +9,9 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from . import local_key, review_log
-from .validation import Rejected, ensure, parse_json
+from . import local_key, review_log, report_files, audio
+from .catalogue import report_at, value
+from .validation import Rejected, ensure, parse_json, heading, document_title, DOCUMENT_FIELDS
 
 POLICY = "autocheck-policy.json"
 FALLBACK = "autocheck-fallback.local.json"
@@ -18,6 +19,7 @@ MODELS = "autocheck-models.local.json"
 RETRIES = ".autocheck-retries.json"
 TTL = 1800
 MAX_CONTEXT = 2 * 1024 * 1024
+SCOPES = ("实验标题", "实验正文", "运行标题", "运行正文", "运行输入", "资产标题", "资产正文", "报告", "其他")
 DEFAULTS = (
     "同一次运行明确写明尚未开始却标为完成时指出冲突。任务结束不代表效果达标。",
     "正文明确说实际使用的模型或测试集与登记的输入冲突时指出。不要从计划或缺失信息猜测。",
@@ -262,7 +264,7 @@ def validate(policy, prior=None):
           and re.fullmatch(r"[\w.-]{0,80}", policy["model"]))
     rules = policy["rules"]
     valid(isinstance(rules, list) and len(rules) <= 100)
-    known = {r["id"] for r in prior["rules"]} if prior else set()
+    known = {r["id"]:r for r in prior["rules"]} if prior else {}
     number = max(last, max((int(k[2:]) for k in known), default=0))
     seen = set()
     for r in rules:
@@ -273,8 +275,18 @@ def validate(policy, prior=None):
             r["id"] = f"AC{number:02d}"
         elif prior:
             valid(isinstance(r["id"], str) and r["id"] in known)
-        valid(set(r) == {"enabled", "text", "id"} and isinstance(r["id"], str)
+        valid(set(r)-{"scope"} == {"enabled", "text", "id"} and isinstance(r["id"], str)
               and re.fullmatch(r"AC[0-9]{2,6}", r["id"]) and r["id"] not in seen)
+        # Older owners may edit text without sending scope. Reset explicitly with all nine.
+        previous = known.get(r["id"], {})
+        if "scope" in r or "scope" in previous:
+            scope = r.get("scope", previous.get("scope"))
+            ensure(isinstance(scope,list) and scope and all(k in SCOPES for k in scope)
+                   and len(scope)==len(set(scope)), "INVALID_FIELD", "规则适用范围不能为空、重复或含未知选项")
+            if len(scope)==len(SCOPES):
+                r.pop("scope", None)
+            else:
+                r["scope"] = [k for k in SCOPES if k in scope]
         seen.add(r["id"])
     if number > max((int(k[2:]) for k in seen), default=0):
         policy["last_rule_number"] = number
@@ -375,7 +387,7 @@ def settings(base, changes=None, write=None):
         new = prepare_policy(policy, changes, configs, revision)
         write_policy(base, new, fallback, write)
         policy, error = new, ""
-    return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error,
+    return dict({k: v for k, v in policy.items() if k != "last_rule_number"}, models=aliases, config_error=error, scope_options=SCOPES,
                 fallback_enabled=fallback_enabled(base))
 
 
@@ -386,6 +398,7 @@ def describe(base):
         return dict(mode="invalid", error=exc.error, fallback_enabled=fallback_enabled(base))
     return dict(mode=policy["mode"], policy_rev=policy["policy_rev"], fallback_enabled=fallback_enabled(base),
                 rules=[r for r in policy["rules"] if r["enabled"]],
+                scope="scope 省略为全部，多选取并集。由服务按实际变更匹配，客户端不能指定。批量编辑退回后，30 分钟内符合条件的原通过项可自动复用，outcome=reused 表示本次未调用。",
                 skip="拒绝时尚未写入，核实修正后换新 request_id 重交，勿重启实验。仅建议档返回 can_skip=true 后，30 分钟内原号原文加 skip_autocheck=true，明确拒绝还须提供 override_reason 说明保留依据，检查故障可省略。",
                 feedback="误判用普通 suggest，附 rule_id 和 policy_rev。具体通用规则先 inbox(kind=rules) 查重，再用 suggest(kind=rules) 提案。等待库主批准，提交不生效。")
 
@@ -551,7 +564,71 @@ def snapshot(section):
     return state
 
 
-def material(req, project, section, prior, document):
+def document_parts(state):
+    text = state.get("markdown")
+    if text is None:
+        return state.get("title",""), state.get("body_text") or ""
+    lines = text.splitlines()
+    found = heading(text)
+    if found:
+        del lines[found[0]]
+    return document_title(text), "\n".join(lines).strip("\n")
+
+
+def changed_scopes(req, section, prior, after):
+    op = req["op"]
+    if op == "report":
+        return {"报告"}
+    if op not in ("experiment","run","asset","edit","update","handoff"):
+        return {"其他"}
+    key = section["key"]
+    kind = "运行" if "/" in key else "资产" if key.startswith("A") else "实验"
+    fields = req.get("changes", req)
+    before_title, before_body = document_parts(prior)
+    title, body = document_parts(after)
+    result = set()
+    if before_title != title:
+        result.add(kind+"标题")
+    if (body != before_body or any((prior.get(k) or "")!=(after.get(k) or "") for k in ("目的","用途","做法","结果","交接"))
+            or prior.get("_figures",[])!=section.get("figures",[])):
+        result.add(kind+"正文")
+    if op in ("update","run") and "handoff" in fields and fields["handoff"]!=prior.get("_handoff"):
+        result.add("实验正文")
+    if kind=="运行" and prior.get("inputs")!=after.get("inputs"):
+        result.add("运行输入")
+    for k in fields.keys()-DOCUMENT_FIELDS-{"markdown","op","request_id","project","target","rev","occurred_at",
+                                           "attachments","images","files","inputs"}:
+        if k=="actor" and op!="edit":
+            continue
+        label = {"state":"状态","kind":"类型","version":"版本","actor":"经手"}.get(k,k)
+        if (label not in after and label not in prior) or prior.get(label)!=after.get(label):
+            result.add("其他")
+    return result
+
+
+def media_facts(base, figures, blobs):
+    sources, facts = {}, []
+    for entry in figures:
+        kind = entry.get("type","image")
+        item = dict(path=entry["path"], type=kind)
+        if kind=="audio":
+            key = entry["digest"]
+            if key not in sources:
+                try:
+                    data = blobs.get(key) or report_files.stored(base,entry)
+                    if audio.identify(entry["path"],data)==entry.get("mime"):
+                        sources[key] = len(sources)+1
+                except Rejected:
+                    pass
+            if key in sources:
+                item.update(player=True, source=sources[key])
+            else:
+                item.update(player=False, status="缺失或损坏")
+        facts.append(item)
+    return facts
+
+
+def material(req, project, section, prior, document, scopes, base, blobs, figures):
     op = req["op"]
     changes = req.get("changes", req)
     fields = {k: v for k, v in changes.items()
@@ -568,13 +645,27 @@ def material(req, project, section, prior, document):
     data = dict(op=op, target=req.get("target"), project=project, changes=fields)
     if op in ("experiment", "run", "asset", "update", "edit", "handoff") and not set(changes) <= {"images", "files"}:
         data["after"] = snapshot(section)
+        if "title" in prior:
+            data["after"]["title"] = prior["title"] if "markdown" not in changes else document_title(changes["markdown"])
         if op == "edit" and "title" in changes and "title" in prior:
             data["after"]["title"] = changes["title"]
             data["after"].pop("markdown", None)
             if "body" not in changes:
                 data["after"].pop("body_text", None)
         data["before"] = {k: v for k, v in prior.items()
-                          if k not in ("markdown", "body_text") and data["after"].get(k) != v}
+                          if not k.startswith("_") and k not in ("markdown", "body_text") and data["after"].get(k) != v}
+    data["本次变更"] = [s for s in SCOPES if s in scopes]
+    data["审查边界"] = "仅审本次变更，前后快照仅供核对一致性，不要求补写无关历史。"
+    if scopes=={"运行输入"}:
+        data["changes"] = {"inputs":section["inputs"]}
+        data["before"] = {"inputs":prior.get("inputs",[])}
+    if figures and op in ("experiment","asset","run","edit","update","report"):
+        data["media"] = media_facts(base, figures, blobs)
+        data["媒体说明"] = ("按相对路径对应正文位置。player=true 表示有独立播放器入口，不代表已试听。"
+                        "同一 source 仅表示同一音源，可提示核实，不能据此断定拼接。")
+        if fields.keys() & {"files","images"} and "markdown" not in fields:
+            doc = report_at(section, req["item"]) if op=="report" else section
+            data["原文背景"] = doc.get("markdown","")
     return data
 
 
@@ -600,6 +691,41 @@ def save_cache(path, cache, write):
         return False
 
 
+PASSES = ".autocheck-passes.local.json"
+
+
+class BatchPasses:
+    """Short-lived, local-only evidence. Never grant a skip from this file."""
+    def __init__(self, base):
+        self.path = base / PASSES
+        self.keys = {}
+        self.entries = {}
+        try:
+            raw = local(self.path)
+            now = time.time()
+            if (isinstance(raw,dict) and isinstance(raw.get("entries"),dict)
+                    and raw.get("checksum")==digest(raw["entries"])):
+                self.entries = {k:t for k,t in raw["entries"].items() if type(t) in (int,float)
+                                and now < t <= now+TTL and re.fullmatch("[a-f0-9]{64}", k)}
+        except (OSError,ValueError,RecursionError):
+            pass
+
+    def match(self, index, evidence):
+        key = self.keys[index] = digest(evidence)
+        return self.entries.get(key,0) > time.time()
+
+    def update(self, write, reviews=None):
+        changed = False
+        for i,k in self.keys.items():
+            if reviews is None:
+                changed |= self.entries.pop(k,None) is not None
+            elif i in reviews and reviews[i].expires > time.time():
+                self.entries[k] = reviews[i].expires
+                changed = True
+        if changed:
+            save_cache(self.path, dict(entries=self.entries,checksum=digest(self.entries)), write)
+
+
 class Blocked(Rejected):
     def __init__(self, request_id, code, message, **details):
         super().__init__(code, message)
@@ -613,14 +739,17 @@ class Review:
     context: dict
     rules: list
     issues: list | None = None
+    expires: float = 0
 
     def run(self, attempt):
         attempt.data["fingerprint"] = self.fingerprint
         attempt.rules = self.rules
         self.issues = check(self.connection, self.context, self.rules, attempt.data)
+        if self.issues == [] and attempt.data.get("verdict")=="allow":
+            self.expires = time.time()+TTL
 
 
-def admit(base, write, key, req, project, section, prior, document, skip, reviewed, records, attempt):
+def admit(base, write, key, req, project, section, prior, document, skip, reviewed, records, attempt, blobs, *, passes=None, evidence=None):
     """Under the library lock, either return work for the caller or settle a decision."""
     try:
         policy = policy_at(base)
@@ -636,13 +765,25 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
     summary = dict(mode=mode, policy_rev=rev, outcome="off", rule_ids=[])
     if mode == "off" and reviewed is None:
         return summary
+    name = section["key"]
+    top = records[name.split("/")[0]]
+    after = snapshot(section)
+    after["title"] = section["label"].partition(" ")[2] if "/" in name else top["title"]
+    scopes = changed_scopes(req,section,prior,after)
+    rules = [r for r in policy["rules"] if r["enabled"] and scopes.intersection(r.get("scope",SCOPES))]
+    if not rules and reviewed is None:
+        return summary
     config = models(base).get(policy["model"])
     connection = binding(config)
     if reviewed is None:
         attempt.begin(req, project, mode, rev, policy["model"], connection, config)
-    context = material(req, project, section, prior, document)
+    figures = ((document or {}) if req["op"]=="report" else section).get("figures", [])
+    context = material(req, project, section, prior, document, scopes, base, blobs, figures)
+    if reviewed is None:
+        limited = {r["id"]:r["scope"] for r in rules if "scope" in r}
+        if limited:
+            attempt.data["scopes"] = limited
     if "/" in section["key"] and "after" in context:
-        from .catalogue import value
         assets = {}
         for item in section.get("inputs", []):
             ref = item.get("ref", "")
@@ -651,12 +792,13 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
                 top = row["sections"][0]
                 assets[ref] = dict(title=row["title"], kind=value(top, "类型"), version=value(top, "版本"))
         context["当前资产目录（不证明实际使用版本）"] = assets
-    identity = digest([str(base), key, req, policy, config, connection, context, document])
+    material_key = digest([str(base), policy, rules, config, connection, context, document, figures,
+                           PROMPT, evidence, fallback_enabled(base)])
+    identity = digest([key, req, material_key])
+    reusable = passes and passes.match(key[-1], [material_key, prior, req["changes"],req.get("actor")])
     path = base / RETRIES
     slot = digest(key)
-    cache = retry_cache(path)
-    saved = cache.get(slot, {})
-    rules = [r for r in policy["rules"] if r["enabled"]]
+    saved = retry_cache(path).get(slot,{}) if skip and reviewed is None else {}
     if reviewed is None:
         if mode == "advisory" and skip and saved.get("fingerprint") == identity:
             if saved.get("failure") == "AUTOCHECK_REJECTED" or saved.get("rule_ids"):
@@ -670,6 +812,9 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
                 attempt.data["fingerprint"] = identity
             attempt.data["verdict"] = "skipped"
             return dict(summary, outcome="overridden", rule_ids=saved.get("rule_ids", []))
+        if reusable:
+            attempt.data["verdict"] = "reused"
+            return dict(summary, outcome="reused")
         return Review(identity, connection, context, rules)
     if identity != reviewed.fingerprint:
         raise Blocked(key[1], "AUTOCHECK_CONTEXT_CHANGED", "尚未写入。策略、模型或待写入内容已变化，请重读最新内容和版本，合并后重新提交",
@@ -687,6 +832,7 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
         message = attempt.data["error"]
     can_skip = False
     if mode == "advisory":
+        cache = retry_cache(path)
         cache[slot] = dict(attempt_id=attempt.id, fingerprint=identity, policy_rev=rev, failure=code,
                            rule_ids=list(dict.fromkeys(i["rule_id"] for i in issues or [])),
                            expires=time.time() + TTL)
@@ -710,8 +856,11 @@ def admit(base, write, key, req, project, section, prior, document, skip, review
                   can_skip=can_skip, retry=retry)
 
 
-def clear_retry(base, key, write):
+def clear_retries(base, keys, write):
     path = base / RETRIES
     cache = retry_cache(path)
-    if cache.pop(digest(key), None):
+    removed = {digest(k) for k in keys} & cache.keys()
+    if removed:
+        for slot in removed:
+            del cache[slot]
         save_cache(path, cache, write)

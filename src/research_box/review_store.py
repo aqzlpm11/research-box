@@ -134,7 +134,7 @@ def write_detail(db, key, detail):
 
 def insert(db,row,rules,issues):
     row = dict(row)
-    detail = {k:row.pop(k) for k in ("messages","output") if k in row}
+    detail = {k:row.pop(k) for k in ("messages","output","scopes") if k in row}
     when = datetime.fromisoformat(row["at"])
     scope = (when.date().isoformat(),row.get("project",""),row["op"])
     bypass = row["written"] and row["outcome"] in ("overridden","fallback")

@@ -10,7 +10,7 @@ from .catalogue import deletion, value
 from .history import apply_attachment, apply_document, attach_source, document_target, load, record_revision, batch_receipt, remember_places
 from .projections import inspect, inspect_page, legacy_views, publish, view_status, views
 from .reader import read_experiment_ids, reader
-from .relations import references
+from .relations import references, section_mentions
 from .storage import FAVORITE_FILE, FORMAT, LOG, PIN_FILE, atomic, checksum, data_dir, dump, locked, read
 from .validation import (
     EDIT_FIELDS, RUN_ID, Rejected, SKILL_ACTIONS, check_start, check_location,
@@ -201,7 +201,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
         record = box.records[result["id"].split("/")[0]]
         decision = autocheck.admit(data_dir(), atomic, key, req, record["project"],
                                    box.sections[result["id"]], prior, event.get("document") or event.get("attachment_file"),
-                                   skip, reviewed, box.records, attempt)
+                                   skip, reviewed, box.records, attempt, blobs)
         if isinstance(decision, autocheck.Review):
             return decision
         event["autocheck"] = decision
@@ -212,7 +212,7 @@ def _commit_locked(channel, req, confirm, source, key, skip, reviewed, attempt, 
         if attempt.data:
             attempt.data.update(seq=event["seq"], written=True, target=result["id"], outcome=event["autocheck"]["outcome"])
         result = dict(result, autocheck=event["autocheck"])
-        autocheck.clear_retry(data_dir(), key, atomic)
+        autocheck.clear_retries(data_dir(), [key], atomic)
     if reads is not None:
         box.requests[key] = (deepcopy(req), dict(result))
     return _publish(box, before, page_conflict, source, result, reads, log, raw)
@@ -289,6 +289,11 @@ def _record_change(box, event, review):
     # Admission only. Historical runs and retries keep their original receipts.
     section = box.sections.get(target, {})
     prior = autocheck.snapshot(section) if review and req.get("op") in ("edit", "handoff", "update") else {}
+    if review and old_row and "handoff" in req and req["op"] in ("run","update"):
+        prior["_handoff"] = value(old_row["sections"][0],"交接")
+    if section and review and req["op"] in ("edit","handoff","update"):
+        prior["_figures"] = section.get("figures", [])
+        prior["title"] = section["label"].partition(" ")[2] if "/" in target else old_row["title"]
     changes = req.get("changes")
     if req["op"] == "run":
         check_start(req.get("occurred_at"), run=True)
@@ -300,8 +305,6 @@ def _record_change(box, event, review):
             check_start(stamp)
     if req["op"] == "edit" and isinstance(changes, dict) and "title" in changes:
         ensure("markdown" not in changes, "INVALID_FIELD", "title 和 markdown 只能提供一种")
-        if old_row:
-            prior["title"] = section["label"].partition(" ")[2] if "/" in target and section else old_row["title"]
         if previous_text is not None:
             title = changes["title"]
             text = rename_document(previous_text, title)
@@ -393,6 +396,7 @@ class _Batch:
                 self.skips[i] = (item.pop("skip_autocheck"), item.pop("override_reason", None))
             items.append(item)
         req["items"] = items
+        self.revisions = [item.get("rev") for item in items]
         self.identity = autocheck.digest(req)
         self.diagnostic = review_log.Batch(req["request_id"], len(items))
 
@@ -409,31 +413,57 @@ class _Batch:
     def key(self, edit, index):
         return ("mcp.submit", edit["request_id"], self.identity, index)
 
-    def review(self, box, prepared, second):
+    def review(self, box, prepared, second, blobs):
         issues = []
+        passes = autocheck.BatchPasses(data_dir())
+        # Hash only the referenced records, without generated timestamps or sibling edits.
+        changes = {edit["target"]: (edit["changes"], event.get("document")) for edit,event,_,_ in prepared}
+        versions = {edit["target"].split("/")[0]:self.revisions[i] for i,(edit,*_) in enumerate(prepared)}
+
+        def evidence(target):
+            section = box.sections[target]
+            refs = dependencies(box,section) | set(section_mentions(section))
+            direct = {}
+            for ref in refs:
+                ref = box.moved.get(ref,ref)
+                parent = ref.split("/")[0]
+                if ref in box.sections:
+                    s = box.sections[ref]
+                    row = box.records[parent]
+                    direct[ref] = (versions.get(parent,row["rev"]),row["title"],autocheck.snapshot(s),
+                                   s.get("label"),s.get("figures"),changes.get(ref))
+            return versions[target.split("/")[0]], direct
+
         for i, (edit, event, result, prior) in enumerate(prepared):
             if _organizing(edit):
                 continue
             target = edit["target"]
-            attempt = self.attempts.setdefault(i, review_log.Attempt())
+            # Recheck a cached/waived item without replacing the first attempt's diagnostic.
+            rechecking = second and i not in self.pending
+            attempt = review_log.Attempt() if rechecking else self.attempts.setdefault(i, review_log.Attempt())
             skip, attempt.override_reason = self.skips.get(i, (False, None))
             try:
                 decision = autocheck.admit(data_dir(), atomic, self.key(edit, i), edit,
                     box.records[target.split("/")[0]]["project"], box.sections[target], prior,
-                    event.get("document"), skip, self.pending.get(i), box.records, attempt)
+                    event.get("document"), skip, self.pending.get(i), box.records, attempt, blobs,
+                    passes=passes, evidence=evidence(target))
                 if isinstance(decision, autocheck.Review):
                     ensure(not second, "AUTOCHECK_CONTEXT_CHANGED", "审查上下文变化，请重新提交")
                     self.pending[i] = decision
                 else:
-                    if second and i not in self.pending:
-                        ensure(decision == self.decisions[i], "AUTOCHECK_CONTEXT_CHANGED", "审查策略已变化")
+                    if rechecking:
+                        ensure(decision == self.decisions[i] and passes.keys.get(i)==self.passes.keys.get(i),
+                               "AUTOCHECK_CONTEXT_CHANGED", "审查策略、依赖或材料已变化")
                     self.decisions[i] = event["autocheck"] = decision
             except Rejected as exc:
                 if exc.error["code"] == "AUTOCHECK_REJECTED":
                     attempt.data["reason"] = "模型拒绝"
                 issues.append(_issue(i, target, exc))
         if issues:
+            if second and all(x["code"] in ("AUTOCHECK_REJECTED","AUTOCHECK_UNAVAILABLE") for x in issues):
+                passes.update(atomic, self.pending)
             _batch_error(issues)
+        self.passes = passes
         return second or not self.pending
 
 
@@ -506,7 +536,7 @@ def _edit_many(box, req, log, before, legacy, noop, cache, batch, second):
             _batch_error([_issue(i, target, exc)])
         prepared.append((edit, event, result, prior))
         blobs.update(files)
-    if not batch.review(box, prepared, second):
+    if not batch.review(box, prepared, second, blobs):
         return batch
     _write_blobs(blobs)
     decisions = {}
@@ -526,5 +556,6 @@ def _edit_many(box, req, log, before, legacy, noop, cache, batch, second):
         if attempt.data:
             attempt.data.update(seq=event["seq"], written=True, target=edit["target"],
                                 outcome=event["autocheck"]["outcome"])
-            autocheck.clear_retry(data_dir(), batch.key(edit, i), atomic)
+    batch.passes.update(atomic)
+    autocheck.clear_retries(data_dir(), (batch.key(item[0], i) for i,item in enumerate(prepared)), atomic)
     return _publish(box, before, page_conflict, source, result, cache, log, raw)

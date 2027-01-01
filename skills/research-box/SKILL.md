@@ -79,13 +79,15 @@ AutoCheck 退回表示尚未写入。核实问题，按证据修正后用新 `re
 
 `occurred_at` 是开始时间。E 记实际着手研究的时间，R 记实际启动或尝试的时间。新时刻到秒并带时区，如 `2026-04-09T13:25:46+08:00` 或 `2026-04-09T05:25:46Z`。截去小数秒，不四舍五入。只精确到分钟可补 `:00`。只知日期或时区无依据时填确知的日期，如 `2026-04-09`，不补午夜。新建和补录 R 必填请求顶层 `occurred_at`，E 选填。根据实际启动、日志、调度回执或用户提供的证据填写，日期也无法确认才填 `未知`。不拿当前、计划、排队、结束、登记或父实验时间代替。明确因漏填而未入账时，核对父实验最新版本后换新请求号补交，不重启任务。未收到回执时原号原文重试。编辑省略保留原值，传 `null` 清空。旧记录无需重交，推算值不能作为登记依据。
 
+先查 `describe.autocheck.rules`。规则的 `scope` 省略表示全部，多项取并集，无匹配时不调用模型。正文音频用 Markdown 和 `files` 登记，审查只核对播放器入口和本次材料内的音源编号，不代表试听。批量编辑因拒绝或检查故障退回时，修正后换号重交完整清单。30 分钟内证据、版本和策略均未变化的通过项可自动复用，`outcome=reused` 表示本次未调用。不得自行传入范围或复用结果。单条编辑不复用。
+
 批量编辑先确认 `describe.actions.submit.edit.items` 存在。用 `list` 查同项目 E/R/A 的编号、标题、版本和实际登记的 `occurred_at`，不把 `display_date` 当登记值。只换标题传 `changes.title`，服务端保留正文。改正文先 `show` 读全文，合并后传带标题的 `changes.markdown`，不可再传 title。同一目标只列一次，同父 E/R 都填批前版本。移动 R 单独提交。整包不超过 128 KiB。
 
 ```json
 {"op":"edit","project":"虚构听评","request_id":"cleanup-01","items":[{"target":"E001","rev":4,"changes":{"title":"长静音识别"}},{"target":"E001/R1","rev":4,"changes":{"occurred_at":null}},{"target":"E002","rev":2,"changes":{"markdown":"# 复测\n\n核对了 10 条样本。","occurred_at":"2026-12-02"}}]}
 ```
 
-只改开始时间、材料归档状态或同时整理这两项时免审，不传跳审参数，其他项逐条审查。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
+只改开始时间、材料归档状态或同时整理这两项时免审，不传跳审参数。其他项由服务按实际变更匹配启用规则。退回整批未写入，按 `error.issues[].index` 定位，核实修正后换号。仅建议档该项明确返回 `autocheck.can_skip=true`，才可在 30 分钟内原号原序原文重提，在对应项与 changes 同级加 `skip_autocheck:true`，明确拒绝还要加 `override_reason`。不在批次顶层跳审。超时原号原样重试。成功后看 `revs` 及各项审查结果，`view_status=stale` 已入账，勿重提，交库主恢复副本。
 
 报告和普通附件可原位归档。先用 `show(id="E001/R1",include_archived=true)` 查完整清单、真实 item 和最新 rev。用 `edit` 的 `changes.attachments` 局部修改，恢复填 `archived:false`，批量 `items` 同理。默认清单以 `archived_count` 提示收起的数量，搜索归档材料给 `list` 加 `include_archived:true`。按原修订和 item 仍可直接取证。归档不移动、不删除、不备份外部文件，Skill 只能走库主专用操作。
 

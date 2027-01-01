@@ -42,7 +42,7 @@ EDIT_HINT = ("单条用 target、rev、changes。批量先确认 describe.action
              "同项目用 project 和有序 items，每项仅 target、rev、changes，同父共用批前 rev。"
              "用 list 查标题、occurred_at 和版本。title 只换标题，修改正文先 show，再传含标题的完整 markdown。"
              "可叠加元数据。changes.attachments 按真实 item 局部归档或恢复材料，每项只需 item 和布尔 archived。"
-             "纯时间或归档免审，其余逐项审查。整包 128 KiB，不能移动。"
+             "纯时间或归档免审，其余按规则范围逐项检查。整批退回后换号修正，30 分钟内未变的通过项可自动复用（outcome=reused），勿自行声明。整包 128 KiB，不能移动。"
              "冲突重读后换号，超时原号原样重试，stale 已入账。仅 can_skip=true 的项可在该项加跳审参数。")
 
 

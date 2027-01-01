@@ -82,7 +82,7 @@ def main():
                 case.submit("AUTOCHECK_REJECTED",request=req)
                 req["items"][1].update(skip_autocheck=True,override_reason="范围已注明")
                 case.submit(request=req)
-                case.totals(6, 6)
+                case.totals(5, 6)
                 shutil.copyfile(Path(__file__).with_name("batch-history.browser.js"), Path(tmp)/"batch.js")
                 cli("open", f"http://127.0.0.1:{case.harness.port}/#records/E001", "--browser=chrome")
                 cli("run-code", "--filename=batch.js")

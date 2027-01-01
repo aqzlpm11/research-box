@@ -307,8 +307,20 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .policy-rules textarea:hover{border-color:#cbdad1}
 .policy-rules textarea:focus{outline:0;border-color:var(--green)}
 .policy-rules textarea.expanded{max-height:240px}
-.policy-rules tr:has(input:not(:checked)) textarea:not(:focus){color:var(--muted)}
+.policy-rules tr:has(> td:first-child input:not(:checked)) textarea:not(:focus){color:var(--muted)}
 .policy-rules .action-button{font-size:12px;padding:0 4px}
+.rule-scope{display:flex;align-items:flex-start;gap:3px 10px;flex-wrap:wrap;margin:3px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+.rule-scope-all{display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+.policy-rules .rule-scope input{width:13px;height:13px;margin:0}
+.rule-scope input:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+.rule-scope-more{min-width:0;flex:1;margin:0;padding:0;border:none}
+.rule-scope-more>summary{cursor:pointer;color:var(--green);white-space:normal;overflow-wrap:anywhere}
+.rule-scope-more>summary:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+.rule-scope-summary{color:var(--muted)}
+.rule-scope-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:3px 8px;min-width:0;margin:5px 0 3px;padding:6px 8px 7px;border:1px solid var(--line);border-radius:6px;background:#f7f9fa}
+.rule-scope-options legend{padding:0 4px;font-size:11px;color:var(--muted)}
+.rule-scope-options label{display:flex;align-items:center;gap:4px;min-width:0;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.policy-rules .pending-delete .rule-scope{opacity:.55}
 .policy-actions{position:sticky;bottom:-20px;margin-bottom:0;padding:12px 0;background:white;justify-content:space-between}
 @supports not (field-sizing:content){.policy-rules textarea.expanded{height:140px}}
 @media(max-width:720px){
@@ -358,6 +370,7 @@ dialog.settings-dialog{width:min(940px,94vw);max-width:none;padding:0;overflow:h
 .review-log .review-badge.reject{background:#ffe5e5;color:#962121}
 .review-log .review-badge.forced{background:#f1e7ff;color:#632990}
 .review-log .review-badge.fallback{background:#ffedc4;color:#764300}
+.review-log .review-badge.reused{background:#e0edff;color:#1c4a86}
 .review-log>details{margin:0;border:0;border-top:1px solid var(--line);padding:0;color:#26312e;background:white}
 .review-log>details>summary{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:center;gap:3px 8px;padding:12px 4px;color:inherit}
 .review-log>details>summary:hover{background:#f7f9fa}

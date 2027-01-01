@@ -8,6 +8,12 @@ async page=>{
   const allow=rows.filter({hasText:'同批 E002 被 AC03 拒绝'});
   const paired=rows.filter({hasText:'拒绝后强行写入'});
   await allow.waitFor();
+  const reused=rows.filter({hasText:'复用通过'});
+  await reused.getByText('本次未调用',{exact:true}).waitFor();
+  await reused.locator('summary').first().click();
+  await reused.getByText('调用详情',{exact:true}).waitFor();
+  if(await reused.locator('pre').count())throw Error('reused output');
+  await reused.locator('summary').first().click();
   const heading=await allow.innerText();
   for(const text of ['通过','未写入','第 1/3 项','3 项均未写入'])if(!heading.includes(text))throw Error(heading);
   await allow.locator('summary').first().click();
